@@ -65,10 +65,10 @@ Neben jeder Quelle liegt ein PDF als Referenz:
 - `petition.pdf` stammt aus der Typst-Kommandozeile (Typst 0.15, Schriften
   Inter und Libertinus Serif) und bleibt unverändert.
 
-## Bekannte Abweichung
+## Schriften
 
-Die Petition hat in der Referenz zwei Seiten, im Editor drei. Der Editor
-liefert nur die DejaVu-Schriften mit; Inter und Libertinus Serif fehlen, der
-Text läuft breiter. Der Test hält den heutigen Stand fest und nennt die
-Abweichung in seiner Ausgabe. Sobald der Editor die Standardschriften von
-Typst mitbringt, wird die erwartete Seitenzahl auf zwei gestellt.
+Der Editor liefert DejaVu (Sans, Serif, Mono, Math) und Libertinus Serif mit,
+die Standardschrift von Typst. Damit hat die Petition im Editor wie in der
+Referenz zwei Seiten. Inter fehlt weiterhin: Überschriften und Fußzeile der
+Petition erscheinen im Editor in DejaVu Sans, dem letzten Eintrag ihrer
+Schriftliste.

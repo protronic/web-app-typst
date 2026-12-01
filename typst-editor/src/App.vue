@@ -178,6 +178,14 @@ import fontSerifBoldItalic from 'dejavu-fonts-ttf/ttf/DejaVuSerif-BoldItalic.ttf
 import fontMono from 'dejavu-fonts-ttf/ttf/DejaVuSansMono.ttf?url';
 import fontMonoBold from 'dejavu-fonts-ttf/ttf/DejaVuSansMono-Bold.ttf?url';
 import fontMath from 'dejavu-fonts-ttf/ttf/DejaVuMathTeXGyre.ttf?url';
+// Libertinus Serif is Typst's default text font; documents written with the
+// Typst CLI expect it (the DejaVu faces run wider and change the page breaks).
+import fontLibertinus from '@expo-google-fonts/libertinus-serif/400Regular/LibertinusSerif_400Regular.ttf?url';
+import fontLibertinusItalic from '@expo-google-fonts/libertinus-serif/400Regular_Italic/LibertinusSerif_400Regular_Italic.ttf?url';
+import fontLibertinusSemiBold from '@expo-google-fonts/libertinus-serif/600SemiBold/LibertinusSerif_600SemiBold.ttf?url';
+import fontLibertinusSemiBoldItalic from '@expo-google-fonts/libertinus-serif/600SemiBold_Italic/LibertinusSerif_600SemiBold_Italic.ttf?url';
+import fontLibertinusBold from '@expo-google-fonts/libertinus-serif/700Bold/LibertinusSerif_700Bold.ttf?url';
+import fontLibertinusBoldItalic from '@expo-google-fonts/libertinus-serif/700Bold_Italic/LibertinusSerif_700Bold_Italic.ttf?url';
 import {basicSetup} from 'codemirror';
 import {EditorView, keymap} from '@codemirror/view';
 import {EditorState, StateEffect, StateField, type Text} from '@codemirror/state';
@@ -328,6 +336,42 @@ function configureTypst(): RequestRecorder {
   return (instance.__typstEditorRecorder as RequestRecorder | undefined) ?? new RequestRecorder();
 }
 
+// Gap between two pages of the preview, in document units (pt).
+const PAGE_GAP = 14;
+
+/**
+ * typst.ts renders all pages into one SVG, directly below each other on a
+ * single white sheet. Gives every page its own sheet and a gap in between,
+ * so page breaks are visible in the preview and in reading mode.
+ */
+function separatePages(container: HTMLElement): void {
+  const svg = container.querySelector('svg');
+  const pages = [...(svg?.querySelectorAll<SVGGElement>(':scope > g.typst-page') ?? [])];
+  if (!svg || !pages.length) return;
+  let width = 0;
+  let top = 0;
+  for (const page of pages) {
+    const pageWidth = Number(page.getAttribute('data-page-width'));
+    const pageHeight = Number(page.getAttribute('data-page-height'));
+    if (!(pageWidth > 0) || !(pageHeight > 0)) return;
+    const left = Number(/translate\(\s*(-?[\d.]+)/.exec(page.getAttribute('transform') ?? '')?.[1] ?? 0);
+    if (top > 0) top += PAGE_GAP;
+    page.setAttribute('transform', `translate(${left}, ${top})`);
+    const sheet = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    sheet.setAttribute('class', 'page-sheet');
+    sheet.setAttribute('x', String(left));
+    sheet.setAttribute('y', String(top));
+    sheet.setAttribute('width', String(pageWidth));
+    sheet.setAttribute('height', String(pageHeight));
+    svg.insertBefore(sheet, page);
+    width = Math.max(width, left + pageWidth);
+    top += pageHeight;
+  }
+  svg.setAttribute('viewBox', `0 0 ${width} ${top}`);
+  svg.setAttribute('width', String(width));
+  svg.setAttribute('height', String(top));
+}
+
 function configureTypstOnce(recorder: RequestRecorder): void {
   // All assets are bundled and served same-origin: the instance CSP has no
   // CDN hosts in connect-src, so default remote font assets must stay off.
@@ -350,6 +394,12 @@ function configureTypstOnce(recorder: RequestRecorder): void {
           fontMono,
           fontMonoBold,
           fontMath,
+          fontLibertinus,
+          fontLibertinusItalic,
+          fontLibertinusSemiBold,
+          fontLibertinusSemiBoldItalic,
+          fontLibertinusBold,
+          fontLibertinusBoldItalic,
         ],
         {assets: false},
       ),
@@ -378,7 +428,10 @@ async function compileNow(): Promise<void> {
     const vector = await compileDocument();
     if (vector && !destroyed && previewContainer) {
       const svg = await $typst.svg({vectorData: vector});
-      if (!destroyed && previewContainer) previewContainer.innerHTML = svg ?? '';
+      if (!destroyed && previewContainer) {
+        previewContainer.innerHTML = svg ?? '';
+        separatePages(previewContainer);
+      }
     }
     ready.value = true;
   } catch (err) {
@@ -845,8 +898,10 @@ onMounted(() => {
   shadow.innerHTML =
     '<style>' +
     ':host { display: block; }' +
-    '.typst-doc-host svg { display: block; width: 100%; height: auto;' +
-    ' background: #ffffff; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2); }' +
+    '.typst-doc-host svg { display: block; width: 100%; height: auto; }' +
+    // One sheet per page (see separatePages).
+    '.typst-doc-host .page-sheet { fill: #ffffff;' +
+    ' filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.3)); }' +
     '</style>' +
     '<div class="typst-doc-host"></div>';
   previewContainer = shadow.querySelector('.typst-doc-host') as HTMLDivElement;
