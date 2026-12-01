@@ -2,9 +2,12 @@ import {
   type ApplicationInformation,
   AppWrapperRoute,
   defineWebApplication,
+  ImageDimension,
   useClientService,
+  usePreviewService,
   useRouter,
 } from '@opencloud-eu/web-pkg';
+import type {Resource} from '@opencloud-eu/web-client';
 import {useGettext} from 'vue3-gettext';
 import App from './App.vue';
 import {ocContext} from './ocContext';
@@ -40,6 +43,67 @@ export default defineWebApplication({
       };
     } catch {
       ocContext.readFile = undefined;
+    }
+
+    try {
+      // Image strip: the folder `bilder/` next to the document is listed,
+      // thumbnails come from the preview service, pasted and dropped images
+      // are uploaded there.
+      const clientService = useClientService();
+      const previewService = usePreviewService();
+      ocContext.listFolder = async (space, path) => {
+        const {children = []} = await clientService.webdav.listFiles(space, {path});
+        return children.map((child) => ({
+          name: child.name ?? '',
+          path: `${path.replace(/\/$/, '')}/${child.name}`,
+          size: Number(child.size ?? 0) || 0,
+          modified: Date.parse(child.mdate ?? '') || 0,
+          isFolder: !!child.isFolder,
+          resource: child,
+        }));
+      };
+      ocContext.uploadFile = async (space, path, content) => {
+        await clientService.webdav.putFileContents(space, {path, content, overwrite: false});
+      };
+      ocContext.createFolder = async (space, path) => {
+        await clientService.webdav.createFolder(space, {path, fetchFolder: false});
+      };
+      ocContext.loadThumbnail = (space, entry) =>
+        previewService.loadPreview(
+          {
+            space,
+            resource: entry.resource as Resource,
+            dimensions: ImageDimension.Thumbnail,
+            processor: 'fit',
+          },
+          true,
+          true,
+        );
+      // The host's event stream reports changes made elsewhere (the phone
+      // uploading a photo); any file event refreshes the listing.
+      const fileEvents = [
+        'postprocessing-finished',
+        'file-touched',
+        'item-renamed',
+        'item-trashed',
+        'item-restored',
+        'item-moved',
+        'folder-created',
+      ];
+      ocContext.onFilesChanged = (callback) => {
+        const listener = (): void => callback();
+        const source = clientService.sseAuthenticated;
+        for (const type of fileEvents) source.addEventListener(type, listener);
+        return () => {
+          for (const type of fileEvents) source.removeEventListener(type, listener);
+        };
+      };
+    } catch {
+      ocContext.listFolder = undefined;
+      ocContext.uploadFile = undefined;
+      ocContext.createFolder = undefined;
+      ocContext.loadThumbnail = undefined;
+      ocContext.onFilesChanged = undefined;
     }
 
     try {

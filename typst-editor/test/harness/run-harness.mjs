@@ -124,6 +124,213 @@ try {
   await page.click('button[title="In OpenCloud speichern"]');
   await page.waitForFunction(() => window.__harness.saves > 0, null, {timeout: 10000});
 
+  // 5a. Image strip: the folder bilder/ next to the document is listed with
+  // thumbnails from the preview service; the picture the document uses is
+  // marked.
+  await page.waitForSelector('.image-tile', {timeout: 10000});
+  const tiles = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('.image-tile')].map((tile) => ({
+        name: tile.getAttribute('data-name'),
+        used: tile.classList.contains('used'),
+        thumbnail: tile.querySelector('img')?.getAttribute('src') ?? '',
+      })),
+    );
+  const editorText = () => page.evaluate(() => document.querySelector('.cm-content')?.textContent ?? '');
+  const previewImages = () =>
+    page.evaluate(
+      () => document.querySelector('.typst-preview')?.shadowRoot?.querySelectorAll('image').length ?? 0,
+    );
+  let strip = await tiles();
+  check(
+    strip.length === 1 && strip[0].name === 'logo.svg' && strip[0].used,
+    `image strip should list the used logo.svg, got ${JSON.stringify(strip)}`,
+  );
+  check(
+    (await page.evaluate(() => window.__harness.lists.at(-1))) === '/bilder',
+    'the folder bilder/ next to the document should be listed',
+  );
+
+  // 5b. A photo uploaded elsewhere appears when returning to the window,
+  // newest first; a click inserts it at the cursor and the preview shows it.
+  const makeImage = (width, height, type, noisy) =>
+    page.evaluate(
+      async ([w, h, mime, noise]) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#c33';
+        context.fillRect(0, 0, w, h);
+        if (noise) {
+          // Noise keeps the JPEG large, like a real photo.
+          const data = context.getImageData(0, 0, w, h);
+          for (let i = 0; i < data.data.length; i++) data.data[i] = (Math.random() * 255) | 0;
+          context.putImageData(data, 0, 0);
+        }
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, mime, 0.9));
+        window.__testImage = new File([blob], mime === 'image/png' ? 'image.png' : 'Foto vom Handy.jpg', {
+          type: mime,
+        });
+        return blob.size;
+      },
+      [width, height, type, noisy],
+    );
+  await makeImage(64, 48, 'image/png', false);
+  await page.waitForTimeout(3100);
+  await page.evaluate(async () => {
+    window.__files.set('/bilder/foto-neu.png', await window.__testImage.arrayBuffer());
+    window.__mtimes.set('/bilder/foto-neu.png', Date.now());
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.waitForFunction(() => document.querySelectorAll('.image-tile').length === 2, null, {
+    timeout: 10000,
+  });
+  strip = await tiles();
+  check(
+    strip[0].name === 'foto-neu.png' && !strip[0].used,
+    `the new photo should come first and unused, got ${JSON.stringify(strip)}`,
+  );
+  check(
+    strip.every((tile) => tile.thumbnail.startsWith('data:image/svg+xml')),
+    'thumbnails should come from the preview service',
+  );
+  check(
+    !(await page.evaluate(() => window.__harness.reads.includes('/bilder/foto-neu.png'))),
+    'listing must not read the original of an unused picture',
+  );
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.click('.image-tile[data-name="foto-neu.png"]');
+  await page.waitForFunction(
+    () => document.querySelector('.cm-content')?.textContent?.includes('#image("bilder/foto-neu.png")'),
+    null,
+    {timeout: 10000},
+  );
+  await page.waitForFunction(
+    () => document.querySelector('.typst-preview')?.shadowRoot?.querySelectorAll('image').length === 2,
+    null,
+    {timeout: 30000},
+  );
+  check((await tiles())[0].used, 'the inserted photo should be marked as used');
+
+  // 5c. Deleted pictures (and with them the folder) lead to the missing-file
+  // message, not to an empty document.
+  await page.waitForTimeout(3100);
+  await page.evaluate(() => {
+    window.__files.delete('/bilder/foto-neu.png');
+    window.__files.delete('/bilder/logo.svg');
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.waitForFunction(
+    () => document.querySelector('.error-banner')?.textContent?.includes('Datei nicht gefunden: bilder/'),
+    null,
+    {timeout: 30000},
+  );
+  check((await previewImages()) > 0, 'the preview should keep the last good document');
+  await page.waitForSelector('.image-strip-empty', {timeout: 10000});
+
+  // 5d. Ctrl+V with a screenshot in the clipboard: the folder is created,
+  // the file gets a telling name and is inserted.
+  const dispatchImage = (kind) =>
+    page.evaluate((eventKind) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(window.__testImage);
+      const target = document.querySelector('.cm-content');
+      const box = target.getBoundingClientRect();
+      target.dispatchEvent(
+        eventKind === 'paste'
+          ? new ClipboardEvent('paste', {clipboardData: transfer, bubbles: true, cancelable: true})
+          : new DragEvent('drop', {
+              dataTransfer: transfer,
+              clientX: box.left + 40,
+              clientY: box.bottom - 4,
+              bubbles: true,
+              cancelable: true,
+            }),
+      );
+    }, kind);
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await dispatchImage('paste');
+  await page.waitForFunction(() => window.__harness.uploads.length === 1, null, {timeout: 10000});
+  const pasted = await page.evaluate(() => window.__harness.uploads[0]);
+  check(
+    /^\/bilder\/bildschirmfoto-\d{4}-\d\d-\d\d-\d{4}\.png$/.test(pasted.path),
+    `pasted screenshot should get a telling name in bilder/, got "${pasted.path}"`,
+  );
+  check(
+    JSON.stringify(await page.evaluate(() => window.__harness.foldersCreated)) === '["/bilder"]',
+    'the missing folder bilder/ should be created once',
+  );
+  await page.waitForFunction(
+    (path) => document.querySelector('.cm-content')?.textContent?.includes(`#image("${path}")`),
+    pasted.path.slice(1),
+    {timeout: 10000},
+  );
+
+  // 5e. A large photo dropped on the source is stored unchanged and inserted
+  // as scaled-down copy (long side 2000 pixels).
+  const photoBytes = await makeImage(3000, 2000, 'image/jpeg', true);
+  check(photoBytes > 1024 * 1024, `test photo should exceed 1 MB, got ${photoBytes}`);
+  await dispatchImage('drop');
+  await page.waitForFunction(() => window.__harness.uploads.length === 3, null, {timeout: 30000});
+  const dropped = await page.evaluate(async () => {
+    const small = await createImageBitmap(new Blob([window.__files.get('/bilder/Foto-vom-Handy-klein.jpg')]));
+    return {
+      uploads: window.__harness.uploads.slice(1),
+      smallSize: [small.width, small.height],
+    };
+  });
+  check(
+    dropped.uploads[0].path === '/bilder/Foto-vom-Handy.jpg' && dropped.uploads[0].size === photoBytes,
+    `the original should be uploaded unchanged, got ${JSON.stringify(dropped.uploads)}`,
+  );
+  check(
+    dropped.uploads[1].path === '/bilder/Foto-vom-Handy-klein.jpg' && dropped.uploads[1].size < photoBytes / 2,
+    `a scaled-down copy should be uploaded, got ${JSON.stringify(dropped.uploads)}`,
+  );
+  check(
+    JSON.stringify(dropped.smallSize) === '[2000,1333]',
+    `the copy should be 2000 pixels wide, got ${JSON.stringify(dropped.smallSize)}`,
+  );
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.cm-content')?.textContent?.includes('#image("bilder/Foto-vom-Handy-klein.jpg")'),
+    null,
+    {timeout: 10000},
+  );
+  strip = await tiles();
+  check(
+    strip.length === 2 && strip.every((tile) => tile.used) && !strip.some((tile) => tile.name.includes('-klein')),
+    `the strip should show the originals as used and hide the copy, got ${JSON.stringify(strip)}`,
+  );
+
+  // The deleted pictures come back; the document compiles again.
+  await page.waitForTimeout(3100);
+  await page.evaluate(async () => {
+    window.__files.set(
+      '/bilder/logo.svg',
+      '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><circle cx="20" cy="20" r="18" fill="teal"/></svg>',
+    );
+    const transfer = await new Promise((resolve) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 8;
+      canvas.toBlob(resolve, 'image/png');
+    });
+    window.__files.set('/bilder/foto-neu.png', await transfer.arrayBuffer());
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.waitForFunction(
+    () =>
+      !document.querySelector('.error-banner') &&
+      document.querySelector('.typst-preview')?.shadowRoot?.querySelectorAll('image').length === 4,
+    null,
+    {timeout: 30000},
+  );
+  // Focus refreshes are throttled; the next ones belong to the steps below.
+  await page.waitForTimeout(3100);
+
   // 6. A syntax error surfaces in the error banner and recovers.
   await page.click('.cm-content');
   await page.keyboard.press('Control+End');
@@ -282,7 +489,7 @@ if (problems.length) {
   console.error(`✗ typst-editor harness\n  ${problems.join('\n  ')}`);
   console.error(consoleLines.slice(-30).join('\n'));
 } else {
-  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, remount');
+  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, remount');
 }
 
 await browser.close();

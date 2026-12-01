@@ -20,6 +20,22 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
   Compiler meldet jeden benötigten Pfad (`src/projectFiles.ts`), der Editor
   holt ihn per WebDAV und kompiliert erneut. Beim Zurückwechseln ins Fenster
   werden geänderte und neu angelegte Dateien übernommen.
+- Bilderleiste unter dem Quelltext: zeigt die Bilder des Ordners `bilder/`
+  neben dem Dokument (neueste zuerst, verwendete markiert), mit Vorschaubildern
+  aus dem Vorschau-Dienst von OpenCloud. Ein Klick fügt das Bild an der
+  Schreibmarke ein, als `#image("bilder/<datei>")` oder – wenn das Dokument die
+  Vorlage `arbeitsanweisung.typ` nutzt – als
+  `#schritt(bild: image("bilder/<datei>"))[Titel][Text]`. Ein Bildschirmfoto
+  aus der Zwischenablage (Strg+V) oder eine in den Quelltext gezogene Bilddatei
+  wird nach `bilder/` hochgeladen (der Ordner wird bei Bedarf angelegt) und
+  eingefügt; Bilder aus der Zwischenablage heißen
+  `bildschirmfoto-JJJJ-MM-TT-HHMM.png`. Neue Dateien erscheinen ohne Neuladen
+  (Änderungsmeldungen von OpenCloud, Wechsel ins Fenster, sonst alle 30 s).
+- Große Fotos (JPEG über 1 MB, lange Seite über 2000 Pixel) werden als
+  verkleinerte Kopie `<name>-klein.jpg` eingefügt, die beim ersten Einfügen in
+  `bilder/` entsteht; das Original bleibt unverändert, die Leiste zeigt nur das
+  Original. Abschaltbar über das Häkchen in der Leiste. HEIC-Fotos liest Typst
+  nicht: Die Leiste zeigt sie mit Hinweis, eingefügt werden sie nicht.
 - Typst-Pakete (`#import "@preview/…"`) werden noch nicht geladen (bräuchte
   `https://packages.typst.org` in der CSP)
 - Autosave über den OpenCloud `AppWrapper` (debounced) plus expliziter
@@ -57,6 +73,11 @@ den Quelltext, verifiziert den AppWrapper-Kontrakt (`update:currentContent` +
 `save`) und testet, dass Kompilierfehler und fehlende Dateien angezeigt,
 im Quelltext markiert und wieder aufgeräumt werden.
 
+Zur Bilderleiste prüft er gegen den nachgebildeten Space: Auflisten von
+`bilder/`, Vorschaubilder, Einfügen per Klick, die Meldung bei gelöschten
+Bildern, Einfügen aus der Zwischenablage (mit Anlegen des Ordners) und das
+Ablegen eines großen Fotos mit verkleinerter Kopie.
+
 Die Beispiele aus `../examples` (Arbeitsanweisungen mit Fotos, Petition) prüft
 ein zweiter Lauf gegen denselben Server: kein Kompilierfehler, erwartete
 Seitenzahl, genau die erwarteten Dateien gelesen, PDF-Export.
@@ -64,3 +85,11 @@ Seitenzahl, genau die erwarteten Dateien gelesen, PDF-Export.
 ```sh
 node test/harness/run-examples.mjs
 ```
+
+Für `montage-steuerung` legt der Lauf zusätzlich ein neues Foto nach `bilder/`
+und prüft, dass es in der Bilderleiste erscheint und ein Klick einen Schritt
+mit dem Foto einfügt.
+
+`node test/harness/measure-photos.mjs` misst Kompilierzeit und PDF-Größe mit
+20 Fotos zu je 12 Megapixeln, als Originale und als verkleinerte Kopien, und
+prüft die EXIF-Drehung (kein Teil der Testläufe).

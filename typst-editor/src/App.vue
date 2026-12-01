@@ -115,6 +115,60 @@
     <main ref="panesElement" class="panes">
       <div v-show="!viewMode" class="editor-pane" :style="{flexBasis: `${editorPct}%`}">
         <div ref="editorElement" class="editor-host" />
+        <section v-if="imageStripAvailable" class="image-strip" aria-label="Bilder">
+          <div class="image-strip-head">
+            <strong>Bilder</strong>
+            <span class="image-strip-folder">{{ IMAGE_FOLDER }}/</span>
+            <button
+              type="button"
+              class="tb-btn"
+              title="Bilderliste neu laden"
+              @click="refreshImages()"
+            >
+              ⟳
+            </button>
+            <label
+              class="image-strip-option"
+              :title="`Fotos über ${SMALL_COPY_SIDE} Pixel werden als verkleinerte Kopie (…-klein.jpg) eingefügt; das Original bleibt unverändert`"
+            >
+              <input v-model="shrinkPhotos" type="checkbox" />
+              Große Fotos verkleinert einfügen
+            </label>
+            <span v-if="imageBusy" class="status-hint">{{ imageBusy }}</span>
+          </div>
+          <div v-if="images.length" class="image-strip-list">
+            <button
+              v-for="image in images"
+              :key="image.path"
+              type="button"
+              class="image-tile"
+              :class="{used: image.used, unsupported: !image.supported}"
+              :title="imageTitle(image)"
+              :data-name="image.name"
+              @click="insertImage(image)"
+            >
+              <img
+                v-if="thumbnails[thumbnailKey(image)]"
+                :src="thumbnails[thumbnailKey(image)]"
+                alt=""
+                draggable="false"
+              />
+              <span v-else class="image-tile-blank" aria-hidden="true">🖼</span>
+              <span v-if="image.used" class="image-tile-badge" aria-label="im Dokument verwendet">
+                ✓
+              </span>
+              <span v-else-if="!image.supported" class="image-tile-badge warn" aria-hidden="true">
+                !
+              </span>
+              <span class="image-tile-name">{{ image.name }}</span>
+            </button>
+          </div>
+          <p v-else class="image-strip-empty">
+            Noch keine Bilder im Ordner „{{ IMAGE_FOLDER }}“ neben dem Dokument. Fotos über die
+            OpenCloud-App dorthin laden, ein Bildschirmfoto mit Strg+V einfügen oder eine Bilddatei
+            in den Editor ziehen.
+          </p>
+        </section>
       </div>
       <div
         v-show="!viewMode"
@@ -194,7 +248,24 @@ import {LanguageSupport} from '@codemirror/language';
 import {type Diagnostic, linter, lintGutter} from '@codemirror/lint';
 import {typst_lezer, typstLezerLinter} from 'codemirror-lang-typst/lezer';
 import type {Resource, SpaceResource} from '@opencloud-eu/web-client';
-import {ocContext} from './ocContext';
+import {type FolderEntry, ocContext} from './ocContext';
+import {
+  downscaleImage,
+  IMAGE_FOLDER,
+  imageExtension,
+  imageFolderPath,
+  imageSnippet,
+  isUnsupportedImage,
+  needsSmallCopy,
+  safeFileName,
+  screenshotName,
+  SMALL_COPY_SIDE,
+  smallCopyName,
+  type StripImage,
+  stripImages,
+  uniqueName,
+  usesStepTemplate,
+} from './images';
 import {
   type CompilerDiagnostic,
   diagnosticPath,
@@ -206,7 +277,7 @@ import {
   WRAPPER_PATH,
   wrapperSource,
 } from './projectFiles';
-import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue';
+import {computed, onBeforeUnmount, onMounted, reactive, ref, watch} from 'vue';
 
 type ContentValue = string | ArrayBuffer | Uint8Array;
 
@@ -267,8 +338,10 @@ let projectFiles: ProjectFiles | undefined;
 let filesDocPath = '';
 let lastFocusRefresh = 0;
 // Loading a referenced file can reveal further references (an included
-// chapter with its own images): bounded rounds per compile.
-const MAX_LOAD_ROUNDS = 8;
+// chapter with its own images), and the compiler stops at the first file it
+// cannot read: a document with 20 new photos needs 20 rounds. Every round
+// loads at least one new file, the bound only guards against runaways.
+const MAX_LOAD_ROUNDS = 100;
 
 const statusText = computed(() => {
   if (!ready.value) return 'Typst wird geladen …';
@@ -296,6 +369,7 @@ function toggleViewMode(): void {
 
 watch(viewMode, (isViewing) => {
   if (isViewing) return;
+  void refreshImages();
   // CodeMirror was mounted inside a v-show-hidden pane and needs a
   // re-measure once the pane becomes visible.
   window.requestAnimationFrame(() => {
@@ -610,6 +684,7 @@ async function onWindowFocus(): Promise<void> {
   const now = Date.now();
   if (now - lastFocusRefresh < 3000) return;
   lastFocusRefresh = now;
+  void refreshImages();
   const space = props.space;
   if (await projectFiles.refresh((path) => ocContext.readFile!(space, path))) scheduleCompile();
 }
@@ -774,6 +849,229 @@ function onPreviewClick(event: MouseEvent): void {
   void openWikiTarget(href);
 }
 
+// --- Image strip: photos and screenshots of the folder bilder/ ---------------
+
+const SHRINK_SETTING = 'typst-editor.shrinkPhotos';
+// Fallback for changes the event stream does not report (or without one).
+const IMAGE_POLL_MS = 30_000;
+
+const imageEntries = ref<FolderEntry[]>([]);
+// Bumped on every edit: the "used" marks follow the source.
+const sourceRevision = ref(0);
+const imageBusy = ref('');
+const shrinkPhotos = ref(readShrinkSetting());
+// Thumbnail URLs by path and file version.
+const thumbnails = reactive<Record<string, string>>({});
+const thumbnailsRequested = new Set<string>();
+let imageFolderExists = false;
+let imageListRun = 0;
+let imagePollTimer = 0;
+let imageEventTimer = 0;
+let unsubscribeFileEvents: (() => void) | undefined;
+
+const imageStripAvailable = computed(
+  () => !props.isReadOnly && !!props.space && !!ocContext.listFolder,
+);
+
+const images = computed(() => {
+  void sourceRevision.value;
+  return stripImages(imageEntries.value, editorView?.state.doc.toString() ?? '');
+});
+
+function readShrinkSetting(): boolean {
+  try {
+    return window.localStorage.getItem(SHRINK_SETTING) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+watch(shrinkPhotos, (enabled) => {
+  try {
+    window.localStorage.setItem(SHRINK_SETTING, enabled ? '1' : '0');
+  } catch {
+    // Without storage the choice lasts for this session.
+  }
+});
+
+function thumbnailKey(image: StripImage): string {
+  return `${image.path}|${image.modified}|${image.size}`;
+}
+
+function imageTitle(image: StripImage): string {
+  if (!image.supported) {
+    return `${image.name}: Dieses Format (HEIC) liest Typst nicht. Bitte als JPEG speichern.`;
+  }
+  return `${image.name} einfügen${image.used ? ' (schon im Dokument verwendet)' : ''}`;
+}
+
+function showNotice(text: string, duration = 5000): void {
+  pdfNotice.value = text;
+  window.setTimeout(() => {
+    if (pdfNotice.value === text) pdfNotice.value = '';
+  }, duration);
+}
+
+/** Lists the image folder; a missing folder is an empty strip. */
+async function refreshImages(): Promise<void> {
+  const space = props.space;
+  if (destroyed || !imageStripAvailable.value || !space || viewMode.value) return;
+  const run = ++imageListRun;
+  const folder = imageFolderPath(documentPath(props.resource?.path));
+  let entries: FolderEntry[] = [];
+  let exists = true;
+  try {
+    entries = await ocContext.listFolder!(space, folder);
+  } catch {
+    exists = false;
+  }
+  if (destroyed || run !== imageListRun) return;
+  imageFolderExists = exists;
+  imageEntries.value = entries;
+  for (const image of stripImages(entries, '')) void loadThumbnail(image);
+}
+
+async function loadThumbnail(image: StripImage): Promise<void> {
+  const key = thumbnailKey(image);
+  if (!ocContext.loadThumbnail || !props.space || thumbnailsRequested.has(key)) return;
+  thumbnailsRequested.add(key);
+  try {
+    const url = await ocContext.loadThumbnail(props.space, image.entry);
+    if (url) thumbnails[key] = url;
+  } catch {
+    // The tile keeps its placeholder.
+  }
+}
+
+function onFilesChanged(): void {
+  window.clearTimeout(imageEventTimer);
+  imageEventTimer = window.setTimeout(() => {
+    void refreshImages();
+  }, 1000);
+}
+
+/** Inserts a block on its own line at the cursor and selects the placeholder title. */
+function insertImageBlock(name: string, at?: number): void {
+  if (!editorView) return;
+  const {state} = editorView;
+  const snippet = imageSnippet(name, usesStepTemplate(state.doc.toString()));
+  const line = state.doc.lineAt(at ?? state.selection.main.head);
+  const lead = line.text.trim() ? '\n\n' : '';
+  const from = line.text.trim() ? line.to : line.from;
+  const to = line.to;
+  editorView.dispatch({
+    changes: {from, to, insert: lead + snippet.text},
+    selection: {
+      anchor: from + lead.length + snippet.selectFrom,
+      head: from + lead.length + snippet.selectTo,
+    },
+    scrollIntoView: true,
+  });
+  editorView.focus();
+}
+
+/**
+ * Inserts an image of the strip. A large photo goes in as scaled-down copy
+ * (`foto-klein.jpg` next to the untouched original), created on first use.
+ * `data` saves the download when the original was just uploaded from here.
+ */
+async function insertImage(image: StripImage, at?: number, data?: ArrayBuffer): Promise<void> {
+  const space = props.space;
+  if (!editorView || props.isReadOnly || !space || imageBusy.value) return;
+  if (!image.supported) {
+    showNotice('HEIC-Fotos liest Typst nicht. Bitte als JPEG speichern.', 8000);
+    return;
+  }
+  let name = image.name;
+  if (shrinkPhotos.value && needsSmallCopy(image.name, image.size)) {
+    const smallName = smallCopyName(image.name);
+    if (imageEntries.value.some((entry) => entry.name === smallName)) {
+      name = smallName;
+    } else if (ocContext.readFile && ocContext.uploadFile) {
+      imageBusy.value = 'Foto wird verkleinert …';
+      try {
+        const original = data ?? (await ocContext.readFile(space, image.path));
+        const small = await downscaleImage(original, SMALL_COPY_SIDE);
+        if (small) {
+          const folder = imageFolderPath(documentPath(props.resource?.path));
+          await ocContext.uploadFile(space, `${folder}/${smallName}`, small);
+          name = smallName;
+          void refreshImages();
+        }
+      } catch (err) {
+        showNotice(`Verkleinern fehlgeschlagen, Original eingefügt: ${formatCompileError(err)}`, 8000);
+      } finally {
+        imageBusy.value = '';
+      }
+    }
+  }
+  if (destroyed) return;
+  insertImageBlock(name, at);
+}
+
+/** Stores a pasted or dropped image in bilder/ and inserts it. */
+async function addImageFile(file: File, pasted: boolean, at?: number): Promise<void> {
+  const space = props.space;
+  if (!space || !ocContext.uploadFile || imageBusy.value) return;
+  const extension = imageExtension(file);
+  if (!extension) {
+    showNotice(
+      isUnsupportedImage(file.name)
+        ? 'HEIC-Fotos liest Typst nicht. Bitte als JPEG speichern.'
+        : `Dieses Bildformat liest Typst nicht: ${file.name}`,
+      8000,
+    );
+    return;
+  }
+  imageBusy.value = 'Bild wird hochgeladen …';
+  let stored: StripImage | undefined;
+  let data: ArrayBuffer | undefined;
+  try {
+    data = await file.arrayBuffer();
+    const folder = imageFolderPath(documentPath(props.resource?.path));
+    await refreshImages();
+    if (!imageFolderExists) {
+      // Fails when the folder appeared meanwhile; the upload decides.
+      await ocContext.createFolder?.(space, folder).catch((): void => undefined);
+    }
+    // Clipboard images arrive as "image.png": give them a telling name.
+    const wanted = pasted ? screenshotName(new Date(), extension) : safeFileName(file.name, extension);
+    const name = uniqueName(wanted, new Set(imageEntries.value.map((entry) => entry.name)));
+    const path = `${folder}/${name}`;
+    await ocContext.uploadFile(space, path, data);
+    const entry = {name, path, size: data.byteLength, modified: Date.now(), isFolder: false};
+    stored = {...entry, used: false, supported: true, entry};
+    void refreshImages();
+  } catch (err) {
+    showNotice(`Bild konnte nicht hochgeladen werden: ${formatCompileError(err)}`, 8000);
+  } finally {
+    imageBusy.value = '';
+  }
+  if (stored) await insertImage(stored, at, data);
+}
+
+function imageFilesOf(transfer: DataTransfer | null): File[] {
+  return [...(transfer?.files ?? [])].filter(
+    (file) => file.type.startsWith('image/') || isUnsupportedImage(file.name),
+  );
+}
+
+/** Ctrl+V with an image in the clipboard, or image files dropped on the source. */
+function onEditorImages(event: ClipboardEvent | DragEvent, view: EditorView): boolean {
+  if (props.isReadOnly || !props.space || !ocContext.uploadFile) return false;
+  const isDrop = 'dataTransfer' in event;
+  const files = imageFilesOf(isDrop ? event.dataTransfer : event.clipboardData);
+  if (!files.length) return false;
+  event.preventDefault();
+  const at = isDrop
+    ? (view.posAtCoords({x: event.clientX, y: event.clientY}) ?? undefined)
+    : undefined;
+  void (async () => {
+    for (const file of files) await addImageFile(file, !isDrop, at);
+  })();
+  return true;
+}
+
 // --- Editor helpers (typst.app-style formatting toolbar) --------------------
 
 function wrapSelection(prefix: string, suffix = prefix): void {
@@ -871,6 +1169,8 @@ watch(
       lastEmitted = text;
       dirty.value = false;
       setEditorContent(text);
+      imageEntries.value = [];
+      void refreshImages();
       // Wiki flow: existing pages open for reading, new (empty) pages for
       // writing.
       viewMode.value = props.isReadOnly || text.trim().length > 0;
@@ -927,8 +1227,10 @@ onMounted(() => {
         }),
         lintGutter(),
         EditorState.readOnly.of(props.isReadOnly),
+        EditorView.domEventHandlers({paste: onEditorImages, drop: onEditorImages}),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
+            sourceRevision.value++;
             scheduleCompile();
             scheduleEmit();
           }
@@ -941,6 +1243,17 @@ onMounted(() => {
     }),
   });
 
+  sourceRevision.value++;
+  void refreshImages();
+  imagePollTimer = window.setInterval(() => {
+    if (document.visibilityState === 'visible') void refreshImages();
+  }, IMAGE_POLL_MS);
+  try {
+    unsubscribeFileEvents = ocContext.onFilesChanged?.(onFilesChanged);
+  } catch {
+    // Without the event stream the poll and the window focus remain.
+  }
+
   void compileNow();
 });
 
@@ -951,6 +1264,9 @@ onBeforeUnmount(() => {
   previewContainer = undefined;
   window.clearTimeout(emitTimer);
   window.clearTimeout(compileTimer);
+  window.clearTimeout(imageEventTimer);
+  window.clearInterval(imagePollTimer);
+  unsubscribeFileEvents?.();
   editorView?.destroy();
   editorView = undefined;
 });
@@ -1097,6 +1413,8 @@ onBeforeUnmount(() => {
 }
 
 .editor-pane {
+  display: flex;
+  flex-direction: column;
   flex: 0 0 50%;
   min-width: 0;
   overflow: hidden;
@@ -1104,7 +1422,113 @@ onBeforeUnmount(() => {
 }
 
 .editor-host {
-  height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.image-strip {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--toolbar-border);
+  background: var(--toolbar-bg);
+  color: var(--toolbar-text);
+  font-size: 12px;
+}
+
+.image-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+}
+
+.image-strip-folder {
+  color: var(--toolbar-muted);
+  font-family: ui-monospace, monospace;
+}
+
+.image-strip-option {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.image-strip-list {
+  display: flex;
+  gap: 6px;
+  padding: 2px 8px 6px;
+  overflow-x: auto;
+}
+
+.image-strip-empty {
+  margin: 0;
+  padding: 2px 8px 8px;
+  color: var(--toolbar-muted);
+}
+
+.image-tile {
+  position: relative;
+  display: flex;
+  flex: 0 0 96px;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 96px;
+  padding: 3px;
+  border: 1px solid var(--toolbar-border);
+  border-radius: 4px;
+  background: var(--field-bg);
+  color: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.image-tile:hover {
+  border-color: var(--accent);
+}
+
+.image-tile.used {
+  border-color: var(--accent);
+}
+
+.image-tile.unsupported {
+  opacity: 0.55;
+}
+
+.image-tile img,
+.image-tile-blank {
+  display: grid;
+  place-items: center;
+  width: 88px;
+  height: 60px;
+  object-fit: contain;
+  font-size: 22px;
+}
+
+.image-tile-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.image-tile-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 11px;
+}
+
+.image-tile-badge.warn {
+  background: #c50042;
 }
 
 .editor-host :deep(.cm-editor) {

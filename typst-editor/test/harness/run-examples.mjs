@@ -42,6 +42,9 @@ const EXAMPLES = [
       '/vorlagen/arbeitsanweisung.typ',
     ],
     reference: 'editor',
+    // A new photo in bilder/ shows up in the image strip; a click inserts it
+    // as a new step (checked after everything else).
+    newPhoto: {name: '06-neu.jpg', copyOf: '05-fertig.jpg'},
   },
   {
     doc: '/pruefanleitung-kleinsteuerung/pruefanleitung-kleinsteuerung.typ',
@@ -60,6 +63,46 @@ const args = process.argv.slice(2);
 const outDir = args.includes('--out') ? resolve(args[args.indexOf('--out') + 1]) : '';
 const update = args.includes('--update');
 const only = args.filter((arg) => arg.endsWith('.typ'));
+
+// Acceptance of the image strip: a photo put into bilder/ appears there
+// (newest first, not yet used), one click adds a step with it and the
+// preview shows it.
+async function checkNewPhoto(page, example, imagesBefore, fail) {
+  const folder = example.doc.replace(/[^/]*$/, 'bilder/');
+  const {name, copyOf} = example.newPhoto;
+  await page.click('button:has-text("Bearbeiten")');
+  await page.waitForSelector('.image-tile', {timeout: 20000});
+  const before = await page.locator('.image-tile').count();
+  if ((await page.locator('.image-tile.used').count()) !== before) {
+    fail('all pictures of the example should be marked as used in the image strip');
+  }
+  await page.evaluate(
+    ([path, source]) => {
+      window.__examples.addFile(path, source);
+      window.dispatchEvent(new Event('focus'));
+    },
+    [folder + name, folder + copyOf],
+  );
+  await page.waitForFunction((count) => document.querySelectorAll('.image-tile').length > count, before, {
+    timeout: 20000,
+  });
+  const first = page.locator('.image-tile').first();
+  if ((await first.getAttribute('data-name')) !== name) fail('the new photo should come first in the image strip');
+  if ((await first.getAttribute('class')).includes('used')) fail('the new photo must not be marked as used yet');
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await first.click();
+  const step = `#schritt(bild: image("bilder/${name}"))[Titel][Text]`;
+  await page.waitForFunction((text) => document.querySelector('.cm-content')?.textContent?.includes(text), step, {timeout: 10000});
+  await page.waitForFunction(
+    (count) =>
+      (document.querySelector('.typst-preview')?.shadowRoot?.querySelectorAll('image').length ?? 0) > count,
+    imagesBefore,
+    {timeout: 120000},
+  );
+  if (await page.locator('.error-banner').count()) fail('the inserted step should compile');
+  if (!(await first.getAttribute('class')).includes('used')) fail('the inserted photo should be marked as used');
+}
 
 const browser = await chromium.launch({
   executablePath: process.env.HARNESS_CHROMIUM ?? '/opt/pw-browsers/chromium',
@@ -149,6 +192,7 @@ try {
           writeFileSync(join(examplesDir, example.doc.replace(/\.typ$/, '.pdf')), pdf);
         }
       }
+      if (example.newPhoto && !result.error) await checkNewPhoto(page, example, result.images, fail);
       report.push(
         `${example.doc}: ${result.pages} pages, ${result.images} images, ` +
           `${result.reads.length} files, pdf ${pdf ? `${Math.round(pdf.length / 1024)} kB` : '-'}` +

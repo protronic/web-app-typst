@@ -19,8 +19,42 @@ type OpenTypFn = (space: SpaceResource, targetResourcePath: string) => Promise<v
  */
 type ReadFileFn = (space: SpaceResource, path: string) => Promise<ArrayBuffer>;
 
+
+/** One entry of a folder listing. */
+export type FolderEntry = {
+  name: string;
+  /** Space path. */
+  path: string;
+  size: number;
+  /** Last modification, milliseconds since the epoch (0 when unknown). */
+  modified: number;
+  isFolder: boolean;
+  /** The host's resource object, needed for the preview service. */
+  resource?: unknown;
+};
+/** listFolder lists the direct children of a folder; rejects when it does not exist. */
+type ListFolderFn = (space: SpaceResource, path: string) => Promise<FolderEntry[]>;
+/** uploadFile writes a new file; rejects when the path exists already. */
+type UploadFileFn = (space: SpaceResource, path: string, content: ArrayBuffer) => Promise<void>;
+type CreateFolderFn = (space: SpaceResource, path: string) => Promise<void>;
+/**
+ * loadThumbnail asks OpenCloud's preview service for a small rendition of a
+ * listed file and resolves to an image URL (undefined: no preview).
+ */
+type LoadThumbnailFn = (space: SpaceResource, entry: FolderEntry) => Promise<string | undefined>;
+/**
+ * onFilesChanged subscribes to OpenCloud's change notifications (server-sent
+ * events: uploads, renames, deletions) and returns the unsubscribe function.
+ */
+type OnFilesChangedFn = (callback: () => void) => () => void;
+
 export const ocContext: {
   savePdf?: SavePdfFn;
   openTyp?: OpenTypFn;
   readFile?: ReadFileFn;
+  listFolder?: ListFolderFn;
+  uploadFile?: UploadFileFn;
+  createFolder?: CreateFolderFn;
+  loadThumbnail?: LoadThumbnailFn;
+  onFilesChanged?: OnFilesChangedFn;
 } = {};

@@ -9,6 +9,10 @@ type HarnessState = {
   pdfSaves: Array<{path: string; size: number; head: number[]}>;
   wikiNav: Array<{space: string | null; to: string}>;
   reads: string[];
+  lists: string[];
+  uploads: Array<{path: string; size: number}>;
+  foldersCreated: string[];
+  thumbnails: string[];
   errors: string[];
 };
 
@@ -16,7 +20,9 @@ declare global {
   interface Window {
     __harness: HarnessState;
     __remount: () => void;
-    __files: Map<string, string>;
+    __files: Map<string, string | ArrayBuffer>;
+    __folders: Set<string>;
+    __mtimes: Map<string, number>;
   }
 }
 
@@ -26,6 +32,10 @@ window.__harness = {
   pdfSaves: [],
   wikiNav: [],
   reads: [],
+  lists: [],
+  uploads: [],
+  foldersCreated: [],
+  thumbnails: [],
   errors: [],
 };
 
@@ -39,11 +49,57 @@ window.__files = new Map([
   ],
   ['/unbenutzt.typ', 'Diese Datei wird nicht verwendet.\n'],
 ]);
+const fileBytes = (content: string | ArrayBuffer): ArrayBuffer =>
+  typeof content === 'string' ? (new TextEncoder().encode(content).buffer as ArrayBuffer) : content;
 ocContext.readFile = async (_space, path) => {
   window.__harness.reads.push(path);
-  const text = window.__files.get(path);
-  if (text === undefined) throw new Error(`404 ${path}`);
-  return new TextEncoder().encode(text).buffer as ArrayBuffer;
+  const content = window.__files.get(path);
+  if (content === undefined) throw new Error(`404 ${path}`);
+  return fileBytes(content);
+};
+
+// Mocks the folder side of the bridge for the image strip: listing, upload,
+// folder creation and the preview service. A folder exists while it holds a
+// file or was created; __mtimes gives files a modification time.
+window.__folders = new Set();
+window.__mtimes = new Map();
+ocContext.listFolder = async (_space, path) => {
+  window.__harness.lists.push(path);
+  const children = [...window.__files.keys()].filter(
+    (file) => file.startsWith(`${path}/`) && !file.slice(path.length + 1).includes('/'),
+  );
+  if (!children.length && !window.__folders.has(path)) throw new Error(`404 ${path}`);
+  return children.map((file) => ({
+    name: file.slice(path.length + 1),
+    path: file,
+    size: fileBytes(window.__files.get(file)!).byteLength,
+    modified: window.__mtimes.get(file) ?? 0,
+    isFolder: false,
+  }));
+};
+ocContext.createFolder = async (_space, path) => {
+  window.__harness.foldersCreated.push(path);
+  window.__folders.add(path);
+};
+ocContext.uploadFile = async (_space, path, content) => {
+  const folder = path.replace(/\/[^/]*$/, '');
+  const folderExists =
+    window.__folders.has(folder) || [...window.__files.keys()].some((file) => file.startsWith(`${folder}/`));
+  if (!folderExists) throw new Error(`409 ${folder}`);
+  if (window.__files.has(path)) throw new Error(`412 ${path}`);
+  window.__harness.uploads.push({path, size: content.byteLength});
+  window.__files.set(path, content);
+  window.__mtimes.set(path, Date.now());
+};
+// Like the preview service: a small rendition, never the original bytes.
+ocContext.loadThumbnail = async (_space, entry) => {
+  window.__harness.thumbnails.push(entry.path);
+  return (
+    'data:image/svg+xml,' +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><rect width="32" height="24" fill="#789"/></svg>',
+    )
+  );
 };
 
 // Mocks the OpenCloud WebDAV bridge: the PDF export must land here.
