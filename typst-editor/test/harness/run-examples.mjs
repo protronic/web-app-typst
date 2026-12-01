@@ -24,10 +24,9 @@ const WRAPPER_PATH = '/__typst-editor__/main.typ';
 const EXAMPLES = [
   {
     doc: '/petition/petition.typ',
-    // The reference (Typst CLI, Inter + Libertinus Serif) has 2 pages. The
-    // editor only bundles DejaVu, so the text runs wider and needs a third.
-    pages: 3,
-    referencePages: 2,
+    // Two pages like the reference (Typst CLI). This needs Libertinus Serif,
+    // which the editor bundles; with the wider DejaVu faces it would be three.
+    pages: 2,
     reads: [],
     reference: 'cli',
   },
@@ -104,6 +103,11 @@ try {
           error: document.querySelector('.error-banner')?.textContent ?? '',
           pages: root?.querySelectorAll('.typst-page').length ?? 0,
           images: root?.querySelectorAll('image').length ?? 0,
+          // Every page lies on its own sheet, separated by a visible gap.
+          sheets: [...(root?.querySelectorAll('.page-sheet') ?? [])].map((sheet) => {
+            const box = sheet.getBoundingClientRect();
+            return {top: box.top, bottom: box.bottom};
+          }),
           reads: [...new Set(window.__examples.reads)].sort(),
           missing: [...new Set(window.__examples.missing)].sort(),
           errors: window.__examples.errors,
@@ -117,6 +121,12 @@ try {
       if (result.errors.length) fail(`page errors: ${result.errors.join(' | ')}`);
       if (result.missing.length) fail(`files not found: ${result.missing.join(', ')}`);
       if (result.pages !== example.pages) fail(`expected ${example.pages} pages, got ${result.pages}`);
+      if (result.sheets.length !== result.pages) {
+        fail(`expected one sheet per page, got ${result.sheets.length} for ${result.pages} pages`);
+      }
+      if (result.sheets.some((sheet, i) => i > 0 && sheet.top - result.sheets[i - 1].bottom < 4)) {
+        fail('pages are not visibly separated in the preview');
+      }
       if (JSON.stringify(result.reads) !== JSON.stringify([...example.reads].sort())) {
         fail(`unexpected files read: ${JSON.stringify(result.reads)}`);
       }

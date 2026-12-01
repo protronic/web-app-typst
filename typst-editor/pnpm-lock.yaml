@@ -23,6 +23,9 @@ importers:
       '@codemirror/view':
         specifier: ^6.43.9
         version: 6.43.9
+      '@expo-google-fonts/libertinus-serif':
+        specifier: 0.4.0
+        version: 0.4.0
       '@myriaddreamin/typst-ts-renderer':
         specifier: ^0.7.0
         version: 0.7.0
@@ -190,6 +193,9 @@ packages:
 
   '@emoji-mart/data@1.2.1':
     resolution: {integrity: sha512-no2pQMWiBy6gpBEiqGeU77/bFejDqUTRY7KX+0+iur13op3bqUsXdnwoZs6Xb1zbv0gAj5VvS1PWoUUckSr5Dw==}
+
+  '@expo-google-fonts/libertinus-serif@0.4.0':
+    resolution: {integrity: sha512-oS0Iyf2lVIpt3w4FIZMry3ODQ+sop+dalzAyPY/dbs+zhY7bJlt6QO8OkvyILMowz4OTvnq0Adi6pqw+20oh7Q==}
 
   '@floating-ui/core@1.8.0':
     resolution: {integrity: sha512-0CIZ5itps/8x7BG8dEIhs53BvCUH2PCoogtakwRTut+Arm58sJooJ0AuZhLw2HJYIR5cMLNPBSS728sPho2khQ==}
@@ -2444,6 +2450,8 @@ snapshots:
   '@cropper/utils@2.2.0': {}
 
   '@emoji-mart/data@1.2.1': {}
+
+  '@expo-google-fonts/libertinus-serif@0.4.0': {}
 
   '@floating-ui/core@1.8.0':
     dependencies:
