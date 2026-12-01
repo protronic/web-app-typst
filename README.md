@@ -1,34 +1,34 @@
 # Typst für OpenCloud
 
-Zwei OpenCloud-Web-Extensions für [Typst](https://typst.app/docs)-Dokumente
-(`.typ`). Beide kompilieren vollständig im Browser über den
+OpenCloud-Web-Extension für [Typst](https://typst.app/docs)-Dokumente
+(`.typ`). Kompiliert wird vollständig im Browser über den
 [typst.ts](https://github.com/Myriad-Dreamin/typst.ts)-WASM-Compiler, ohne
 Server und ohne CDN.
 
 | Verzeichnis | App | Inhalt |
 |---|---|---|
 | [`typst-editor/`](typst-editor/README.md) | `typst-editor` | Quelltext-Editor (CodeMirror) mit Live-Vorschau, Wiki-Lesemodus und PDF-Export; Standard-App für `.typ` |
-| [`typst-wysiwyg/`](typst-wysiwyg/app/UPSTREAM.md) | `typst-wysiwyg` | Block-basierter WYSIWYG-Editor, eingebettete Kopie von [ortic/typst-wysiwyg](https://github.com/ortic/typst-wysiwyg) |
 
-Die beiden Apps verweisen aufeinander: Der Typst-Editor öffnet ein Dokument
-per Knopf im WYSIWYG-Editor und umgekehrt („Quelltext“).
-
-Jede App ist ein eigenes pnpm-Paket mit eigenem Lockfile und baut nach
+Die App ist ein eigenes pnpm-Paket mit eigenem Lockfile und baut nach
 `dist/web`.
+
+Der frühere WYSIWYG-Editor (`typst-wysiwyg/`, eingebettete Kopie von
+[ortic/typst-wysiwyg](https://github.com/ortic/typst-wysiwyg)) wurde entfernt;
+er steht weiter in der git-Historie.
 
 ## Entwicklung
 
 ```sh
-cd typst-editor          # bzw. typst-wysiwyg
+cd typst-editor
 pnpm install
 pnpm build               # Produktions-Build nach dist/web
 pnpm run check           # Build + Typprüfung
 ```
 
-Smoke-Tests im Browser (Playwright), jeweils im App-Verzeichnis:
+Smoke-Tests im Browser (Playwright), im App-Verzeichnis:
 
 ```sh
-pnpm exec vite --config vite.harness.config.ts   # typst-editor: Port 5301, typst-wysiwyg: Port 5302
+pnpm exec vite --config vite.harness.config.ts   # Port 5301
 node test/harness/run-harness.mjs
 ```
 
@@ -46,16 +46,15 @@ node test/harness/run-examples.mjs
 
 ## Einsatz
 
-Gebaut und ausgerollt werden die Apps im Repository
+Gebaut und ausgerollt wird die App im Repository
 [protronic/opencloud-compose](https://github.com/protronic/opencloud-compose),
 das dieses Repository als Submodul `web-app-submodules/web-app-typst` einbindet
-(`build-web-extensions.sh typst-editor typst-wysiwyg`). Dort legt die
+(`build-web-extensions.sh typst-editor`). Dort legt die
 Variable `OC_WEB_APPS` fest, welche Apps ein Server bekommt.
 
-Die Historie bis November 2026 stammt aus opencloud-compose, wo beide Apps
+Die Historie bis November 2026 stammt aus opencloud-compose, wo die Apps
 zuvor direkt lagen.
 
 ## Lizenz
 
-MIT, siehe [LICENSE](LICENSE). Für die eingebettete Kopie von
-ortic/typst-wysiwyg gilt deren Lizenz in `typst-wysiwyg/app/LICENSE`.
+MIT, siehe [LICENSE](LICENSE).
