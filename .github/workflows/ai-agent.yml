@@ -1,0 +1,44 @@
+name: AI Coding Agent
+
+# Ruft den zentralen Agenten aus protronic/ai-agent auf. Modelle, Limits, Labels und der Ablauf
+# stehen dort und gelten ohne Aenderung an dieser Datei; hier steht nur das Setup dieses Repos.
+# Start: Label ai:claude, ai:claude-opus, ai:mistral oder ai:mistral-large am Issue,
+#        Kommentar mit @claude, @claude-opus, @mistral oder @mistral-large im Issue oder Pull Request,
+#        oder "Run workflow" mit Issue-Nummer (ohne Nummer: nur die Labels anlegen bzw. abgleichen).
+on:
+  issue_comment:
+    types: [created]
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Issue- oder PR-Nummer (leer = nur Labels anlegen bzw. abgleichen)"
+        type: string
+        default: ""
+      variant:
+        description: "Variante: claude, claude-opus, mistral oder mistral-large"
+        type: string
+        default: "claude"
+
+jobs:
+  agent:
+    uses: protronic/ai-agent/.github/workflows/ai-agent.yml@main
+    secrets: inherit
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    with:
+      issue-number: ${{ inputs.issue }}
+      variant: ${{ inputs.variant }}
+      # --- Setup dieses Repos ---
+      node-version: "22"
+      setup: |
+        # pnpm in der Version aus packageManager (package.json); jede App hat ein eigenes Lockfile.
+        npm install -g --no-audit --no-fund pnpm@10.33.3
+        for app in typst-editor typst-wysiwyg; do
+          if [ -f "$app/package.json" ]; then (cd "$app" && pnpm install --frozen-lockfile); fi
+        done
+        # Browser fuer die Playwright-Tests im Harness: das vorinstallierte Chrome des Runners.
+        echo "HARNESS_CHROMIUM=$(command -v google-chrome || command -v chromium)" >> "$GITHUB_ENV"
