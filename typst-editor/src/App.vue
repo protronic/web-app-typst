@@ -64,11 +64,65 @@
           </button>
         </div>
         <span class="separator" aria-hidden="true" />
+        <div class="toolbar-group insert-group" aria-label="Bausteine">
+          <button
+            type="button"
+            class="tb-btn-text insert-toggle"
+            title="Baustein der Vorlage für Arbeitsanweisungen einfügen"
+            aria-haspopup="menu"
+            :aria-expanded="insertMenuOpen"
+            @click="insertMenuOpen = !insertMenuOpen"
+          >
+            Einfügen ▾
+          </button>
+          <button
+            type="button"
+            class="tb-btn help-toggle"
+            title="Kurzhilfe zu den Bausteinen"
+            @click="helpOpen = true"
+          >
+            ?
+          </button>
+          <template v-if="insertMenuOpen">
+            <div class="menu-backdrop" @pointerdown="insertMenuOpen = false" />
+            <div class="insert-menu" role="menu">
+              <button
+                v-for="block in BLOCKS"
+                :key="block.id"
+                type="button"
+                role="menuitem"
+                :data-block="block.id"
+                :disabled="block.id === PHOTO_STEP && !canUploadImages"
+                @click="onInsertBlock(block)"
+              >
+                {{ block.label }}
+              </button>
+            </div>
+          </template>
+          <input
+            ref="photoInput"
+            type="file"
+            accept="image/*"
+            class="photo-input"
+            hidden
+            @change="onPhotoPicked"
+          />
+        </div>
+        <span class="separator" aria-hidden="true" />
       </template>
       <span v-if="statusText" class="status-hint" :class="{error: compileFailed}">
         {{ statusText }}
       </span>
       <span class="spacer" />
+      <button
+        v-if="canCreateDocument"
+        type="button"
+        class="tb-btn-text"
+        title="Neue Arbeitsanweisung oder Prüfanleitung aus der Vorlage anlegen"
+        @click="openNewDocument"
+      >
+        Neu aus Vorlage
+      </button>
       <button
         v-if="!isReadOnly"
         type="button"
@@ -227,6 +281,73 @@
           </div>
         </div>
       </div>
+      <div v-if="helpOpen" class="about-backdrop" @pointerdown.self="helpOpen = false">
+        <div class="about-dialog help-dialog" role="dialog" aria-label="Kurzhilfe zu den Bausteinen">
+          <h2>Bausteine für Arbeitsanweisungen</h2>
+          <p>
+            Über „Einfügen“ kommt ein Baustein unter den Absatz, in dem die Schreibmarke steht. Der
+            markierte Platzhalter wird direkt überschrieben; Text steht immer zwischen eckigen
+            Klammern.
+          </p>
+          <dl class="help-list">
+            <template v-for="entry in BLOCK_HELP" :key="entry.name">
+              <dt>{{ entry.name }}</dt>
+              <dd>
+                {{ entry.purpose }}
+                <code>{{ entry.example }}</code>
+              </dd>
+            </template>
+          </dl>
+          <p>
+            Logo, Farben und Kopf aller Dokumente legt die Vorlage im Space fest:
+            <code>{{ TEMPLATE_PATH }}</code>
+          </p>
+          <div class="about-actions">
+            <button type="button" @click="helpOpen = false">Schließen</button>
+          </div>
+        </div>
+      </div>
+      <div v-if="newDoc.open" class="about-backdrop" @pointerdown.self="newDoc.open = false">
+        <form
+          class="about-dialog new-dialog"
+          role="dialog"
+          aria-label="Neu aus Vorlage"
+          @submit.prevent="createFromTemplate"
+        >
+          <h2>Neu aus Vorlage</h2>
+          <label>
+            Art
+            <select v-model="newDoc.art" name="art">
+              <option v-for="kind in DOCUMENT_KINDS" :key="kind.art">{{ kind.art }}</option>
+            </select>
+          </label>
+          <label>
+            Dokument-Nr.
+            <input v-model="newDoc.nummer" name="nummer" type="text" />
+          </label>
+          <label>
+            Titel
+            <input v-model="newDoc.titel" name="titel" type="text" required />
+          </label>
+          <label>
+            Erstellt von
+            <input v-model="newDoc.erstellt" name="erstellt" type="text" />
+          </label>
+          <label>
+            Ablage (Ordner im Space)
+            <input v-model="newDoc.ordner" name="ordner" type="text" placeholder="/" />
+          </label>
+          <p v-if="newDocPath" class="new-dialog-path">
+            Wird angelegt: <code>{{ newDocPath }}</code> mit dem Ordner <code>{{ IMAGE_FOLDER }}/</code>
+            daneben.
+          </p>
+          <p v-if="newDoc.error" class="new-dialog-error">{{ newDoc.error }}</p>
+          <div class="about-actions">
+            <button type="button" @click="newDoc.open = false">Abbrechen</button>
+            <button type="submit" :disabled="!newDocPath || newDoc.busy">Anlegen</button>
+          </div>
+        </form>
+      </div>
     </main>
   </div>
 </template>
@@ -259,7 +380,7 @@ import {basicSetup} from 'codemirror';
 import {EditorView, keymap} from '@codemirror/view';
 import {EditorState, StateEffect, StateField, type Text} from '@codemirror/state';
 import {indentWithTab, redo, undo} from '@codemirror/commands';
-import {LanguageSupport} from '@codemirror/language';
+import {ensureSyntaxTree, LanguageSupport} from '@codemirror/language';
 import {type Diagnostic, linter, lintGutter} from '@codemirror/lint';
 import {typst_lezer, typstLezerLinter} from 'codemirror-lang-typst/lezer';
 import type {Resource, SpaceResource} from '@opencloud-eu/web-client';
@@ -292,6 +413,19 @@ import {
   WRAPPER_PATH,
   wrapperSource,
 } from './projectFiles';
+import {
+  type Block,
+  BLOCK_HELP,
+  BLOCKS,
+  blockSnippet,
+  DOCUMENT_KINDS,
+  folderSlug,
+  missingImport,
+  newDocumentSource,
+  PHOTO_STEP,
+  TEMPLATE_PATH,
+  TEMPLATE_STARTER,
+} from './template';
 import {computed, onBeforeUnmount, onMounted, reactive, ref, watch} from 'vue';
 
 type ContentValue = string | ArrayBuffer | Uint8Array;
@@ -352,6 +486,7 @@ let dividerPointer: number | null = null;
 let projectFiles: ProjectFiles | undefined;
 let filesDocPath = '';
 let lastFocusRefresh = 0;
+let templateTried = false;
 // Loading a referenced file can reveal further references (an included
 // chapter with its own images), and the compiler stops at the first file it
 // cannot read: a document with 20 new photos needs 20 rounds. Every round
@@ -564,7 +699,8 @@ async function compileDocument(): Promise<Uint8Array | undefined> {
       outcome = {diagnostics: Array.isArray(err) ? (err as CompilerDiagnostic[]) : [{message: formatCompileError(err)}]};
     }
     const more = await projectFiles!.loadRequested(readFile, new Set([docPath, WRAPPER_PATH]));
-    if (!more || destroyed) break;
+    if (destroyed) break;
+    if (!more && !(await restoreTemplate())) break;
   }
   showDiagnostics(outcome.diagnostics ?? [], docPath, source);
   return outcome.diagnostics?.some(isError) ? undefined : outcome.result;
@@ -577,6 +713,7 @@ async function resetProjectFiles(docPath: string): Promise<void> {
     (path) => $typst.unmapShadow(path),
   );
   await projectFiles.clear();
+  templateTried = false;
   if (filesDocPath) {
     // Wiki navigation: drop the previous document of this instance.
     await $typst.unmapShadow(filesDocPath).catch((): void => undefined);
@@ -826,6 +963,14 @@ function resolveWikiPath(currentPath: string, target: string): string | null {
   return parts.length ? `/${parts.join('/')}` : null;
 }
 
+/** Flushes pending edits before another document replaces this one. */
+function saveBeforeLeaving(): void {
+  if (props.isReadOnly || !dirty.value) return;
+  window.clearTimeout(emitTimer);
+  emitContent();
+  emit('save');
+}
+
 async function openWikiTarget(target: string): Promise<void> {
   const currentPath = props.resource?.path ?? '/';
   const resolved = resolveWikiPath(currentPath, target);
@@ -835,12 +980,7 @@ async function openWikiTarget(target: string): Promise<void> {
     window.setTimeout(() => (pdfNotice.value = ''), 4000);
     return;
   }
-  // Flush pending edits before leaving the page.
-  if (!props.isReadOnly && dirty.value) {
-    window.clearTimeout(emitTimer);
-    emitContent();
-    emit('save');
-  }
+  saveBeforeLeaving();
   pdfNotice.value = `Öffne ${resolved.split('/').pop()} …`;
   try {
     await ocContext.openTyp(props.space, resolved);
@@ -985,32 +1125,58 @@ function onFilesChanged(): void {
   }, 1000);
 }
 
-/** Inserts a block on its own line at the cursor and selects the placeholder title. */
-function insertImageBlock(name: string, at?: number): void {
+type Snippet = {text: string; selectFrom: number; selectTo: number};
+
+/**
+ * Inserts a snippet on its own line and selects its placeholder. A building
+ * block of the template goes below the top-level element the cursor is in
+ * (a step never lands inside another step) and brings the template import
+ * along when the document lacks it; a plain image stays at the cursor line.
+ */
+function insertOnOwnLine(snippet: Snippet, isBlock: boolean, at?: number): void {
   if (!editorView) return;
   const {state} = editorView;
-  const snippet = imageSnippet(name, usesStepTemplate(state.doc.toString()));
-  const line = state.doc.lineAt(at ?? state.selection.main.head);
+  let line = state.doc.lineAt(at ?? state.selection.main.head);
+  if (isBlock && line.text.trim()) {
+    const tree = ensureSyntaxTree(state, state.doc.length, 500);
+    let node = tree?.resolveInner(line.to, -1);
+    while (node?.parent?.parent) node = node.parent;
+    if (node?.parent && node.to > line.to) line = state.doc.lineAt(node.to);
+  }
+  const head = isBlock ? missingImport(state.doc.toString()) : '';
   const lead = line.text.trim() ? '\n\n' : '';
   const from = line.text.trim() ? line.to : line.from;
   const to = line.to;
+  const start = head.length + from + lead.length;
   editorView.dispatch({
-    changes: {from, to, insert: lead + snippet.text},
-    selection: {
-      anchor: from + lead.length + snippet.selectFrom,
-      head: from + lead.length + snippet.selectTo,
-    },
+    changes: [
+      {from: 0, insert: head},
+      {from, to, insert: lead + snippet.text},
+    ],
+    selection: {anchor: start + snippet.selectFrom, head: start + snippet.selectTo},
     scrollIntoView: true,
   });
   editorView.focus();
 }
 
+function insertImageBlock(name: string, at?: number, forceStep = false): void {
+  if (!editorView) return;
+  const asStep = forceStep || usesStepTemplate(editorView.state.doc.toString());
+  insertOnOwnLine(imageSnippet(name, asStep), asStep, at);
+}
+
 /**
  * Inserts an image of the strip. A large photo goes in as scaled-down copy
  * (`foto-klein.jpg` next to the untouched original), created on first use.
- * `data` saves the download when the original was just uploaded from here.
+ * `data` saves the download when the original was just uploaded from here;
+ * `forceStep` inserts a step even when the document has none yet.
  */
-async function insertImage(image: StripImage, at?: number, data?: ArrayBuffer): Promise<void> {
+async function insertImage(
+  image: StripImage,
+  at?: number,
+  data?: ArrayBuffer,
+  forceStep = false,
+): Promise<void> {
   const space = props.space;
   if (!editorView || props.isReadOnly || !space || imageBusy.value) return;
   if (!image.supported) {
@@ -1041,11 +1207,16 @@ async function insertImage(image: StripImage, at?: number, data?: ArrayBuffer): 
     }
   }
   if (destroyed) return;
-  insertImageBlock(name, at);
+  insertImageBlock(name, at, forceStep);
 }
 
 /** Stores a pasted or dropped image in bilder/ and inserts it. */
-async function addImageFile(file: File, pasted: boolean, at?: number): Promise<void> {
+async function addImageFile(
+  file: File,
+  pasted: boolean,
+  at?: number,
+  forceStep = false,
+): Promise<void> {
   const space = props.space;
   if (!space || !ocContext.uploadFile || imageBusy.value) return;
   const extension = imageExtension(file);
@@ -1082,7 +1253,7 @@ async function addImageFile(file: File, pasted: boolean, at?: number): Promise<v
   } finally {
     imageBusy.value = '';
   }
-  if (stored) await insertImage(stored, at, data);
+  if (stored) await insertImage(stored, at, data, forceStep);
 }
 
 function imageFilesOf(transfer: DataTransfer | null): File[] {
@@ -1105,6 +1276,149 @@ function onEditorImages(event: ClipboardEvent | DragEvent, view: EditorView): bo
     for (const file of files) await addImageFile(file, !isDrop, at);
   })();
   return true;
+}
+
+// --- Work instructions: template in the space, building blocks, new document --
+
+const insertMenuOpen = ref(false);
+const helpOpen = ref(false);
+const photoInput = ref<HTMLInputElement>();
+
+const canUploadImages = computed(() => !props.isReadOnly && !!props.space && !!ocContext.uploadFile);
+
+/**
+ * Writes the starting version of the template to its fixed place in the
+ * space. An existing template is never overwritten (the upload fails then).
+ */
+async function ensureTemplate(): Promise<boolean> {
+  const space = props.space;
+  if (props.isReadOnly || !space || !ocContext.uploadFile) return false;
+  const data = new TextEncoder().encode(TEMPLATE_STARTER);
+  try {
+    const folder = TEMPLATE_PATH.replace(/\/[^/]*$/, '');
+    await ocContext.createFolder?.(space, folder).catch((): void => undefined);
+    await ocContext.uploadFile(space, TEMPLATE_PATH, data.buffer as ArrayBuffer);
+  } catch {
+    return false;
+  }
+  await projectFiles?.provide(TEMPLATE_PATH, data);
+  showNotice(`Vorlage angelegt: ${TEMPLATE_PATH}`);
+  return true;
+}
+
+/** The open document needs the template and the space has none: create it, once per document. */
+async function restoreTemplate(): Promise<boolean> {
+  if (templateTried || !projectFiles?.isMissing(TEMPLATE_PATH)) return false;
+  templateTried = true;
+  return ensureTemplate();
+}
+
+function onInsertBlock(block: Block): void {
+  insertMenuOpen.value = false;
+  if (!editorView || props.isReadOnly) return;
+  if (block.id === PHOTO_STEP) {
+    // The picture is chosen (or taken with the camera) first, stored in
+    // bilder/ and handed to the step as content.
+    photoInput.value?.click();
+    return;
+  }
+  insertOnOwnLine(blockSnippet(block), true);
+}
+
+function onPhotoPicked(): void {
+  const input = photoInput.value;
+  const file = input?.files?.[0];
+  if (input) input.value = '';
+  if (file) void addImageFile(file, false, undefined, true);
+}
+
+const newDoc = reactive({
+  open: false,
+  busy: false,
+  error: '',
+  art: DOCUMENT_KINDS[0]!.art,
+  nummer: DOCUMENT_KINDS[0]!.prefix,
+  titel: '',
+  erstellt: '',
+  ordner: '/',
+});
+// A document created from the template opens ready for writing.
+let openForEditing = false;
+
+const canCreateDocument = computed(
+  () =>
+    !props.isReadOnly &&
+    !!props.space &&
+    !!ocContext.uploadFile &&
+    !!ocContext.createFolder &&
+    !!ocContext.openTyp,
+);
+
+/** Space path of the document the dialog would create ("" while incomplete). */
+const newDocPath = computed(() => {
+  const slug = newDoc.titel.trim() ? folderSlug(newDoc) : '';
+  const parts = newDoc.ordner.split('/').filter((part) => part.trim());
+  if (!slug || parts.some((part) => part === '..' || part === '.')) return '';
+  return `/${[...parts, slug, `${slug}.typ`].join('/')}`;
+});
+
+// The number starts with the prefix of the kind until the user wrote more.
+watch(
+  () => newDoc.art,
+  (art) => {
+    const prefixes = DOCUMENT_KINDS.map((kind) => kind.prefix);
+    if (!newDoc.nummer.trim() || prefixes.includes(newDoc.nummer.trim())) {
+      newDoc.nummer = DOCUMENT_KINDS.find((kind) => kind.art === art)?.prefix ?? '';
+    }
+  },
+);
+
+function openNewDocument(): void {
+  // Instructions lie side by side: next to the folder of the open one,
+  // otherwise next to the open document.
+  const parts = documentPath(props.resource?.path).split('/').filter(Boolean);
+  const stem = (parts.pop() ?? '').replace(/\.typ$/i, '');
+  if (parts.at(-1) === stem) parts.pop();
+  newDoc.ordner = `/${parts.join('/')}`;
+  newDoc.error = '';
+  newDoc.open = true;
+}
+
+/** Creates the folder of the instruction with the document and `bilder/`, then opens it. */
+async function createFromTemplate(): Promise<void> {
+  const space = props.space;
+  const path = newDocPath.value;
+  if (!space || !path || newDoc.busy || !canCreateDocument.value) return;
+  const folder = path.replace(/\/[^/]*$/, '');
+  newDoc.busy = true;
+  newDoc.error = '';
+  try {
+    try {
+      await ocContext.readFile!(space, TEMPLATE_PATH);
+    } catch {
+      await ensureTemplate();
+    }
+    // Fails when the folder exists already; the upload decides.
+    await ocContext.createFolder!(space, folder).catch((): void => undefined);
+    const source = new TextEncoder().encode(newDocumentSource(newDoc, new Date()));
+    try {
+      await ocContext.uploadFile!(space, path, source.buffer as ArrayBuffer);
+    } catch {
+      newDoc.error = `${path} ließ sich nicht anlegen. Gibt es das Dokument schon, oder fehlt der Ordner der Ablage?`;
+      return;
+    }
+    await ocContext.createFolder!(space, `${folder}/${IMAGE_FOLDER}`).catch((): void => undefined);
+    saveBeforeLeaving();
+    openForEditing = true;
+    await ocContext.openTyp!(space, path);
+    newDoc.open = false;
+    newDoc.titel = '';
+  } catch (err) {
+    openForEditing = false;
+    newDoc.error = `Anlegen fehlgeschlagen: ${formatCompileError(err)}`;
+  } finally {
+    newDoc.busy = false;
+  }
 }
 
 // --- Editor helpers (typst.app-style formatting toolbar) --------------------
@@ -1207,8 +1521,11 @@ watch(
       imageEntries.value = [];
       void refreshImages();
       // Wiki flow: existing pages open for reading, new (empty) pages for
-      // writing.
-      viewMode.value = props.isReadOnly || text.trim().length > 0;
+      // writing - as does a document just created from the template, with
+      // the cursor below its last heading.
+      viewMode.value = props.isReadOnly || (text.trim().length > 0 && !openForEditing);
+      if (openForEditing) editorView?.dispatch({selection: {anchor: text.length}});
+      openForEditing = false;
       scheduleCompile();
       return;
     }
@@ -1399,6 +1716,52 @@ onBeforeUnmount(() => {
 .tb-btn.mono {
   font-family: ui-monospace, monospace;
   font-size: 12px;
+}
+
+.insert-group {
+  position: relative;
+}
+
+.menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 39;
+}
+
+.insert-menu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  margin-top: 4px;
+  padding: 4px;
+  border: 1px solid var(--toolbar-border);
+  border-radius: 6px;
+  background: var(--toolbar-bg);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+}
+
+.insert-menu button {
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--toolbar-text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.insert-menu button:hover:enabled {
+  background: var(--button-hover);
+}
+
+.insert-menu button:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .separator {
@@ -1741,7 +2104,77 @@ onBeforeUnmount(() => {
 .about-actions {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
   margin-top: 12px;
+}
+
+.about-actions button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.about-dialog code {
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.help-dialog {
+  width: min(640px, 92%);
+  max-height: 76vh;
+  margin-top: 6vh;
+  overflow-y: auto;
+}
+
+.help-dialog p {
+  margin: 0 0 10px;
+}
+
+.help-dialog .help-list {
+  margin-bottom: 10px;
+}
+
+.help-dialog .help-list dt {
+  color: var(--toolbar-text);
+  font-weight: 600;
+}
+
+.help-dialog .help-list code {
+  display: block;
+  margin-top: 2px;
+  color: var(--toolbar-muted);
+}
+
+.new-dialog {
+  width: min(420px, 92%);
+}
+
+.new-dialog label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 8px;
+  color: var(--toolbar-muted);
+  font-size: 12px;
+}
+
+.new-dialog input,
+.new-dialog select {
+  padding: 4px 6px;
+  border: 1px solid var(--field-border);
+  border-radius: 4px;
+  background: var(--field-bg);
+  color: var(--toolbar-text);
+  font-size: 13px;
+}
+
+.new-dialog p {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
+.new-dialog-error {
+  color: #c50042;
 }
 
 .about-actions button {

@@ -484,6 +484,188 @@ try {
     'toolbar must not offer a WYSIWYG button',
   );
 
+  // 6e. Building blocks: the insert menu puts a step below the cursor and
+  // adds the template import. The space has no template yet, so the editor
+  // writes the starting version to its fixed place and the step compiles.
+  const TEMPLATE = '/vorlagen/arbeitsanweisung.typ';
+  const sourceText = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('.cm-content .cm-line')].map((line) => line.textContent).join('\n'),
+    );
+  const insertBlock = async (id) => {
+    await page.click('.insert-toggle');
+    await page.click(`.insert-menu [data-block="${id}"]`);
+  };
+  const previewIdle = async () => {
+    await page.waitForTimeout(700);
+    await page.waitForFunction(
+      () => !document.querySelector('.status-hint')?.textContent?.includes('Kompiliere'),
+      null,
+      {timeout: 60000},
+    );
+  };
+  await page.click('.cm-content');
+  await insertBlock('schritt');
+  check(
+    (await sourceText()).startsWith(`#import "${TEMPLATE}": *\n\n#schritt[Titel][`),
+    `the menu should insert the import and a step, got "${(await sourceText()).slice(0, 80)}"`,
+  );
+  check((await page.locator('.insert-menu').count()) === 0, 'the insert menu should close after a choice');
+  await page.keyboard.type('Deckel abnehmen');
+  check((await sourceText()).includes('#schritt[Deckel abnehmen]['), 'typing should replace the selected placeholder');
+  await page.waitForFunction((path) => window.__files.has(path), TEMPLATE, {timeout: 30000});
+  await previewIdle();
+  check(
+    (await page.evaluate(() => window.__harness.foldersCreated)).includes('/vorlagen'),
+    'the folder of the template should be created',
+  );
+  check(
+    (await page.locator('.error-banner').count()) === 0,
+    `a step should compile against the created template: ${await page.locator('.error-banner').allTextContents()}`,
+  );
+  // The next block goes below the step, not into its body.
+  await insertBlock('hinweis-warnung');
+  check(
+    /\n\]\n\n#hinweis\(art: "warnung", titel: \[Titel\]\)\[\n {2}Text\n\]$/.test(await sourceText()),
+    'a block should be inserted below the step the cursor is in',
+  );
+  for (const id of ['pruefungen', 'abhaken', 'ausfuellen', 'unterschriften']) await insertBlock(id);
+  await previewIdle();
+  check(
+    (await page.locator('.error-banner').count()) === 0,
+    `all building blocks should compile: ${await page.locator('.error-banner').allTextContents()}`,
+  );
+
+  // 6f. The short help lists the building blocks.
+  await page.click('.help-toggle');
+  const helpText = (await page.textContent('.help-dialog')) ?? '';
+  check(
+    ['Schritt mit Foto', 'Hinweis', 'Prüftabelle', 'Unterschriften', '#marke(1)', TEMPLATE].every((word) =>
+      helpText.includes(word),
+    ),
+    'the short help should explain the building blocks',
+  );
+  await page.click('.help-dialog button:has-text("Schließen")');
+
+  // 6g. New from template: a folder for the instruction with the document
+  // (head filled in) and bilder/; it opens ready for writing.
+  await page.click('button:has-text("Neu aus Vorlage")');
+  await page.fill('.new-dialog input[name="nummer"]', 'AA-007');
+  await page.fill('.new-dialog input[name="titel"]', 'Lüfter tauschen');
+  await page.fill('.new-dialog input[name="erstellt"]', 'M. Muster');
+  const newPath = '/aa-007-luefter-tauschen/aa-007-luefter-tauschen.typ';
+  check(
+    ((await page.textContent('.new-dialog-path')) ?? '').includes(newPath),
+    'the dialog should show where the document is created',
+  );
+  await page.click('.new-dialog button:has-text("Anlegen")');
+  await page.waitForFunction((path) => window.__harness.wikiNav.at(-1)?.to === path, newPath, {timeout: 10000});
+  await page.waitForFunction(() => !document.querySelector('.new-dialog'), null, {timeout: 10000});
+  const created = await page.evaluate((path) => {
+    const content = window.__files.get(path);
+    return {
+      source: content === undefined ? '' : new TextDecoder().decode(content),
+      folders: window.__harness.foldersCreated,
+    };
+  }, newPath);
+  check(
+    created.source.includes(`#import "${TEMPLATE}": *`) &&
+      created.source.includes('nummer: "AA-007"') &&
+      created.source.includes('titel: "Lüfter tauschen"') &&
+      created.source.includes('erstellt: "M. Muster"') &&
+      /datum: "\d\d\.\d\d\.\d{4}"/.test(created.source),
+    `the new document should have its head filled in, got "${created.source.slice(0, 200)}"`,
+  );
+  check(
+    created.folders.includes('/aa-007-luefter-tauschen') &&
+      created.folders.includes('/aa-007-luefter-tauschen/bilder'),
+    `folder and bilder/ of the new instruction should be created, got ${JSON.stringify(created.folders)}`,
+  );
+  check(await page.locator('.editor-pane').isVisible(), 'the new instruction should open in edit mode');
+  await previewIdle();
+  const newPreview = await page.evaluate(
+    () => document.querySelector('.typst-preview')?.shadowRoot?.textContent?.replace(/\s+/g, ' ') ?? '',
+  );
+  check(
+    newPreview.includes('Lüfter tauschen') && newPreview.includes('AA-007'),
+    'the preview should show the head of the new instruction',
+  );
+  // Creating the same instruction again is refused, nothing is overwritten.
+  await page.click('button:has-text("Neu aus Vorlage")');
+  await page.fill('.new-dialog input[name="nummer"]', 'AA-007');
+  await page.fill('.new-dialog input[name="titel"]', 'Lüfter tauschen');
+  await page.click('.new-dialog button:has-text("Anlegen")');
+  await page.waitForSelector('.new-dialog-error', {timeout: 10000});
+  await page.click('.new-dialog button:has-text("Abbrechen")');
+
+  // 6h. Acceptance: three steps with photos without typing Typst code. Each
+  // photo is chosen in the menu, stored in bilder/ and handed to the step as
+  // content (`bild: image("bilder/…")`).
+  const pixel = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  for (const number of [1, 2, 3]) {
+    await page.click('.insert-toggle');
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.click(`.insert-menu [data-block="schritt-foto"]`),
+    ]);
+    await chooser.setFiles({name: `Foto ${number}.png`, mimeType: 'image/png', buffer: pixel});
+    await page.waitForFunction(
+      (name) => document.querySelector('.cm-content')?.textContent?.includes(`bilder/${name}"))[Titel]`),
+      `Foto-${number}.png`,
+      {timeout: 10000},
+    );
+    await page.keyboard.type(`Schritt ${number}`);
+  }
+  const stepSource = await sourceText();
+  check(
+    [1, 2, 3].every((number) =>
+      stepSource.includes(`\n#schritt(bild: image("bilder/Foto-${number}.png"))[Schritt ${number}][Text]`),
+    ),
+    `three steps with photo should stand below each other, got "${stepSource.slice(-300)}"`,
+  );
+  check(
+    await page.evaluate(() =>
+      [1, 2, 3].every((number) => window.__files.has(`/aa-007-luefter-tauschen/bilder/Foto-${number}.png`)),
+    ),
+    'the photos should be stored in bilder/ of the new instruction',
+  );
+  await page.waitForFunction(
+    () => (document.querySelector('.typst-preview')?.shadowRoot?.querySelectorAll('image').length ?? 0) === 3,
+    null,
+    {timeout: 60000},
+  );
+  check(
+    (await page.locator('.error-banner').count()) === 0,
+    `the steps with photos should compile: ${await page.locator('.error-banner').allTextContents()}`,
+  );
+
+  // 6i. A change to the template in the space (accent colour) reaches the
+  // document; an existing template is never overwritten by the editor.
+  const previewHtml = () =>
+    page.evaluate(() => document.querySelector('.typst-preview')?.shadowRoot?.innerHTML ?? '');
+  check(
+    (await previewHtml()).includes('#0b4f6c') && !(await previewHtml()).includes('#12ab34'),
+    'the preview should use the accent colour of the starting template',
+  );
+  await page.waitForTimeout(3100);
+  await page.evaluate((path) => {
+    const template = new TextDecoder().decode(window.__files.get(path));
+    window.__files.set(path, template.replace('#let akzent = rgb("#0b4f6c")', '#let akzent = rgb("#12ab34")'));
+    window.dispatchEvent(new Event('focus'));
+  }, TEMPLATE);
+  await page.waitForFunction(
+    () => document.querySelector('.typst-preview')?.shadowRoot?.innerHTML.includes('#12ab34'),
+    null,
+    {timeout: 60000},
+  );
+  check(
+    (await page.evaluate(() => window.__harness.uploads.filter((upload) => upload.path.startsWith('/vorlagen/')))).length === 1,
+    'the template should be written once only',
+  );
+
   // 7. Remounting (second open) must not throw on the shared singleton;
   // the fresh instance starts in reading mode again and must not reuse files
   // loaded by the previous instance (they could belong to another space).
@@ -508,7 +690,7 @@ if (problems.length) {
   console.error(`✗ typst-editor harness\n  ${problems.join('\n  ')}`);
   console.error(consoleLines.slice(-30).join('\n'));
 } else {
-  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, remount');
+  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, remount');
 }
 
 await browser.close();
