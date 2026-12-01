@@ -1,0 +1,3 @@
+# The containerised build in opencloud-compose mounts this repository; pnpm then
+# keeps its store at the root of the mount.
+.pnpm-store/
