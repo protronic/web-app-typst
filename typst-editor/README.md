@@ -28,7 +28,8 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
   Typst-Standardfonts (Text, Code, Mathematik) darauf, sodass auch
   Formeln ohne weitere Konfiguration funktionieren
 - Über-Dialog mit Git-Commit des Builds (`TYPST_GIT_COMMIT` beim
-  Docker-Build, siehe build-web-extensions.sh)
+  Docker-Build, siehe `build-web-extensions.sh` in
+  [opencloud-compose](https://github.com/protronic/opencloud-compose))
 
 ## Entwicklung
 

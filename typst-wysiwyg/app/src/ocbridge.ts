@@ -1,6 +1,6 @@
 // OpenCloud vendor patch: postMessage bridge to the OpenCloud wrapper.
 //
-// The wrapper (web-app-submodules/typst-wysiwyg/src/App.vue) embeds this app
+// The wrapper (typst-wysiwyg/src/App.vue) embeds this app
 // in a same-origin iframe with ?oc=1. The protocol:
 //   app → host  {type: 'typwys:ready'}                 bridge is listening
 //   host → app  {type: 'typwys:load', text}            .typ content to open

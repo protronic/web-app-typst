@@ -2,8 +2,9 @@
 // and vite.harness.config.ts, surfaced in the app's about dialog).
 //
 // The git hash comes from TYPST_GIT_COMMIT when the build has no repository
-// access (the dockerised pnpm build in build-web-extensions.sh mounts only
-// this directory); otherwise it is read from the working tree.
+// access (the dockerised pnpm build in build-web-extensions.sh of
+// opencloud-compose mounts only this directory); otherwise it is read from
+// the working tree.
 import {execSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 
