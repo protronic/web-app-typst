@@ -12,6 +12,8 @@ type ExamplesState = {
   missing: string[];
   errors: string[];
   pdfBase64: string;
+  /** Puts a copy of an example file at another space path ("photo taken"). */
+  addFile: (path: string, copyOf: string) => void;
 };
 
 declare global {
@@ -32,7 +34,18 @@ for (const [key, url] of Object.entries(urls)) {
 }
 
 const doc = new URLSearchParams(location.search).get('doc') ?? '';
-window.__examples = {doc, reads: [], missing: [], errors: [], pdfBase64: ''};
+const added = new Map<string, number>();
+window.__examples = {
+  doc,
+  reads: [],
+  missing: [],
+  errors: [],
+  pdfBase64: '',
+  addFile(path, copyOf) {
+    files.set(path, files.get(copyOf)!);
+    added.set(path, Date.now());
+  },
+};
 
 async function fetchFile(path: string): Promise<ArrayBuffer> {
   const url = files.get(path);
@@ -49,6 +62,23 @@ ocContext.readFile = async (_space, path) => {
   window.__examples.reads.push(path);
   return fetchFile(path);
 };
+
+// Image strip: the folder listing comes from the same file map, thumbnails
+// stand in for the preview service.
+ocContext.listFolder = async (_space, path) => {
+  const children = [...files.keys()].filter(
+    (file) => file.startsWith(`${path}/`) && !file.slice(path.length + 1).includes('/'),
+  );
+  if (!children.length) throw new Error(`404 ${path}`);
+  return children.map((file) => ({
+    name: file.slice(path.length + 1),
+    path: file,
+    size: 0,
+    modified: added.get(file) ?? 0,
+    isFolder: false,
+  }));
+};
+ocContext.loadThumbnail = async (_space, entry) => files.get(entry.path);
 
 ocContext.savePdf = async (_space, _path, content) => {
   const bytes = new Uint8Array(content);
