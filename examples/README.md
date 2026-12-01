@@ -1,0 +1,74 @@
+# Beispiele
+
+Dokumente, gegen die der Typst-Editor getestet wird. Der Ordner `examples/`
+steht dabei für einen OpenCloud-Space: Jedes Beispiel liegt in einem eigenen
+Ordner, Fotos und Bildschirmfotos im Unterordner `bilder/` daneben.
+
+| Ordner | Dokument | Was es abdeckt |
+|---|---|---|
+| `montage-steuerung/` | Arbeitsanweisung: Kleinsteuerung in ein Wandgehäuse montieren, Klemmarbeiten | Schritte mit Foto und nummerierten Marken, Sicherheitshinweise, Werkzeug- und Materialliste, Klemmenplan, Abschlusskontrolle zum Abhaken |
+| `pruefanleitung-kleinsteuerung/` | Prüfanleitung mit Prüfprotokoll für eine Kleinsteuerung | Prüftabellen mit Sollwert, Istwert und Bewertung, Fotos, ein Bildschirmfoto (PNG), Felder zum Ausfüllen, Unterschriften |
+| `petition/` | Petition, zwei Seiten Fließtext | Ein Dokument, das außerhalb des Editors mit der Typst-Kommandozeile entstanden ist: eigene Funktionen, Kopf- und Fußzeile, Schriften, die der Editor nicht mitbringt |
+| `vorlagen/` | `arbeitsanweisung.typ` | Gemeinsame Vorlage der beiden Anweisungen; sie wird über einen Pfad außerhalb des Dokumentordners eingebunden |
+
+Die Arbeitsanweisung und die Prüfanleitung sind Muster: Gerät, Werte und
+Abläufe sind frei erfunden.
+
+## Fotos im Ordner `bilder/`
+
+Der Hauptzweck des Editors ist die Dokumentation von Arbeitsanweisungen mit
+Fotos und Bildschirmfotos. Die Beispiele legen dafür fest:
+
+- Jede Anweisung hat einen eigenen Ordner; ihre Bilder liegen in `bilder/`.
+- Das Dokument lädt ein Bild selbst und gibt es an die Vorlage weiter:
+  `#schritt(bild: image("bilder/01-gehaeuse.jpg"), marken: ((50%, 34%),))[Titel][Text]`.
+- Eine Marke ist ein Paar aus x und y in Prozent der Bildbreite und Bildhöhe.
+  `#marke(1)` verweist im Text auf die Marke.
+
+Die Bilder hier sind gezeichnete Platzhalter (1600 × 1200 Pixel, JPEG; das
+Bildschirmfoto als PNG). `typst-editor/test/harness/make-example-images.mjs`
+erzeugt sie neu. Echte Fotos ersetzen sie unter demselben Dateinamen.
+
+## Bausteine der Vorlage
+
+`vorlagen/arbeitsanweisung.typ` stellt bereit:
+
+| Baustein | Zweck |
+|---|---|
+| `anweisung` | Dokumentrahmen: Kopf mit Dokument-Nr., Version und Freigabe, Kopf- und Fußzeile |
+| `hinweis` | Sicherheits- oder Sachhinweis mit Signalwort (`gefahr`, `warnung`, `vorsicht`, `hinweis`) |
+| `schritt` | Nummerierter Arbeitsschritt, auf Wunsch mit Foto und Marken |
+| `foto`, `bildblock` | Foto mit Marken, allein oder mit Erläuterung daneben |
+| `marke` | Runde Nummer im Text |
+| `pruefungen` | Prüftabelle mit Sollwert, Istwert und Bewertung; die Nummern laufen durch das ganze Dokument |
+| `gruppe` | Überschrift, Text und Tabelle, die beim Seitenumbruch zusammenbleiben |
+| `abhaken`, `ausfuellen`, `unterschriften` | Liste zum Abhaken, Felder zum Ausfüllen, Unterschriftenzeile |
+
+## Test
+
+Der Test öffnet jedes Beispiel im echten Editor, so wie OpenCloud es täte, und
+prüft: kein Kompilierfehler, die erwartete Seitenzahl, genau die erwarteten
+Dateien aus dem Space gelesen, PDF-Export funktioniert.
+
+```sh
+cd typst-editor
+pnpm exec vite --config vite.harness.config.ts    # Port 5301
+node test/harness/run-examples.mjs                # alle Beispiele
+node test/harness/run-examples.mjs --out /tmp/pdf # PDFs des Editors zum Ansehen
+node test/harness/run-examples.mjs --update       # Referenz-PDFs neu schreiben
+```
+
+Neben jeder Quelle liegt ein PDF als Referenz:
+
+- `montage-steuerung.pdf` und `pruefanleitung-kleinsteuerung.pdf` sind der
+  Export des Editors (`--update` schreibt sie neu).
+- `petition.pdf` stammt aus der Typst-Kommandozeile (Typst 0.15, Schriften
+  Inter und Libertinus Serif) und bleibt unverändert.
+
+## Bekannte Abweichung
+
+Die Petition hat in der Referenz zwei Seiten, im Editor drei. Der Editor
+liefert nur die DejaVu-Schriften mit; Inter und Libertinus Serif fehlen, der
+Text läuft breiter. Der Test hält den heutigen Stand fest und nennt die
+Abweichung in seiner Ausgabe. Sobald der Editor die Standardschriften von
+Typst mitbringt, wird die erwartete Seitenzahl auf zwei gestellt.

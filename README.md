@@ -32,6 +32,18 @@ pnpm exec vite --config vite.harness.config.ts   # typst-editor: Port 5301, typs
 node test/harness/run-harness.mjs
 ```
 
+## Beispiele
+
+[`examples/`](examples/README.md) enthält Dokumente, gegen die der Typst-Editor
+getestet wird: zwei Arbeitsanweisungen mit Fotos im Ordner `bilder/` (Montage
+einer Steuerung mit Klemmarbeiten, Prüfanleitung mit Prüfprotokoll), die
+gemeinsame Vorlage dazu und eine Petition als Fließtext-Dokument. Der Test
+dazu läuft im `typst-editor`:
+
+```sh
+node test/harness/run-examples.mjs
+```
+
 ## Einsatz
 
 Gebaut und ausgerollt werden die Apps im Repository

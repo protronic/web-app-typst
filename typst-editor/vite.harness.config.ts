@@ -1,3 +1,4 @@
+import {fileURLToPath} from 'node:url';
 import vue from '@vitejs/plugin-vue';
 import {defineConfig} from 'vite';
 import {buildInfoDefine} from './build-info';
@@ -11,5 +12,12 @@ export default defineConfig({
   server: {
     port: 5301,
     strictPort: true,
+    // examples.html reads the documents of ../examples (the mocked space).
+    fs: {
+      allow: [
+        fileURLToPath(new URL('.', import.meta.url)),
+        fileURLToPath(new URL('../examples', import.meta.url)),
+      ],
+    },
   },
 });

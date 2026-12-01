@@ -52,3 +52,11 @@ und dass nur diese Dateien gelesen werden), die Syntaxhervorhebung, editiert
 den Quelltext, verifiziert den AppWrapper-Kontrakt (`update:currentContent` +
 `save`) und testet, dass Kompilierfehler und fehlende Dateien angezeigt,
 im Quelltext markiert und wieder aufgeräumt werden.
+
+Die Beispiele aus `../examples` (Arbeitsanweisungen mit Fotos, Petition) prüft
+ein zweiter Lauf gegen denselben Server: kein Kompilierfehler, erwartete
+Seitenzahl, genau die erwarteten Dateien gelesen, PDF-Export.
+
+```sh
+node test/harness/run-examples.mjs
+```
