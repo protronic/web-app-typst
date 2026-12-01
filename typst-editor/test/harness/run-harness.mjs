@@ -252,10 +252,11 @@ try {
     `new wiki page should start empty, got "${newPageSource.slice(0, 60)}"`,
   );
 
-  // 6d. The WYSIWYG toolbar button hands the file over via the app-switch
-  // bridge (mocked router).
-  await page.click('button[title="Im WYSIWYG-Editor öffnen"]');
-  await page.waitForFunction(() => window.__harness.wysiwygSwitches > 0, null, {timeout: 5000});
+  // 6d. The toolbar no longer offers a switch to the removed WYSIWYG editor.
+  check(
+    (await page.locator('.typst-editor button:has-text("WYSIWYG")').count()) === 0,
+    'toolbar must not offer a WYSIWYG button',
+  );
 
   // 7. Remounting (second open) must not throw on the shared singleton;
   // the fresh instance starts in reading mode again and must not reuse files
@@ -281,7 +282,7 @@ if (problems.length) {
   console.error(`✗ typst-editor harness\n  ${problems.join('\n  ')}`);
   console.error(consoleLines.slice(-30).join('\n'));
 } else {
-  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, wysiwyg-switch, remount');
+  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, remount');
 }
 
 await browser.close();
