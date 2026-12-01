@@ -147,8 +147,8 @@ const resource = ref({
 
 // Mocks the router bridge: wiki link clicks must resolve and land here. The
 // mock then simulates the AppWrapper reload after navigation - resource
-// first, content afterwards, like the real wrapper - with an empty document
-// (the "new page" case).
+// first, content afterwards, like the real wrapper - with the file's content
+// or an empty document (the "new page" case).
 ocContext.openTyp = async (space, targetResourcePath) => {
   window.__harness.wikiNav.push({
     space: (space as {id?: string})?.id ?? null,
@@ -161,7 +161,9 @@ ocContext.openTyp = async (space, targetResourcePath) => {
     path: targetResourcePath,
   } as unknown as Resource;
   await Promise.resolve();
-  currentContent.value = '';
+  const existing = window.__files.get(targetResourcePath);
+  currentContent.value =
+    existing === undefined ? '' : typeof existing === 'string' ? existing : new TextDecoder().decode(existing);
 };
 
 // Mimics @opencloud-eu/web-pkg AppWrapper for text files: currentContent is

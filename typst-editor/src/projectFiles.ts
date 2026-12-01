@@ -96,6 +96,13 @@ export class ProjectFiles {
     return results.some(Boolean);
   }
 
+  /** Hands over a file the editor just created itself (no re-read needed). */
+  async provide(path: string, data: Uint8Array): Promise<void> {
+    await this.mapShadow(path, data);
+    this.loaded.set(path, data);
+    this.missing.delete(path);
+  }
+
   /**
    * Re-reads the loaded files (changed elsewhere in OpenCloud) and retries
    * the missing ones (maybe created meanwhile) - the compiler does not ask

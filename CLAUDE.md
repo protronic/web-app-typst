@@ -6,7 +6,8 @@ wird vollständig im Browser über den typst.ts-WASM-Compiler, ohne Server und o
 
 - `typst-editor/`: Quelltext-Editor (CodeMirror) mit Live-Vorschau, Wiki-Lesemodus und
   PDF-Export. Fast die ganze Oberfläche steckt in `src/App.vue`; Dateizugriffe auf den
-  Space in `src/projectFiles.ts`.
+  Space in `src/projectFiles.ts`; Vorlage, neues Dokument und Bausteine für
+  Arbeitsanweisungen in `src/template.ts`.
 - `examples/`: Testdokumente; der Ordner steht für einen OpenCloud-Space. Bilder liegen
   in `bilder/` neben dem Dokument (siehe `examples/README.md`).
 - Projektplan und Arbeitspakete: Issue #1 (Milestone „Typst-Editor 2.0“). Die

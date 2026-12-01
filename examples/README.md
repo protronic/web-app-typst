@@ -9,7 +9,7 @@ Ordner, Fotos und Bildschirmfotos im Unterordner `bilder/` daneben.
 | `montage-steuerung/` | Arbeitsanweisung: Kleinsteuerung in ein Wandgehäuse montieren, Klemmarbeiten | Schritte mit Foto und nummerierten Marken, Sicherheitshinweise, Werkzeug- und Materialliste, Klemmenplan, Abschlusskontrolle zum Abhaken |
 | `pruefanleitung-kleinsteuerung/` | Prüfanleitung mit Prüfprotokoll für eine Kleinsteuerung | Prüftabellen mit Sollwert, Istwert und Bewertung, Fotos, ein Bildschirmfoto (PNG), Felder zum Ausfüllen, Unterschriften |
 | `petition/` | Petition, zwei Seiten Fließtext | Ein Dokument, das außerhalb des Editors mit der Typst-Kommandozeile entstanden ist: eigene Funktionen, Kopf- und Fußzeile, Schriften, die der Editor nicht mitbringt |
-| `vorlagen/` | `arbeitsanweisung.typ` | Gemeinsame Vorlage der beiden Anweisungen; sie wird über einen Pfad außerhalb des Dokumentordners eingebunden |
+| `vorlagen/` | `arbeitsanweisung.typ` | Gemeinsame Vorlage der beiden Anweisungen; sie wird über einen Pfad außerhalb des Dokumentordners eingebunden. Der Editor liefert diese Datei als Startfassung mit und legt sie im Space unter `/vorlagen/arbeitsanweisung.typ` an, wenn dort keine liegt |
 
 Die Arbeitsanweisung und die Prüfanleitung sind Muster: Gerät, Werte und
 Abläufe sind frei erfunden.

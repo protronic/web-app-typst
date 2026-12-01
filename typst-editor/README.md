@@ -36,6 +36,23 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
   `bilder/` entsteht; das Original bleibt unverändert, die Leiste zeigt nur das
   Original. Abschaltbar über das Häkchen in der Leiste. HEIC-Fotos liest Typst
   nicht: Die Leiste zeigt sie mit Hinweis, eingefügt werden sie nicht.
+- Arbeitsanweisungen und Prüfanleitungen ohne Typst-Kenntnisse
+  (`src/template.ts`):
+  - Die Vorlage liegt im Space fest unter `/vorlagen/arbeitsanweisung.typ`;
+    Logo, Farben und Kopf werden dort angepasst, alle Dokumente folgen beim
+    nächsten Öffnen. Fehlt sie, legt der Editor die Startfassung aus
+    `../examples/vorlagen/` dort an (beim Anlegen einer Anweisung und sobald
+    ein Dokument sie einbindet). Eine vorhandene Vorlage wird nie
+    überschrieben.
+  - „Neu aus Vorlage“ fragt Art, Dokument-Nr., Titel und Ersteller ab und legt
+    einen Ordner für die Anweisung an, darin das Dokument mit ausgefülltem
+    Kopf und den Ordner `bilder/`. Das neue Dokument öffnet sich zum Schreiben.
+  - „Einfügen“ setzt Bausteine unter das Element, in dem die Schreibmarke
+    steht: Schritt, Schritt mit Foto (Bild wählen oder aufnehmen, es wird nach
+    `bilder/` geladen), Hinweis mit Signalwort, Prüftabelle, Liste zum
+    Abhaken, Felder, Unterschriften. Der Platzhalter ist markiert und wird
+    überschrieben. Fehlt dem Dokument der Import der Vorlage, kommt er mit.
+  - „?“ öffnet die Kurzhilfe zu den Bausteinen.
 - Typst-Pakete (`#import "@preview/…"`) werden noch nicht geladen (bräuchte
   `https://packages.typst.org` in der CSP)
 - Autosave über den OpenCloud `AppWrapper` (debounced) plus expliziter
@@ -77,6 +94,12 @@ Zur Bilderleiste prüft er gegen den nachgebildeten Space: Auflisten von
 `bilder/`, Vorschaubilder, Einfügen per Klick, die Meldung bei gelöschten
 Bildern, Einfügen aus der Zwischenablage (mit Anlegen des Ordners) und das
 Ablegen eines großen Fotos mit verkleinerter Kopie.
+
+Zu den Arbeitsanweisungen prüft er: Bausteine aus dem Einfügen-Menü (mit
+Import der Vorlage und Anlegen der fehlenden Vorlage im Space), die Kurzhilfe,
+„Neu aus Vorlage“ (Ordner, Dokument mit Kopf, `bilder/`), drei Schritte mit
+Fotos ohne getippten Typst-Code und dass eine geänderte Akzentfarbe der Vorlage
+im Dokument ankommt.
 
 Die Beispiele aus `../examples` (Arbeitsanweisungen mit Fotos, Petition) prüft
 ein zweiter Lauf gegen denselben Server: kein Kompilierfehler, erwartete
