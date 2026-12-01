@@ -151,6 +151,25 @@ try {
     'the folder bilder/ next to the document should be listed',
   );
 
+  // 5a'. The strip folds down to its head line and back; the choice is kept.
+  await page.click('.image-strip-toggle');
+  check(
+    (await page.locator('.image-tile').count()) === 0 &&
+      (await page.locator('.image-strip-head').isVisible()) &&
+      (await page.locator('.image-strip-count').textContent())?.trim() === '(1)',
+    'collapsed image strip should show only its head line with the number of images',
+  );
+  check(
+    (await page.evaluate(() => window.localStorage.getItem('typst-editor.imageStripCollapsed'))) === '1',
+    'collapsing the image strip should be remembered',
+  );
+  await page.click('.image-strip-toggle');
+  await page.waitForSelector('.image-tile', {timeout: 10000});
+  check(
+    (await page.evaluate(() => window.localStorage.getItem('typst-editor.imageStripCollapsed'))) === '0',
+    'expanding the image strip should be remembered',
+  );
+
   // 5b. A photo uploaded elsewhere appears when returning to the window,
   // newest first; a click inserts it at the cursor and the preview shows it.
   const makeImage = (width, height, type, noisy) =>
