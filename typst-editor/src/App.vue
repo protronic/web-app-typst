@@ -117,9 +117,22 @@
         <div ref="editorElement" class="editor-host" />
         <section v-if="imageStripAvailable" class="image-strip" aria-label="Bilder">
           <div class="image-strip-head">
+            <button
+              type="button"
+              class="tb-btn image-strip-toggle"
+              :title="stripCollapsed ? 'Bilderleiste ausklappen' : 'Bilderleiste einklappen'"
+              :aria-expanded="!stripCollapsed"
+              @click="stripCollapsed = !stripCollapsed"
+            >
+              {{ stripCollapsed ? '▸' : '▾' }}
+            </button>
             <strong>Bilder</strong>
             <span class="image-strip-folder">{{ IMAGE_FOLDER }}/</span>
+            <span v-if="stripCollapsed && images.length" class="image-strip-count">
+              ({{ images.length }})
+            </span>
             <button
+              v-if="!stripCollapsed"
               type="button"
               class="tb-btn"
               title="Bilderliste neu laden"
@@ -128,6 +141,7 @@
               ⟳
             </button>
             <label
+              v-if="!stripCollapsed"
               class="image-strip-option"
               :title="`Fotos über ${SMALL_COPY_SIDE} Pixel werden als verkleinerte Kopie (…-klein.jpg) eingefügt; das Original bleibt unverändert`"
             >
@@ -136,7 +150,8 @@
             </label>
             <span v-if="imageBusy" class="status-hint">{{ imageBusy }}</span>
           </div>
-          <div v-if="images.length" class="image-strip-list">
+          <div v-if="stripCollapsed" hidden />
+          <div v-else-if="images.length" class="image-strip-list">
             <button
               v-for="image in images"
               :key="image.path"
@@ -852,6 +867,7 @@ function onPreviewClick(event: MouseEvent): void {
 // --- Image strip: photos and screenshots of the folder bilder/ ---------------
 
 const SHRINK_SETTING = 'typst-editor.shrinkPhotos';
+const COLLAPSED_SETTING = 'typst-editor.imageStripCollapsed';
 // Fallback for changes the event stream does not report (or without one).
 const IMAGE_POLL_MS = 30_000;
 
@@ -889,6 +905,25 @@ function readShrinkSetting(): boolean {
 watch(shrinkPhotos, (enabled) => {
   try {
     window.localStorage.setItem(SHRINK_SETTING, enabled ? '1' : '0');
+  } catch {
+    // Without storage the choice lasts for this session.
+  }
+});
+
+// Collapsed, the strip keeps only its head line; paste and drop still work.
+const stripCollapsed = ref(readCollapsedSetting());
+
+function readCollapsedSetting(): boolean {
+  try {
+    return window.localStorage.getItem(COLLAPSED_SETTING) === '1';
+  } catch {
+    return false;
+  }
+}
+
+watch(stripCollapsed, (collapsed) => {
+  try {
+    window.localStorage.setItem(COLLAPSED_SETTING, collapsed ? '1' : '0');
   } catch {
     // Without storage the choice lasts for this session.
   }
@@ -1444,6 +1479,10 @@ onBeforeUnmount(() => {
 .image-strip-folder {
   color: var(--toolbar-muted);
   font-family: ui-monospace, monospace;
+}
+
+.image-strip-count {
+  color: var(--toolbar-muted);
 }
 
 .image-strip-option {
