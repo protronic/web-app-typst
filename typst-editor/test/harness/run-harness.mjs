@@ -17,6 +17,26 @@ const consoleLines = [];
 page.on('console', (msg) => consoleLines.push(`[${msg.type()}] ${msg.text()}`));
 page.on('pageerror', (err) => consoleLines.push(`[pageerror] ${err.message}`));
 
+// Stands for a dark OpenCloud theme: the host sets these variables on :root.
+const DARK_THEME = {
+  '--oc-font-family': 'Inter, sans-serif',
+  '--oc-role-surface': '#111415',
+  '--oc-role-surface-dim': '#0c0f10',
+  '--oc-role-surface-container': '#1d2021',
+  '--oc-role-surface-container-highest': '#323537',
+  '--oc-role-on-surface': '#e1e3e4',
+  '--oc-role-on-surface-variant': '#bfc8cc',
+  '--oc-role-outline': '#899296',
+  '--oc-role-outline-variant': '#40484c',
+  '--oc-role-secondary': '#b3cad5',
+  '--oc-role-on-secondary': '#1e333c',
+  '--oc-role-secondary-container': '#354a53',
+  '--oc-role-error': '#ffb4ab',
+  '--oc-role-on-error': '#690005',
+  '--oc-role-error-container': '#93000a',
+  '--oc-role-on-error-container': '#ffdad6',
+};
+
 const problems = [];
 const check = (condition, message) => {
   if (!condition) problems.push(message);
@@ -680,6 +700,123 @@ try {
   await page.click('button:has-text("Bearbeiten")');
   await page.waitForSelector('.cm-content', {timeout: 20000});
 
+  // 15. Toolbar: every button carries an icon or a text and a name for
+  // screenreaders, and is reachable with the keyboard.
+  const buttons = await page.evaluate(() =>
+    [...document.querySelectorAll('.typst-editor button')]
+      .filter((button) => button.getClientRects().length)
+      .map((button) => ({
+        name: button.getAttribute('aria-label') ?? button.textContent?.trim() ?? '',
+        label: button.getAttribute('aria-label') ?? '',
+        toolbar: !!button.closest('.toolbar'),
+        icon: !!button.querySelector('svg.te-icon path[d]'),
+        text: button.textContent?.trim() ?? '',
+        tabIndex: button.tabIndex,
+      })),
+  );
+  const toolbarButtons = buttons.filter((button) => button.toolbar);
+  check(toolbarButtons.length >= 16, `toolbar should hold all buttons, got ${toolbarButtons.length}`);
+  for (const button of buttons) {
+    check(button.name, `button without a name for screenreaders: ${JSON.stringify(button)}`);
+    check(button.tabIndex >= 0, `button "${button.name}" should be reachable with Tab`);
+  }
+  for (const button of toolbarButtons) {
+    check(button.label, `toolbar button "${button.name}" needs an aria-label`);
+    check(button.icon, `toolbar button "${button.name}" should show an embedded icon`);
+    check(!/[↶↷≔⒈🔗Σⓘ▾]/u.test(button.text), `toolbar button "${button.name}" still uses a text glyph`);
+  }
+  const groups = await page.evaluate(() =>
+    [...document.querySelectorAll('.toolbar [role="group"]')].map((group) => group.getAttribute('aria-label')),
+  );
+  check(
+    groups.join('|') === 'Verlauf|Formatierung|Einfügen|Ansicht|Dokument und Export',
+    `toolbar groups should be ordered, got "${groups.join('|')}"`,
+  );
+
+  // 15a. Tab walks through the whole bar; Enter opens the block menu, Escape
+  // closes it and returns the focus.
+  const enabledCount = await page.evaluate(
+    () => document.querySelectorAll('.toolbar button:enabled').length,
+  );
+  await page.focus('.toolbar button:enabled');
+  for (let i = 1; i < enabledCount; i++) await page.keyboard.press('Tab');
+  const lastFocused = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+  check(lastFocused === 'Über Typst Editor', `Tab should end on the last toolbar button, got "${lastFocused}"`);
+  await page.focus('.insert-toggle');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.insert-menu', {timeout: 5000});
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  check(
+    await page.evaluate(() => !!document.activeElement?.closest('.insert-menu')),
+    'Tab should move into the open block menu',
+  );
+  await page.keyboard.press('Escape');
+  check(!(await page.locator('.insert-menu').count()), 'Escape should close the block menu');
+  check(
+    await page.evaluate(() => document.activeElement?.classList.contains('insert-toggle')),
+    'Escape should return the focus to the block button',
+  );
+
+  // 15b. Colours follow the OpenCloud theme variables (light and dark).
+  const colours = () =>
+    page.evaluate(() => ({
+      toolbar: getComputedStyle(document.querySelector('.toolbar')).backgroundColor,
+      text: getComputedStyle(document.querySelector('.toolbar')).color,
+      editor: getComputedStyle(document.querySelector('.cm-editor')).backgroundColor,
+      font: getComputedStyle(document.querySelector('.typst-editor')).fontFamily,
+    }));
+  const screenshot = async (name) => {
+    if (!process.env.HARNESS_SCREENSHOTS) return;
+    await page.waitForTimeout(300);
+    await page.screenshot({path: `${process.env.HARNESS_SCREENSHOTS}/${name}.png`});
+  };
+  await page.click('.cm-content');
+  await screenshot('hell');
+  await page.evaluate((theme) => {
+    for (const [name, value] of Object.entries(theme)) {
+      document.documentElement.style.setProperty(name, value);
+    }
+    document.documentElement.style.colorScheme = 'dark';
+  }, DARK_THEME);
+  const dark = await colours();
+  check(dark.toolbar === 'rgb(29, 32, 33)', `toolbar should use --oc-role-surface-container, got ${dark.toolbar}`);
+  check(dark.text === 'rgb(225, 227, 228)', `toolbar text should use --oc-role-on-surface, got ${dark.text}`);
+  check(dark.editor === 'rgb(17, 20, 21)', `editor should use --oc-role-surface, got ${dark.editor}`);
+  check(dark.font.startsWith('Inter'), `font should follow --oc-font-family, got ${dark.font}`);
+  await screenshot('dunkel');
+
+  // 15c. Tablet width: the bar stays within the window and usable; labelled
+  // buttons shrink to their icon.
+  await page.setViewportSize({width: 768, height: 1024});
+  await page.waitForTimeout(200);
+  const narrow = await page.evaluate(() => ({
+    width: document.documentElement.clientWidth,
+    scrollWidth: document.querySelector('.toolbar').scrollWidth,
+    height: document.querySelector('.toolbar').getBoundingClientRect().height,
+    boxes: [...document.querySelectorAll('.toolbar button')].map((button) => {
+      const box = button.getBoundingClientRect();
+      return {name: button.getAttribute('aria-label'), left: box.left, right: box.right, width: box.width, height: box.height};
+    }),
+  }));
+  check(narrow.scrollWidth <= narrow.width, `narrow toolbar should not overflow (${narrow.scrollWidth} > ${narrow.width})`);
+  check(narrow.height <= 100, `narrow toolbar should stay compact, got ${narrow.height}px`);
+  for (const box of narrow.boxes) {
+    check(
+      box.left >= 0 && box.right <= narrow.width && box.width >= 24 && box.height >= 24,
+      `button "${box.name}" should stay usable at tablet width: ${JSON.stringify(box)}`,
+    );
+  }
+  await page.click('button[title="Fett"]');
+  await page.click('button[title="Rückgängig"]');
+  await screenshot('dunkel-tablet');
+  await page.evaluate((names) => {
+    for (const name of names) document.documentElement.style.removeProperty(name);
+    document.documentElement.style.colorScheme = '';
+  }, Object.keys(DARK_THEME));
+  await screenshot('hell-tablet');
+  await page.setViewportSize({width: 1280, height: 900});
+
   const errors = await page.evaluate(() => window.__harness.errors);
   check(errors.length === 0, `page errors: ${errors.join(' | ')}`);
 } catch (error) {
@@ -690,7 +827,7 @@ if (problems.length) {
   console.error(`✗ typst-editor harness\n  ${problems.join('\n  ')}`);
   console.error(consoleLines.slice(-30).join('\n'));
 } else {
-  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, remount');
+  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, remount, toolbar-a11y, toolbar-keyboard, theme, narrow');
 }
 
 await browser.close();

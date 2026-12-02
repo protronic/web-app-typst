@@ -47,7 +47,7 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
   - „Neu aus Vorlage“ fragt Art, Dokument-Nr., Titel und Ersteller ab und legt
     einen Ordner für die Anweisung an, darin das Dokument mit ausgefülltem
     Kopf und den Ordner `bilder/`. Das neue Dokument öffnet sich zum Schreiben.
-  - „Einfügen“ setzt Bausteine unter das Element, in dem die Schreibmarke
+  - „Baustein“ (Gruppe „Einfügen“ der Leiste) setzt Bausteine unter das Element, in dem die Schreibmarke
     steht: Schritt, Schritt mit Foto (Bild wählen oder aufnehmen, es wird nach
     `bilder/` geladen), Hinweis mit Signalwort, Prüftabelle, Liste zum
     Abhaken, Felder, Unterschriften. Der Platzhalter ist markiert und wird
@@ -105,6 +105,13 @@ Import der Vorlage und Anlegen der fehlenden Vorlage im Space), die Kurzhilfe,
 „Neu aus Vorlage“ (Ordner, Dokument mit Kopf, `bilder/`), drei Schritte mit
 Fotos ohne getippten Typst-Code und dass eine geänderte Akzentfarbe der Vorlage
 im Dokument ankommt.
+
+Zur Oberfläche prüft er: Jeder Knopf hat ein eingebettetes Symbol und eine
+Beschriftung für Screenreader und ist mit Tab erreichbar, das Baustein-Menü
+schließt mit Escape, die Farben folgen den Theme-Variablen von OpenCloud
+(`--oc-role-*`, hier ein dunkles Theme) und die Leiste bleibt bei 768 px
+Breite bedienbar. Mit `HARNESS_SCREENSHOTS=test/harness/screenshots` legt er
+Bildschirmfotos beider Modi ab.
 
 Die Beispiele aus `../examples` (Arbeitsanweisungen mit Fotos, Petition) prüft
 ein zweiter Lauf gegen denselben Server: kein Kompilierfehler, erwartete
