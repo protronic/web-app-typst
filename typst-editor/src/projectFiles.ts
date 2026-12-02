@@ -11,7 +11,10 @@
  * (`/Vorlagen/brief.typ`) paths work as in a local Typst project.
  */
 
-/** Path of the wrapper that sets the bundled fonts and includes the document. */
+/**
+ * Path of the wrapper that includes the document. It keeps the document at
+ * its real space path; fonts are Typst's own defaults (see fonts.ts).
+ */
 export const WRAPPER_PATH = '/__typst-editor__/main.typ';
 
 /** Files larger than this are not loaded into the browser. */
@@ -173,14 +176,7 @@ export function documentPath(resourcePath: string | undefined): string {
 
 export function wrapperSource(docPath: string): string {
   const quoted = docPath.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  return (
-    [
-      '#set text(font: ("DejaVu Serif", "DejaVu Sans"))',
-      '#show math.equation: set text(font: "DejaVu Math TeX Gyre")',
-      '#show raw: set text(font: "DejaVu Sans Mono")',
-      `#include "${quoted}"`,
-    ].join('\n') + '\n'
-  );
+  return `#include "${quoted}"\n`;
 }
 
 /** A compiler diagnostic (typst.ts `diagnostics: 'full'`). */

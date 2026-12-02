@@ -113,6 +113,9 @@
       <span v-if="statusText" class="status-hint" :class="{error: compileFailed}">
         {{ statusText }}
       </span>
+      <span v-else-if="missingFonts.length" class="status-hint font-warning" :title="fontWarningTitle">
+        Schrift fehlt: {{ missingFonts.join(', ') }}
+      </span>
       <span class="spacer" />
       <button
         v-if="canCreateDocument"
@@ -355,27 +358,9 @@
 <script setup lang="ts">
 import {$typst, TypstSnippet} from '@myriaddreamin/typst.ts/contrib/snippet';
 import {loadFonts} from '@myriaddreamin/typst.ts';
+import {createTypstFontBuilder} from '@myriaddreamin/typst.ts/compiler';
 import compilerWasmUrl from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm?url';
 import rendererWasmUrl from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url';
-import fontSans from 'dejavu-fonts-ttf/ttf/DejaVuSans.ttf?url';
-import fontSansBold from 'dejavu-fonts-ttf/ttf/DejaVuSans-Bold.ttf?url';
-import fontSansOblique from 'dejavu-fonts-ttf/ttf/DejaVuSans-Oblique.ttf?url';
-import fontSansBoldOblique from 'dejavu-fonts-ttf/ttf/DejaVuSans-BoldOblique.ttf?url';
-import fontSerif from 'dejavu-fonts-ttf/ttf/DejaVuSerif.ttf?url';
-import fontSerifBold from 'dejavu-fonts-ttf/ttf/DejaVuSerif-Bold.ttf?url';
-import fontSerifItalic from 'dejavu-fonts-ttf/ttf/DejaVuSerif-Italic.ttf?url';
-import fontSerifBoldItalic from 'dejavu-fonts-ttf/ttf/DejaVuSerif-BoldItalic.ttf?url';
-import fontMono from 'dejavu-fonts-ttf/ttf/DejaVuSansMono.ttf?url';
-import fontMonoBold from 'dejavu-fonts-ttf/ttf/DejaVuSansMono-Bold.ttf?url';
-import fontMath from 'dejavu-fonts-ttf/ttf/DejaVuMathTeXGyre.ttf?url';
-// Libertinus Serif is Typst's default text font; documents written with the
-// Typst CLI expect it (the DejaVu faces run wider and change the page breaks).
-import fontLibertinus from '@expo-google-fonts/libertinus-serif/400Regular/LibertinusSerif_400Regular.ttf?url';
-import fontLibertinusItalic from '@expo-google-fonts/libertinus-serif/400Regular_Italic/LibertinusSerif_400Regular_Italic.ttf?url';
-import fontLibertinusSemiBold from '@expo-google-fonts/libertinus-serif/600SemiBold/LibertinusSerif_600SemiBold.ttf?url';
-import fontLibertinusSemiBoldItalic from '@expo-google-fonts/libertinus-serif/600SemiBold_Italic/LibertinusSerif_600SemiBold_Italic.ttf?url';
-import fontLibertinusBold from '@expo-google-fonts/libertinus-serif/700Bold/LibertinusSerif_700Bold.ttf?url';
-import fontLibertinusBoldItalic from '@expo-google-fonts/libertinus-serif/700Bold_Italic/LibertinusSerif_700Bold_Italic.ttf?url';
 import {basicSetup} from 'codemirror';
 import {EditorView, keymap} from '@codemirror/view';
 import {EditorState, StateEffect, StateField, type Text} from '@codemirror/state';
@@ -384,6 +369,7 @@ import {ensureSyntaxTree, LanguageSupport} from '@codemirror/language';
 import {type Diagnostic, linter, lintGutter} from '@codemirror/lint';
 import {typst_lezer, typstLezerLinter} from 'codemirror-lang-typst/lezer';
 import type {Resource, SpaceResource} from '@opencloud-eu/web-client';
+import {FontLibrary, SPACE_FONT_FOLDER, STARTUP_FONTS, unknownFontFamilies} from './fonts';
 import {type FolderEntry, ocContext} from './ocContext';
 import {
   downscaleImage,
@@ -461,6 +447,8 @@ const ready = ref(false);
 const compiling = ref(false);
 const compileFailed = ref(false);
 const compileError = ref('');
+// Font families the document asks for that are neither bundled nor in the space.
+const missingFonts = ref<string[]>([]);
 const saving = ref(false);
 const exporting = ref(false);
 const dirty = ref(false);
@@ -503,6 +491,11 @@ const statusText = computed(() => {
   if (dirty.value) return 'Änderungen ausstehend';
   return '';
 });
+
+const fontWarningTitle =
+  'Diese Schriften sind weder mitgeliefert noch im Space. Typst nimmt die nächste Schrift ' +
+  `der Liste oder eine Ersatzschrift. Eigene Schriften (TTF, OTF) gehören nach ${SPACE_FONT_FOLDER}; ` +
+  'der Dateiname beginnt mit dem Namen der Schrift, zum Beispiel FiraSans-Bold.ttf für „Fira Sans“.';
 
 // In reading mode the page gets a fixed, centered column instead of filling
 // the pane; the zoom control scales that column width.
@@ -606,25 +599,7 @@ function configureTypstOnce(recorder: RequestRecorder): void {
     // assets (CDN), which the instance CSP would block anyway.
     provides: [
       loadFonts(
-        [
-          fontSans,
-          fontSansBold,
-          fontSansOblique,
-          fontSansBoldOblique,
-          fontSerif,
-          fontSerifBold,
-          fontSerifItalic,
-          fontSerifBoldItalic,
-          fontMono,
-          fontMonoBold,
-          fontMath,
-          fontLibertinus,
-          fontLibertinusItalic,
-          fontLibertinusSemiBold,
-          fontLibertinusSemiBoldItalic,
-          fontLibertinusBold,
-          fontLibertinusBoldItalic,
-        ],
+        STARTUP_FONTS,
         {assets: false},
       ),
     ],
@@ -691,19 +666,52 @@ async function compileDocument(): Promise<Uint8Array | undefined> {
   let outcome: {result?: Uint8Array; diagnostics?: CompilerDiagnostic[]} = {};
   for (let round = 0; round < MAX_LOAD_ROUNDS; round++) {
     try {
-      outcome = (await compiler.compile({
-        mainFilePath: WRAPPER_PATH,
-        diagnostics: 'full',
-      })) as typeof outcome;
+      // world.compile also reports the warnings of a successful compile
+      // (compiler.compile drops them); missing fonts are warnings.
+      outcome = await compiler.runWithWorld({mainFilePath: WRAPPER_PATH}, async (world) => {
+        const compiled = (await world.compile({diagnostics: 'full'})) as typeof outcome;
+        if (compiled.diagnostics?.some(isError)) return compiled;
+        const artifact = (await world.vector({diagnostics: 'full'})) as typeof outcome;
+        return {result: artifact.result, diagnostics: artifact.diagnostics ?? compiled.diagnostics};
+      });
     } catch (err) {
       outcome = {diagnostics: Array.isArray(err) ? (err as CompilerDiagnostic[]) : [{message: formatCompileError(err)}]};
     }
     const more = await projectFiles!.loadRequested(readFile, new Set([docPath, WRAPPER_PATH]));
+    const fonts = await fontLibrary().provide(unknownFontFamilies(outcome.diagnostics ?? []), spaceFonts());
     if (destroyed) break;
-    if (!more && !(await restoreTemplate())) break;
+    if (!more && !fonts && !(await restoreTemplate())) break;
   }
+  missingFonts.value = unknownFontFamilies(outcome.diagnostics ?? []);
   showDiagnostics(outcome.diagnostics ?? [], docPath, source);
   return outcome.diagnostics?.some(isError) ? undefined : outcome.result;
+}
+
+/**
+ * The font additions of the shared compiler (see fonts.ts); kept next to the
+ * typst.ts singleton because it has to know what that compiler holds.
+ */
+function fontLibrary(): FontLibrary {
+  const instance = $typst as unknown as Record<string, unknown>;
+  instance.__typstEditorFonts ??= new FontLibrary(async (fonts) => {
+    const builder = createTypstFontBuilder();
+    await builder.init({getModule: () => compilerWasmUrl});
+    for (const font of fonts) await builder.addFontData(font);
+    const compiler = await $typst.getCompiler();
+    await builder.build(async (resolver) => compiler.setFonts(resolver));
+  });
+  return instance.__typstEditorFonts as FontLibrary;
+}
+
+/** Access to the font folder of the open space. */
+function spaceFonts(): Parameters<FontLibrary['provide']>[1] {
+  const space = props.space;
+  if (!space || !ocContext.listFolder || !ocContext.readFile) return undefined;
+  return {
+    key: String(space.id),
+    listFolder: (path) => ocContext.listFolder!(space, path),
+    readFile: (path) => ocContext.readFile!(space, path),
+  };
 }
 
 async function resetProjectFiles(docPath: string): Promise<void> {
@@ -713,6 +721,7 @@ async function resetProjectFiles(docPath: string): Promise<void> {
     (path) => $typst.unmapShadow(path),
   );
   await projectFiles.clear();
+  fontLibrary().retry();
   templateTried = false;
   if (filesDocPath) {
     // Wiki navigation: drop the previous document of this instance.
@@ -838,6 +847,11 @@ async function onWindowFocus(): Promise<void> {
   lastFocusRefresh = now;
   void refreshImages();
   const space = props.space;
+  // A font put into the space meanwhile: look again on the next compile.
+  if (missingFonts.value.length) {
+    fontLibrary().retry();
+    scheduleCompile();
+  }
   if (await projectFiles.refresh((path) => ocContext.readFile!(space, path))) scheduleCompile();
 }
 

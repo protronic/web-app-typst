@@ -9,6 +9,7 @@ Ordner, Fotos und Bildschirmfotos im Unterordner `bilder/` daneben.
 | `montage-steuerung/` | Arbeitsanweisung: Kleinsteuerung in ein Wandgehäuse montieren, Klemmarbeiten | Schritte mit Foto und nummerierten Marken, Sicherheitshinweise, Werkzeug- und Materialliste, Klemmenplan, Abschlusskontrolle zum Abhaken |
 | `pruefanleitung-kleinsteuerung/` | Prüfanleitung mit Prüfprotokoll für eine Kleinsteuerung | Prüftabellen mit Sollwert, Istwert und Bewertung, Fotos, ein Bildschirmfoto (PNG), Felder zum Ausfüllen, Unterschriften |
 | `petition/` | Petition, zwei Seiten Fließtext | Ein Dokument, das außerhalb des Editors mit der Typst-Kommandozeile entstanden ist: eigene Funktionen, Kopf- und Fußzeile, Schriften, die der Editor nicht mitbringt |
+| `hausschrift/` | Eine Seite mit vier Schriften | Eine Schrift aus dem Space (`vorlagen/schriften/`), eine mitgelieferte Schrift, die erst bei Bedarf lädt, und die Standardschriften für Text, Code und Formeln |
 | `vorlagen/` | `arbeitsanweisung.typ` | Gemeinsame Vorlage der beiden Anweisungen; sie wird über einen Pfad außerhalb des Dokumentordners eingebunden. Der Editor liefert diese Datei als Startfassung mit und legt sie im Space unter `/vorlagen/arbeitsanweisung.typ` an, wenn dort keine liegt |
 
 Die Arbeitsanweisung und die Prüfanleitung sind Muster: Gerät, Werte und
@@ -60,15 +61,23 @@ node test/harness/run-examples.mjs --update       # Referenz-PDFs neu schreiben
 
 Neben jeder Quelle liegt ein PDF als Referenz:
 
-- `montage-steuerung.pdf` und `pruefanleitung-kleinsteuerung.pdf` sind der
+- `montage-steuerung.pdf`, `pruefanleitung-kleinsteuerung.pdf` und `hausschrift.pdf` sind der
   Export des Editors (`--update` schreibt sie neu).
 - `petition.pdf` stammt aus der Typst-Kommandozeile (Typst 0.15, Schriften
   Inter und Libertinus Serif) und bleibt unverändert.
 
 ## Schriften
 
-Der Editor liefert DejaVu (Sans, Serif, Mono, Math) und Libertinus Serif mit,
-die Standardschrift von Typst. Damit hat die Petition im Editor wie in der
-Referenz zwei Seiten. Inter fehlt weiterhin: Überschriften und Fußzeile der
-Petition erscheinen im Editor in DejaVu Sans, dem letzten Eintrag ihrer
-Schriftliste.
+Der Editor liefert die Schriften der Typst-Kommandozeile mit (Libertinus
+Serif, New Computer Modern mit Mathematik, DejaVu Sans Mono) und dazu DejaVu
+Sans, DejaVu Serif und DejaVu Math TeX Gyre. Damit hat die Petition im Editor
+wie in der Referenz zwei Seiten. Inter fehlt weiterhin: Überschriften und
+Fußzeile der Petition und der beiden Anweisungen erscheinen in DejaVu Sans,
+dem letzten Eintrag ihrer Schriftliste, und der Editor meldet „Schrift fehlt:
+inter, arial, liberation sans“.
+
+Eigene Schriften liegen im Space unter `vorlagen/schriften/` (TTF, OTF). Der
+Dateiname beginnt mit dem Namen der Schrift: `AtkinsonHyperlegible-Bold.ttf`
+gehört zu `font: "Atkinson Hyperlegible"`. Das Beispiel `hausschrift/` nutzt
+die beiden Dateien dort (Atkinson Hyperlegible, SIL Open Font License,
+`OFL.txt`).
