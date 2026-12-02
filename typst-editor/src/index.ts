@@ -6,6 +6,7 @@ import {
   useClientService,
   usePreviewService,
   useRouter,
+  useUserStore,
 } from '@opencloud-eu/web-pkg';
 import type {Resource} from '@opencloud-eu/web-client';
 import {useGettext} from 'vue3-gettext';
@@ -147,6 +148,15 @@ export default defineWebApplication({
       };
     } catch {
       ocContext.openTyp = undefined;
+    }
+
+    try {
+      // "Neu aus Vorlage" names the logged-in user as the author.
+      const userStore = useUserStore();
+      ocContext.userName = () =>
+        userStore.user?.displayName || userStore.user?.onPremisesSamAccountName || '';
+    } catch {
+      ocContext.userName = undefined;
     }
 
     const routes = [

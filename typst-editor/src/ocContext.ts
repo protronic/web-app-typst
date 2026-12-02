@@ -47,6 +47,8 @@ type LoadThumbnailFn = (space: SpaceResource, entry: FolderEntry) => Promise<str
  * events: uploads, renames, deletions) and returns the unsubscribe function.
  */
 type OnFilesChangedFn = (callback: () => void) => () => void;
+/** userName is the display name of the logged-in user ("" when unknown). */
+type UserNameFn = () => string;
 
 export const ocContext: {
   savePdf?: SavePdfFn;
@@ -57,4 +59,5 @@ export const ocContext: {
   createFolder?: CreateFolderFn;
   loadThumbnail?: LoadThumbnailFn;
   onFilesChanged?: OnFilesChangedFn;
+  userName?: UserNameFn;
 } = {};
