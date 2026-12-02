@@ -12,6 +12,12 @@
  * Archives are kept in the browser's Cache Storage, so a package is
  * downloaded once per browser, not once per opening.
  *
+ * Source: packages.typst.org directly (needs an entry in the CSP), or a
+ * mirror on the OpenCloud server, set with the app option `packageUrl`
+ * (apps.yaml), e.g. `/typst-packages`. A mirror on the same origin needs no
+ * CSP entry and gets the user's access token, as the OpenCloud proxy only
+ * lets logged-in users through.
+ *
  * Limit: an import whose name is computed in the document is not seen by the
  * scan and fails with the compiler's "package not found".
  */
@@ -19,8 +25,40 @@
 /** typst.ts' PackageSpec. */
 export type PackageSpec = {namespace: string; name: string; version: string};
 
-/** Only this host is contacted; it needs an entry in the CSP (connect-src). */
+/** Default source; it needs an entry in the CSP (connect-src). */
 export const PACKAGE_HOST = 'https://packages.typst.org';
+
+type PackageSourceConfig = {
+  /** Base URL; `<base>/preview/<name>-<version>.tar.gz` is fetched. */
+  base: string;
+  /** Access token for a mirror on the OpenCloud origin. */
+  accessToken?: () => string | undefined;
+};
+
+let source: PackageSourceConfig = {base: PACKAGE_HOST};
+
+/**
+ * Sets where packages come from (app option `packageUrl`). An empty value
+ * keeps packages.typst.org.
+ */
+export function configurePackageSource(base: string | undefined, accessToken?: () => string | undefined): void {
+  const trimmed = (base ?? '').trim().replace(/\/+$/, '');
+  source = trimmed ? {base: trimmed, accessToken} : {base: PACKAGE_HOST};
+}
+
+/** The configured source as shown in messages. */
+function sourceName(): string {
+  return source.base === PACKAGE_HOST ? PACKAGE_HOST : `Der Paket-Spiegel (${source.base})`;
+}
+
+/** Same origin as the page: the request may carry the user's token. */
+function isSameOrigin(url: string): boolean {
+  try {
+    return new URL(url, location.href).origin === location.origin;
+  } catch {
+    return false;
+  }
+}
 
 const CACHE_NAME = 'typst-editor-packages-v1';
 
@@ -32,18 +70,28 @@ export type PackageSource = {path: string; text: string};
 /** A package one of the given sources imports and that could not be loaded. */
 export type PackageProblem = {path: string; range: string; message: string};
 
-type PackageImport = {name: string; url: string; index: number; length: number};
+/**
+ * `key` is `<name>-<version>`; the download URL is built from it when the
+ * archive is loaded, so a change of the source needs no new scan.
+ */
+type PackageImport = {name: string; key: string; index: number; length: number};
 
 export class PackageStore {
+  /** Keyed by `<name>-<version>`, like everything below. */
   private readonly archives = new Map<string, Uint8Array>();
-  /** Archive URL -> packages its Typst files import. */
+  /** Package -> packages its Typst files import. */
   private readonly dependencies = new Map<string, PackageImport[]>();
-  /** Archive URL -> why the download failed. */
+  /** Package -> why the download failed. */
   private readonly failed = new Map<string, string>();
   private readonly loading = new Map<string, Promise<void>>();
 
-  /** The synchronous fetcher for `TypstSnippet.fetchPackageBy`. */
-  readonly pull = (_spec: PackageSpec, url: string): Uint8Array | undefined => this.archives.get(url);
+  /**
+   * The synchronous fetcher for `TypstSnippet.fetchPackageBy`. It looks the
+   * archive up by the package, not by the URL typst.ts suggests, which always
+   * points to packages.typst.org.
+   */
+  readonly pull = (spec: PackageSpec): Uint8Array | undefined =>
+    spec.namespace === 'preview' ? this.archives.get(`${spec.name}-${spec.version}`) : undefined;
 
   /**
    * Loads every package the sources import, with the packages those need.
@@ -53,20 +101,20 @@ export class PackageStore {
   async ensure(sources: PackageSource[]): Promise<PackageProblem[]> {
     const visited = new Set<string>();
     const visit = async (item: PackageImport): Promise<void> => {
-      if (visited.has(item.url)) return;
-      visited.add(item.url);
-      await this.load(item.url);
-      await Promise.all((this.dependencies.get(item.url) ?? []).map(visit));
+      if (visited.has(item.key)) return;
+      visited.add(item.key);
+      await this.load(item.key);
+      await Promise.all((this.dependencies.get(item.key) ?? []).map(visit));
     };
     const imports = sources.map((source) => ({source, found: findImports(source.text)}));
     await Promise.all(imports.flatMap(({found}) => found.map(visit)));
     return imports.flatMap(({source, found}) =>
       found
-        .filter((item) => this.failed.has(item.url))
+        .filter((item) => this.failed.has(item.key))
         .map((item) => ({
           path: source.path,
           range: rangeOf(source.text, item.index, item.length),
-          message: failureMessage(item.name, this.failed.get(item.url)!),
+          message: failureMessage(item.name, this.failed.get(item.key)!),
         })),
     );
   }
@@ -81,7 +129,7 @@ export class PackageStore {
     if (!name.startsWith('@preview/')) {
       return `Paket ${name} kann nicht geladen werden: Der Editor lädt nur Pakete aus Typst Universe (@preview).`;
     }
-    const reason = this.failed.get(archiveUrl(name.slice('@preview/'.length).replace(':', '-')));
+    const reason = this.failed.get(name.slice('@preview/'.length).replace(':', '-'));
     return reason ? failureMessage(name, reason) : undefined;
   }
 
@@ -92,29 +140,29 @@ export class PackageStore {
     return any;
   }
 
-  private load(url: string): Promise<void> {
-    if (this.archives.has(url) || this.failed.has(url)) return Promise.resolve();
-    let running = this.loading.get(url);
+  private load(key: string): Promise<void> {
+    if (this.archives.has(key) || this.failed.has(key)) return Promise.resolve();
+    let running = this.loading.get(key);
     if (!running) {
       running = (async () => {
         try {
-          const archive = await download(url);
-          this.dependencies.set(url, await importsOfArchive(archive));
-          this.archives.set(url, archive);
+          const archive = await download(archiveUrl(key));
+          this.dependencies.set(key, await importsOfArchive(archive));
+          this.archives.set(key, archive);
         } catch (err) {
-          this.failed.set(url, (err as Error).message);
+          this.failed.set(key, (err as Error).message);
         } finally {
-          this.loading.delete(url);
+          this.loading.delete(key);
         }
       })();
-      this.loading.set(url, running);
+      this.loading.set(key, running);
     }
     return running;
   }
 }
 
-function archiveUrl(nameAndVersion: string): string {
-  return `${PACKAGE_HOST}/preview/${nameAndVersion}.tar.gz`;
+function archiveUrl(key: string): string {
+  return `${source.base}/preview/${key}.tar.gz`;
 }
 
 function failureMessage(name: string, reason: string): string {
@@ -130,7 +178,7 @@ function findImports(text: string): PackageImport[] {
     if (text.slice(lineStart, match.index).includes('//')) continue;
     found.push({
       name: `@preview/${match[2]}:${match[3]}`,
-      url: archiveUrl(`${match[2]}-${match[3]}`),
+      key: `${match[2]}-${match[3]}`,
       index: match.index + match[0].length - match[1]!.length,
       length: match[1]!.length,
     });
@@ -153,17 +201,28 @@ async function download(url: string): Promise<Uint8Array> {
   const cached = await cache?.match(url).catch((): undefined => undefined);
   if (cached) return new Uint8Array(await cached.arrayBuffer());
 
+  const headers: Record<string, string> = {};
+  const token = isSameOrigin(url) ? source.accessToken?.() : undefined;
+  if (token) headers.Authorization = `Bearer ${token}`;
   let response: Response;
   try {
-    response = await fetch(url, {credentials: 'omit', referrerPolicy: 'no-referrer'});
+    response = await fetch(url, {credentials: 'omit', referrerPolicy: 'no-referrer', headers});
   } catch {
     // fetch does not tell a missing network from a CSP or CORS block.
     throw new Error(
-      `${PACKAGE_HOST} ist nicht erreichbar (keine Netzverbindung, oder der Abruf ist auf diesem Server nicht freigegeben).`,
+      source.base === PACKAGE_HOST
+        ? `${PACKAGE_HOST} ist nicht erreichbar (keine Netzverbindung, oder der Abruf ist auf diesem Server nicht freigegeben).`
+        : `${sourceName()} ist nicht erreichbar.`,
     );
   }
   if (response.status === 404) {
     throw new Error('Paket oder Version gibt es in Typst Universe nicht (Name und Version prüfen).');
+  }
+  if (response.status === 401 || response.status === 403) {
+    throw new Error(`${sourceName()} lehnt den Abruf ab (Status ${response.status}, Anmeldung abgelaufen?).`);
+  }
+  if (response.status === 502 || response.status === 504) {
+    throw new Error(`${sourceName()} erreicht Typst Universe nicht (Status ${response.status}).`);
   }
   if (!response.ok) throw new Error(`Der Paketserver antwortet mit Status ${response.status}.`);
   const data = new Uint8Array(await response.arrayBuffer());
@@ -200,7 +259,7 @@ async function importsOfArchive(archive: Uint8Array): Promise<PackageImport[]> {
     // After a long-name record (GNU "L", pax "x") the real name is unknown.
     if ((type === '0' || type === '\0') && (longName || name.endsWith('.typ'))) {
       const text = new TextDecoder().decode(tar.subarray(offset + 512, offset + 512 + size));
-      for (const item of findImports(text)) found.set(item.url, item);
+      for (const item of findImports(text)) found.set(item.key, item);
     }
     longName = type === 'L' || type === 'x';
     offset += 512 + Math.ceil(size / 512) * 512;

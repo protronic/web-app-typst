@@ -177,6 +177,7 @@ async function waitForCompile(page) {
 // Acceptance of the packages: opening the document again does not download
 // the package again, and without network (or for an unknown version) the
 // editor explains the problem instead of showing the raw compiler error.
+// With a mirror (app option packageUrl) the packages come from there.
 async function checkPackages(page, example, requests, fail) {
   if (JSON.stringify(requests) !== JSON.stringify(example.packages)) {
     fail(`expected the package downloads ${JSON.stringify(example.packages)}, got ${JSON.stringify(requests)}`);
@@ -217,6 +218,39 @@ async function checkPackages(page, example, requests, fail) {
     }
   } finally {
     await offline.close();
+  }
+
+  // A mirror on the OpenCloud server (app option packageUrl): packages come
+  // from the same origin with the user's token, packages.typst.org is not
+  // contacted.
+  const mirrored = await browser.newPage({viewport: {width: 1280, height: 900}});
+  try {
+    const direct = await mockPackageSource(mirrored, {offline: true});
+    const viaMirror = [];
+    await mirrored.route('http://localhost:5301/typst-packages/**', (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname.replace(/^\/typst-packages/, '');
+      viaMirror.push(path);
+      if (request.headers().authorization !== 'Bearer harness-token') {
+        return route.fulfill({status: 401, body: 'unauthorized'});
+      }
+      const file = join(packagesDir, path);
+      if (!existsSync(file)) return route.fulfill({status: 404, body: 'not found'});
+      return route.fulfill({status: 200, contentType: 'application/gzip', body: readFileSync(file)});
+    });
+    await mirrored.goto(
+      `http://localhost:5301/examples.html?doc=${encodeURIComponent(example.doc)}&packageUrl=/typst-packages`,
+    );
+    await waitForCompile(mirrored);
+    if (await mirrored.locator('.error-banner').count()) {
+      fail(`with a mirror the document should compile: ${await mirrored.locator('.error-banner').textContent()}`);
+    }
+    if (JSON.stringify(viaMirror) !== JSON.stringify(example.packages)) {
+      fail(`expected the downloads ${JSON.stringify(example.packages)} from the mirror, got ${JSON.stringify(viaMirror)}`);
+    }
+    if (direct.length) fail(`with a mirror packages.typst.org must not be contacted, got ${JSON.stringify(direct)}`);
+  } finally {
+    await mirrored.close();
   }
 }
 

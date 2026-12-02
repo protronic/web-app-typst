@@ -5,6 +5,7 @@ import {createApp, defineComponent, h, ref} from 'vue';
 import type {Resource} from '@opencloud-eu/web-client';
 import App from '../../src/App.vue';
 import {ocContext} from '../../src/ocContext';
+import {configurePackageSource} from '../../src/packages';
 
 type ExamplesState = {
   doc: string;
@@ -33,7 +34,11 @@ for (const [key, url] of Object.entries(urls)) {
   files.set(key.replace(/^.*\/examples\//, '/'), url);
 }
 
-const doc = new URLSearchParams(location.search).get('doc') ?? '';
+const params = new URLSearchParams(location.search);
+const doc = params.get('doc') ?? '';
+// ?packageUrl=/typst-packages: packages come from a mirror on this origin,
+// like the app option in apps.yaml; the mirror wants the user's token.
+configurePackageSource(params.get('packageUrl') ?? undefined, () => 'harness-token');
 const added = new Map<string, number>();
 window.__examples = {
   doc,

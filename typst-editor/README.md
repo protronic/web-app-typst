@@ -62,7 +62,18 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
   Browser vor (Cache Storage); ein Paket wird je Browser nur einmal geladen.
   Der Paketserver erfährt dabei Paketname, Version und IP-Adresse, keine
   Dokumentinhalte. Die Instanz muss `https://packages.typst.org/` in der CSP
-  unter `connect-src` erlauben. Kann ein Paket nicht geladen werden (kein
+  unter `connect-src` erlauben – oder einen Paket-Spiegel auf dem eigenen
+  Server bereitstellen (opencloud-compose: Modul `typst/typst-packages.yml`).
+  Dann lädt der Editor die Pakete von dort, mit dem Token des angemeldeten
+  Benutzers, und braucht keinen CSP-Eintrag. Eingestellt wird der Spiegel in
+  `apps.yaml`:
+
+  ```yaml
+  typst-editor:
+    config:
+      packageUrl: /typst-packages
+  ```
+ Kann ein Paket nicht geladen werden (kein
   Netz, CSP, Name oder Version unbekannt), steht das als Meldung am Import.
   Andere Namensräume als `@preview` und Importe mit berechnetem Paketnamen
   werden nicht unterstützt

@@ -5,6 +5,7 @@ import {
   ImageDimension,
   useClientService,
   usePreviewService,
+  useAuthStore,
   useRouter,
   useUserStore,
 } from '@opencloud-eu/web-pkg';
@@ -12,13 +13,27 @@ import type {Resource} from '@opencloud-eu/web-client';
 import {useGettext} from 'vue3-gettext';
 import App from './App.vue';
 import {ocContext} from './ocContext';
+import {configurePackageSource} from './packages';
 
 const appId = 'typst-editor';
 
 export default defineWebApplication({
-  setup() {
+  setup({applicationConfig}) {
     const {$gettext} = useGettext();
     const routeName = 'typst-editor-file';
+
+    // Typst packages: packages.typst.org, or a mirror on the OpenCloud server
+    // set in apps.yaml (`typst-editor: config: packageUrl: /typst-packages`).
+    // The mirror sits behind the OpenCloud proxy and wants the user's token.
+    try {
+      const authStore = useAuthStore();
+      configurePackageSource(
+        typeof applicationConfig?.packageUrl === 'string' ? applicationConfig.packageUrl : undefined,
+        () => authStore.accessToken || undefined,
+      );
+    } catch {
+      configurePackageSource(undefined);
+    }
 
     try {
       // The PDF export writes the compiled document next to the .typ file.
