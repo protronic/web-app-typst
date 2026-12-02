@@ -78,6 +78,9 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
   erreichbar, Name oder Version unbekannt), steht das als Meldung am Import.
   Andere Namensräume als `@preview` und Importe mit berechnetem Paketnamen
   werden nicht unterstützt
+- KI-Assistent (Claude, Mistral oder lokales Modell) über das LLM-Gateway des
+  Servers, abgeschaltet ohne die Einstellung `aiUrl`: siehe
+  [KI-Assistent](#ki-assistent)
 - Autosave über den OpenCloud `AppWrapper` (debounced) plus expliziter
   Speichern-Button
 - Schriften wie in der Typst-Kommandozeile: Libertinus Serif (Text), DejaVu
@@ -95,6 +98,84 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
 - Über-Dialog mit Git-Commit des Builds (`TYPST_GIT_COMMIT` beim
   Docker-Build, siehe `build-web-extensions.sh` in
   [opencloud-compose](https://github.com/protronic/opencloud-compose))
+
+## KI-Assistent
+
+Schreib- und Typst-Hilfe in der Seitenleiste „Assistent“ (Knopf in der
+Werkzeugleiste, nur im Bearbeiten-Modus), wahlweise mit Mistral, Claude oder
+einem lokalen Modell. Welche Ziele es gibt, bestimmt das LLM-Gateway des
+Servers (opencloud-compose: Modul `ai/llm-gateway.yml`).
+
+**Einschalten und abschalten.** Der Assistent ist aus, solange `apps.yaml`
+kein Gateway nennt:
+
+```yaml
+typst-editor:
+  config:
+    aiUrl: /llm
+```
+
+Ohne `aiUrl` gibt es keinen Knopf, keine Seitenleiste und keinen Abruf; zum
+Abschalten die Zeile entfernen. Der Assistent bleibt auch aus, wenn das
+Gateway keine Ziele anbietet oder nicht antwortet, wenn `aiUrl` auf einen
+anderen Server zeigt und für schreibgeschützte Dokumente.
+
+**Funktionen.** Schnellaktionen für die Auswahl, sonst für den Abschnitt an
+der Schreibmarke: umformulieren, kürzen, korrigieren, übersetzen; Tabelle,
+Formel, Gliederung oder Vorlage aus einer Beschreibung erzeugen; Fehler
+beheben (mit den Meldungen des Compilers); für Arbeitsanweisungen Stichpunkte
+ausformulieren, einheitlich formulieren und einen Sicherheitshinweis
+vorschlagen. Dazu ein freies Eingabefeld. Das zuletzt gewählte Ziel merkt
+sich der Browser (`localStorage`).
+
+**Datenfluss.**
+
+1. Beim Öffnen des Editors fragt er einmal `GET <aiUrl>/v1/models` nach den
+   Zielen. Das ist der einzige Abruf ohne Klick; er enthält nichts aus dem
+   Dokument.
+2. Jede Aktion öffnet zuerst den Dialog „Anfrage prüfen“. Er zeigt das Ziel
+   und wohin die Daten gehen (Mistral: EU, Claude: USA, Lokal: im Haus), die
+   Anweisung und den Ausschnitt des Dokuments (beide änderbar; Auswahl,
+   Abschnitt, ganzes Dokument oder nichts), die Meldungen des Compilers und
+   die Bilder des Ausschnitts (einzeln wählbar; Bilder gehen nur angekreuzt
+   mit), die feste Systemvorgabe, die Anfrage im Wortlaut, den Umfang und
+   Hinweise auf E-Mail-Adressen, Telefonnummern und sehr große Anfragen.
+3. Erst „Senden“ schickt die Anfrage: `POST <aiUrl>/v1/messages` im
+   Messages-Format von Anthropic mit Streaming, über das offizielle SDK
+   `@anthropic-ai/sdk`, an den eigenen Server. Gesendet wird genau, was der
+   Dialog zeigt; das Gateway fügt keinen Text hinzu. „Abbrechen“ sendet
+   nichts. „Genau zählen“ im Dialog schickt denselben Inhalt an
+   `<aiUrl>/v1/messages/count_tokens`; ohne diesen Klick wird der Umfang nur
+   im Browser geschätzt.
+4. Angemeldet wird mit dem Zugriffstoken von OpenCloud
+   (`Authorization: Bearer …`). Der OpenCloud-Proxy prüft den Benutzer und
+   setzt den Schlüssel des Gateways ein; das Gateway reicht die Anfrage an
+   den Anbieter des Ziels weiter. Im Browser liegt kein API-Schlüssel.
+5. Die Antwort erscheint fortlaufend. „Abbrechen“ trennt die Verbindung; das
+   Gateway beendet damit auch die Anfrage beim Anbieter.
+6. Ein Vorschlag für das Dokument wird im Browser probeweise kompiliert und
+   als Vorher-Nachher-Ansicht gezeigt, bei Kompilierfehlern mit Warnung.
+   „Übernehmen“ setzt ihn als einen Bearbeitungsschritt ein (ein
+   „Rückgängig“ nimmt ihn zurück), „Bearbeiten“ ändert ihn vorher,
+   „Verwerfen“ lässt das Dokument unberührt, „Nachbessern“ öffnet den
+   Prüfdialog mit dem bisherigen Vorschlag und einer neuen Anweisung
+   (vorbelegt mit der Compiler-Meldung). Nichts wird von selbst nachgesendet,
+   auch nicht nach einem Fehler.
+7. Das „Protokoll dieser Sitzung“ in der Seitenleiste führt jede gesendete
+   Anfrage mit Zeit, Ziel und Wortlaut. Es liegt nur im Arbeitsspeicher des
+   Browsers und endet mit dem Schließen des Editors.
+
+Es gibt keine Übertragung im Hintergrund und keine Vervollständigung beim
+Tippen. Was der Anbieter mit den Daten macht (Speicherdauer, Training),
+regelt der Vertrag mit dem Anbieter, nicht der Editor.
+
+Meldungen des Gateways: 401 Sitzung abgelaufen, 400 Anfrage abgelehnt
+(unbekanntes Ziel), 429 Anfragelimit erreicht, 5xx Anbieter nicht erreichbar.
+Abgeschnittene Antworten und Ablehnungen des Modells (`stop_reason`) werden
+am Vorschlag gemeldet.
+
+Der Code liegt in `src/assistant.ts` (Systemvorgabe, Aktionen, Aufbau der
+Anfrage, Aufrufe) und `src/AssistantPanel.vue` (Seitenleiste, Prüfdialog).
 
 ## Entwicklung
 
@@ -136,6 +217,19 @@ schließt mit Escape, die Farben folgen den Theme-Variablen von OpenCloud
 (`--oc-role-*`, hier ein dunkles Theme) und die Leiste bleibt bei 768 px
 Breite bedienbar. Mit `HARNESS_SCREENSHOTS=test/harness/screenshots` legt er
 Bildschirmfotos beider Modi ab.
+
+Zum Assistenten prüft er gegen ein nachgebildetes Gateway, das der
+Vite-Server unter `/llm` selbst beantwortet (`test/harness/mock-gateway.ts`,
+kein echter Aufruf; `test/harness/assistant-checks.mjs`): ohne `aiUrl` kein
+Knopf und kein Abruf; Ziele vom Gateway, mit Token und ohne API-Schlüssel;
+nach „Abbrechen“ im Prüfdialog ist nichts gesendet; der gesendete Request
+stimmt mit dem Text des Dialogs überein, auch nach dem Bearbeiten; Ablauf mit
+`claude` und `mistral`; Übernehmen und vollständiges Rückgängig; Verwerfen;
+Abbrechen während der Antwort (das Gateway sieht die getrennte Verbindung);
+Warnung und „Nachbessern“ bei einem Vorschlag, der nicht kompiliert; die
+Meldungen zu 401, 400, 429 und 503; abgeschnittene und abgelehnte Antworten;
+„Fehler beheben“ mit abwählbaren Compiler-Meldungen; Bilder nur angekreuzt;
+das Protokoll und das gemerkte Ziel.
 
 Die Beispiele aus `../examples` (Arbeitsanweisungen mit Fotos, Petition) prüft
 ein zweiter Lauf gegen denselben Server: kein Kompilierfehler, erwartete

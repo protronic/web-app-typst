@@ -171,8 +171,26 @@
         Schrift fehlt: {{ missingFonts.join(', ') }}
       </span>
       <span class="spacer" />
-      <!-- Reserved: the people present (#3) and the assistant toggle (#7) go
-           here, each as its own .toolbar-group before "Ansicht". -->
+      <!-- Reserved: the people present (#3) go here, as their own
+           .toolbar-group before the assistant. -->
+      <div
+        v-if="assistantTargets.length && !isReadOnly && !viewMode"
+        class="toolbar-group"
+        role="group"
+        aria-label="Assistent"
+      >
+        <button
+          type="button"
+          class="tb-btn-text"
+          title="KI-Assistent: Schreib- und Typst-Hilfe"
+          aria-label="Assistent"
+          :aria-pressed="assistantOpen"
+          @click="assistantOpen = !assistantOpen"
+        >
+          <ToolbarIcon name="assistant" />
+          <span class="tb-label">Assistent</span>
+        </button>
+      </div>
       <!-- A toggle for the image strip (#9) belongs into this group. -->
       <div v-if="!isReadOnly" class="toolbar-group" role="group" aria-label="Ansicht">
         <button
@@ -382,6 +400,15 @@
         </div>
         <div ref="previewElement" class="typst-preview" :style="previewStyle" />
       </div>
+      <AssistantPanel
+        v-if="assistantOpen && assistantTargets.length && !isReadOnly && !viewMode"
+        :targets="assistantTargets"
+        :get-context="assistantContext"
+        :check-source="checkSource"
+        :apply-change="applyAssistantChange"
+        :read-image="readAssistantImage"
+        @close="assistantOpen = false"
+      />
       <div v-if="aboutOpen" class="about-backdrop" @pointerdown.self="aboutOpen = false">
         <div class="about-dialog" role="dialog" aria-label="Über Typst Editor">
           <h2>Typst Editor</h2>
@@ -477,8 +504,8 @@ import compilerWasmUrl from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_w
 import rendererWasmUrl from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url';
 import {basicSetup} from 'codemirror';
 import {EditorView, keymap} from '@codemirror/view';
-import {EditorState, StateEffect, StateField, type Text} from '@codemirror/state';
-import {indentWithTab, redo, undo} from '@codemirror/commands';
+import {EditorState, StateEffect, StateField, type Text, Transaction} from '@codemirror/state';
+import {indentWithTab, isolateHistory, redo, undo} from '@codemirror/commands';
 import {
   defaultHighlightStyle,
   ensureSyntaxTree,
@@ -488,7 +515,9 @@ import {
 import {type Diagnostic, linter, lintGutter} from '@codemirror/lint';
 import {typst_lezer, typstLezerLinter, TypstHighlightSytle} from 'codemirror-lang-typst/lezer';
 import type {Resource, SpaceResource} from '@opencloud-eu/web-client';
+import AssistantPanel, {type AssistantContext, type AssistantDiagnostic} from './AssistantPanel.vue';
 import ToolbarIcon from './ToolbarIcon.vue';
+import {assistantConfigured, loadTargets} from './assistant';
 import {FontLibrary, SPACE_FONT_FOLDER, STARTUP_FONTS, unknownFontFamilies} from './fonts';
 import {type FolderEntry, ocContext} from './ocContext';
 import {
@@ -792,6 +821,20 @@ async function compileNow(): Promise<void> {
 async function compileDocument(): Promise<Uint8Array | undefined> {
   const source = editorView!.state.doc.toString();
   const docPath = documentPath(props.resource?.path);
+  const outcome = await compileSource(source, docPath, true);
+  missingFonts.value = unknownFontFamilies(outcome.diagnostics ?? []);
+  showDiagnostics(outcome.diagnostics ?? [], docPath, source);
+  return outcome.diagnostics?.some(isError) ? undefined : outcome.result;
+}
+
+type CompileOutcome = {result?: Uint8Array; diagnostics?: CompilerDiagnostic[]};
+
+/**
+ * Compiles `source` as the open document, loading what it references. With
+ * `forPreview` the vector artifact is built and a missing template is put
+ * into the space; without, the compile only checks (see checkSource).
+ */
+async function compileSource(source: string, docPath: string, forPreview: boolean): Promise<CompileOutcome> {
   if (docPath !== filesDocPath) await resetProjectFiles(docPath);
   await $typst.addSource(WRAPPER_PATH, wrapperSource(docPath));
   await $typst.addSource(docPath, source);
@@ -800,7 +843,7 @@ async function compileDocument(): Promise<Uint8Array | undefined> {
     ocContext.readFile && props.space
       ? (path: string) => ocContext.readFile!(props.space!, path)
       : undefined;
-  let outcome: {result?: Uint8Array; diagnostics?: CompilerDiagnostic[]} = {};
+  let outcome: CompileOutcome = {};
   for (let round = 0; round < MAX_LOAD_ROUNDS; round++) {
     // Packages first: the compiler must only meet packages that are there.
     const packageProblems = await loadPackages(docPath, source);
@@ -814,7 +857,7 @@ async function compileDocument(): Promise<Uint8Array | undefined> {
       // (compiler.compile drops them); missing fonts are warnings.
       outcome = await compiler.runWithWorld({mainFilePath: WRAPPER_PATH}, async (world) => {
         const compiled = (await world.compile({diagnostics: 'full'})) as typeof outcome;
-        if (compiled.diagnostics?.some(isError)) return compiled;
+        if (!forPreview || compiled.diagnostics?.some(isError)) return compiled;
         const artifact = (await world.vector({diagnostics: 'full'})) as typeof outcome;
         return {result: artifact.result, diagnostics: artifact.diagnostics ?? compiled.diagnostics};
       });
@@ -824,11 +867,9 @@ async function compileDocument(): Promise<Uint8Array | undefined> {
     const more = await projectFiles!.loadRequested(readFile, new Set([docPath, WRAPPER_PATH]));
     const fonts = await fontLibrary().provide(unknownFontFamilies(outcome.diagnostics ?? []), spaceFonts());
     if (destroyed) break;
-    if (!more && !fonts && !(await restoreTemplate())) break;
+    if (!more && !fonts && !(forPreview && (await restoreTemplate()))) break;
   }
-  missingFonts.value = unknownFontFamilies(outcome.diagnostics ?? []);
-  showDiagnostics(outcome.diagnostics ?? [], docPath, source);
-  return outcome.diagnostics?.some(isError) ? undefined : outcome.result;
+  return outcome;
 }
 
 /**
@@ -944,6 +985,18 @@ function showDiagnostics(rawDiagnostics: CompilerDiagnostic[], docPath: string, 
     .slice(0, 5)
     .map((diagnostic) => describeDiagnostic(diagnostic, docPath))
     .join('\n');
+  const lines = source.split('\n');
+  assistantDiagnostics = diagnostics.slice(0, 10).map((diagnostic) => {
+    const position = diagnosticPath(diagnostic) === docPath ? parseRange(diagnostic.range) : undefined;
+    const line = position ? (lines[position.startLine] ?? '').trim() : '';
+    return {
+      text: describeDiagnostic(diagnostic, docPath) + (line ? ` (Zeile im Quelltext: ${line})` : ''),
+      error: isError(diagnostic),
+      offset: position
+        ? lines.slice(0, position.startLine).reduce((sum, text) => sum + text.length + 1, 0) + position.startColumn
+        : undefined,
+    };
+  });
   if (!editorView || destroyed) return;
   // Positions refer to the compiled text; a newer edit compiles again anyway.
   if (editorView.state.doc.toString() !== source) return;
@@ -1664,6 +1717,88 @@ async function createFromTemplate(): Promise<void> {
   }
 }
 
+// --- Assistant (see assistant.ts and AssistantPanel.vue) ----------------------
+
+// Targets the gateway offers; empty without a gateway: no assistant.
+const assistantTargets = ref<string[]>([]);
+const assistantOpen = ref(false);
+// Diagnostics of the last compile, as they go along with a request.
+let assistantDiagnostics: AssistantDiagnostic[] = [];
+
+function assistantContext(): AssistantContext {
+  const state = editorView?.state;
+  const range = state?.selection.main;
+  return {
+    source: state?.doc.toString() ?? '',
+    from: range?.from ?? 0,
+    to: range?.to ?? 0,
+    diagnostics: assistantDiagnostics,
+  };
+}
+
+/**
+ * Compiles the document with a suggested text in place of the current one
+ * and returns the errors. Preview and markers stay as they are; afterwards
+ * the compiler holds the text of the editor again.
+ */
+async function checkSource(source: string): Promise<string[]> {
+  while (compileRunning) await new Promise((resolve) => window.setTimeout(resolve, 50));
+  if (destroyed || !editorView) return [];
+  compileRunning = true;
+  const docPath = documentPath(props.resource?.path);
+  try {
+    const outcome = await compileSource(source, docPath, false);
+    return clarifyMissingFiles((outcome.diagnostics ?? []).filter(isError), docPath, source)
+      .slice(0, 5)
+      .map((diagnostic) => describeDiagnostic(diagnostic, docPath));
+  } finally {
+    if (editorView) {
+      await $typst.addSource(docPath, editorView.state.doc.toString()).catch((): void => undefined);
+    }
+    compileRunning = false;
+    if (compileQueued) {
+      compileQueued = false;
+      void compileNow();
+    }
+  }
+}
+
+/**
+ * Takes a suggestion over: one edit of its own in the history, so a single
+ * "Rückgängig" takes all of it back. When the text moved because of edits
+ * elsewhere, it is found again if it occurs exactly once.
+ */
+function applyAssistantChange(from: number, to: number, expected: string, insert: string): boolean {
+  if (!editorView || props.isReadOnly) return false;
+  const doc = editorView.state.doc.toString();
+  if (to > doc.length || doc.slice(from, to) !== expected) {
+    const at = expected ? doc.indexOf(expected) : -1;
+    if (at < 0 || doc.indexOf(expected, at + 1) >= 0) return false;
+    from = at;
+    to = at + expected.length;
+  }
+  editorView.dispatch({
+    changes: {from, to, insert},
+    selection: {anchor: from, head: from + insert.length},
+    annotations: [Transaction.userEvent.of('input.assistant'), isolateHistory.of('full')],
+    scrollIntoView: true,
+  });
+  editorView.focus();
+  return true;
+}
+
+/** An image by its path as written in the document, for a request that takes it along. */
+async function readAssistantImage(path: string): Promise<ArrayBuffer> {
+  if (!ocContext.readFile || !props.space) throw new Error('kein Zugriff auf den Space');
+  const base = documentPath(props.resource?.path).replace(/[^/]*$/, '');
+  const parts: string[] = [];
+  for (const segment of (path.startsWith('/') ? path : base + path).split('/')) {
+    if (segment === '..') parts.pop();
+    else if (segment && segment !== '.') parts.push(segment);
+  }
+  return ocContext.readFile(props.space, `/${parts.join('/')}`);
+}
+
 // --- Editor helpers (typst.app-style formatting toolbar) --------------------
 
 function wrapSelection(prefix: string, suffix = prefix): void {
@@ -1885,6 +2020,14 @@ onMounted(() => {
   }
 
   void compileNow();
+
+  // The list of targets is the only request made without a click; it carries
+  // no content of the document.
+  if (!props.isReadOnly && assistantConfigured()) {
+    void loadTargets().then((targets) => {
+      if (!destroyed) assistantTargets.value = targets;
+    });
+  }
 });
 
 onBeforeUnmount(() => {
