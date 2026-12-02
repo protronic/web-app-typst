@@ -22,10 +22,11 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
   werden geänderte und neu angelegte Dateien übernommen.
 - Bilderleiste unter dem Quelltext: zeigt die Bilder des Ordners `bilder/`
   neben dem Dokument (neueste zuerst, verwendete markiert), mit Vorschaubildern
-  aus dem Vorschau-Dienst von OpenCloud. Ein Klick fügt das Bild an der
-  Schreibmarke ein, als `#image("bilder/<datei>")` oder – wenn das Dokument die
-  Vorlage `arbeitsanweisung.typ` nutzt – als
-  `#schritt(bild: image("bilder/<datei>"))[Titel][Text]`. Ein Bildschirmfoto
+  aus dem Vorschau-Dienst von OpenCloud. Ein Klick öffnet ein kleines Menü: „Als
+  Schritt mit Foto“ fügt `#schritt(bild: image("bilder/<datei>"))[Titel][Text]`
+  ein, „Nur das Bild“ `#image("bilder/<datei>")` an der Schreibmarke. Ein
+  eingefügtes oder abgelegtes Bild kommt als Schritt, wenn das Dokument die
+  Vorlage `arbeitsanweisung.typ` nutzt, sonst als `#image(…)`. Ein Bildschirmfoto
   aus der Zwischenablage (Strg+V) oder eine in den Quelltext gezogene Bilddatei
   wird nach `bilder/` hochgeladen (der Ordner wird bei Bedarf angelegt) und
   eingefügt; Bilder aus der Zwischenablage heißen
@@ -106,7 +107,8 @@ den Quelltext, verifiziert den AppWrapper-Kontrakt (`update:currentContent` +
 im Quelltext markiert und wieder aufgeräumt werden.
 
 Zur Bilderleiste prüft er gegen den nachgebildeten Space: Auflisten von
-`bilder/`, Vorschaubilder, Einfügen per Klick, die Meldung bei gelöschten
+`bilder/`, Vorschaubilder, Einfügen per Klick (Menü: Schritt mit Foto oder
+nur das Bild), die Meldung bei gelöschten
 Bildern, Einfügen aus der Zwischenablage (mit Anlegen des Ordners) und das
 Ablegen eines großen Fotos mit verkleinerter Kopie.
 
@@ -132,8 +134,8 @@ node test/harness/run-examples.mjs
 ```
 
 Für `montage-steuerung` legt der Lauf zusätzlich ein neues Foto nach `bilder/`
-und prüft, dass es in der Bilderleiste erscheint und ein Klick einen Schritt
-mit dem Foto einfügt.
+und prüft, dass es in der Bilderleiste erscheint und ein Klick mit der Wahl
+„Als Schritt mit Foto“ einen Schritt mit dem Foto einfügt.
 
 `node test/harness/measure-photos.mjs` misst Kompilierzeit und PDF-Größe mit
 20 Fotos zu je 12 Megapixeln, als Originale und als verkleinerte Kopien, und

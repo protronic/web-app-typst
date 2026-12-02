@@ -240,7 +240,28 @@ try {
   );
   await page.click('.cm-content');
   await page.keyboard.press('Control+End');
+  // A click asks first how the picture goes in; Escape closes the menu
+  // without inserting and returns the focus to the tile.
   await page.click('.image-tile[data-name="foto-neu.png"]');
+  await page.waitForSelector('.image-menu', {timeout: 5000});
+  check(
+    await page.evaluate(() => document.activeElement?.getAttribute('data-as') === 'schritt'),
+    'the image menu should take the focus on its first entry',
+  );
+  await page.keyboard.press('Escape');
+  check(!(await page.locator('.image-menu').count()), 'Escape should close the image menu');
+  check(
+    await page.evaluate(() => document.activeElement?.getAttribute('data-name') === 'foto-neu.png'),
+    'Escape should return the focus to the picture',
+  );
+  check(
+    !(await page.evaluate(() => document.querySelector('.cm-content')?.textContent?.includes('foto-neu.png'))),
+    'closing the image menu must not insert anything',
+  );
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.click('.image-tile[data-name="foto-neu.png"]');
+  await page.click('.image-menu [data-as="bild"]');
   await page.waitForFunction(
     () => document.querySelector('.cm-content')?.textContent?.includes('#image("bilder/foto-neu.png")'),
     null,

@@ -96,8 +96,8 @@ const update = args.includes('--update');
 const only = args.filter((arg) => arg.endsWith('.typ'));
 
 // Acceptance of the image strip: a photo put into bilder/ appears there
-// (newest first, not yet used), one click adds a step with it and the
-// preview shows it.
+// (newest first, not yet used), a click with the choice "Als Schritt mit
+// Foto" adds a step with it and the preview shows it.
 async function checkNewPhoto(page, example, imagesBefore, fail) {
   const folder = example.doc.replace(/[^/]*$/, 'bilder/');
   const {name, copyOf} = example.newPhoto;
@@ -123,6 +123,7 @@ async function checkNewPhoto(page, example, imagesBefore, fail) {
   await page.click('.cm-content');
   await page.keyboard.press('Control+End');
   await first.click();
+  await page.click('.image-menu [data-as="schritt"]');
   const step = `#schritt(bild: image("bilder/${name}"))[Titel][Text]`;
   await page.waitForFunction((text) => document.querySelector('.cm-content')?.textContent?.includes(text), step, {timeout: 10000});
   await page.waitForFunction(
