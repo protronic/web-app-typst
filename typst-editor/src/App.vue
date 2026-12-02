@@ -119,7 +119,11 @@
             ref="insertToggle"
             type="button"
             class="tb-btn-text insert-toggle"
-            title="Baustein der Vorlage für Arbeitsanweisungen einfügen"
+            :title="
+              presentationActive
+                ? 'Baustein der Präsentationsvorlage einfügen'
+                : 'Baustein der Vorlage für Arbeitsanweisungen einfügen'
+            "
             aria-label="Baustein einfügen"
             aria-haspopup="menu"
             :aria-expanded="insertMenuOpen"
@@ -142,7 +146,7 @@
             <div class="menu-backdrop" @pointerdown="insertMenuOpen = false" />
             <div class="insert-menu" role="menu" aria-label="Bausteine">
               <button
-                v-for="block in BLOCKS"
+                v-for="block in insertBlocks"
                 :key="block.id"
                 type="button"
                 role="menuitem"
@@ -343,7 +347,22 @@
               :style="{left: `${imageMenu.left}px`, bottom: `${imageMenu.bottom}px`}"
               @keydown.esc.stop="closeImageMenu(true)"
             >
-              <button type="button" role="menuitem" data-as="schritt" @click="onImageChoice(true)">
+              <button
+                v-if="presentationActive"
+                type="button"
+                role="menuitem"
+                data-as="folie"
+                @click="onImageSlide"
+              >
+                Als Folie mit Foto
+              </button>
+              <button
+                v-else
+                type="button"
+                role="menuitem"
+                data-as="schritt"
+                @click="onImageChoice(true)"
+              >
                 Als Schritt mit Foto
               </button>
               <button type="button" role="menuitem" data-as="bild" @click="onImageChoice(false)">
@@ -428,14 +447,14 @@
       </div>
       <div v-if="helpOpen" class="about-backdrop" @pointerdown.self="helpOpen = false">
         <div class="about-dialog help-dialog" role="dialog" aria-label="Kurzhilfe zu den Bausteinen">
-          <h2>Bausteine für Arbeitsanweisungen</h2>
+          <h2>{{ helpTitle }}</h2>
           <p>
             Über „Baustein“ kommt ein Baustein unter den Absatz, in dem die Schreibmarke steht. Der
             markierte Platzhalter wird direkt überschrieben; Text steht immer zwischen eckigen
             Klammern.
           </p>
           <dl class="help-list">
-            <template v-for="entry in BLOCK_HELP" :key="entry.name">
+            <template v-for="entry in helpEntries" :key="entry.name">
               <dt>{{ entry.name }}</dt>
               <dd>
                 {{ entry.purpose }}
@@ -445,7 +464,7 @@
           </dl>
           <p>
             Logo, Farben und Kopf aller Dokumente legt die Vorlage im Space fest:
-            <code>{{ TEMPLATE_PATH }}</code>
+            <code>{{ helpTemplatePath }}</code>
           </p>
           <div class="about-actions">
             <button type="button" @click="helpOpen = false">Schließen</button>
@@ -466,7 +485,7 @@
               <option v-for="kind in DOCUMENT_KINDS" :key="kind.art">{{ kind.art }}</option>
             </select>
           </label>
-          <label>
+          <label v-if="!newDocIsPresentation">
             Dokument-Nr.
             <input v-model="newDoc.nummer" name="nummer" type="text" />
           </label>
@@ -475,7 +494,7 @@
             <input v-model="newDoc.titel" name="titel" type="text" required />
           </label>
           <label>
-            Erstellt von
+            {{ newDocIsPresentation ? 'Autor' : 'Erstellt von' }}
             <input v-model="newDoc.erstellt" name="erstellt" type="text" />
           </label>
           <label>
@@ -531,6 +550,7 @@ import {
   needsSmallCopy,
   safeFileName,
   screenshotName,
+  slideImageSnippet,
   SMALL_COPY_SIDE,
   smallCopyName,
   type StripImage,
@@ -557,11 +577,18 @@ import {
   blockSnippet,
   DOCUMENT_KINDS,
   folderSlug,
+  importsPresentation,
   missingImport,
   newDocumentSource,
   PHOTO_STEP,
+  PRESENTATION_PATH,
+  SLIDE_BLOCKS,
+  SLIDE_HELP,
+  type Template,
   TEMPLATE_PATH,
-  TEMPLATE_STARTER,
+  TEMPLATES,
+  templatesFor,
+  templatesForKind,
 } from './template';
 import {computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch} from 'vue';
 
@@ -625,7 +652,9 @@ let dividerPointer: number | null = null;
 let projectFiles: ProjectFiles | undefined;
 let filesDocPath = '';
 let lastFocusRefresh = 0;
-let templateTried = false;
+// Templates already tried for the open document: each one once, so a
+// presentation gets its second template after the first can be read.
+const triedTemplates = new Set<string>();
 // Loading a referenced file can reveal further references (an included
 // chapter with its own images), and the compiler stops at the first file it
 // cannot read: a document with 20 new photos needs 20 rounds. Every round
@@ -922,7 +951,7 @@ async function resetProjectFiles(docPath: string): Promise<void> {
   await projectFiles.clear();
   fontLibrary().retry();
   packageStore()?.retry();
-  templateTried = false;
+  triedTemplates.clear();
   if (filesDocPath) {
     // Wiki navigation: drop the previous document of this instance.
     await $typst.unmapShadow(filesDocPath).catch((): void => undefined);
