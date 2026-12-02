@@ -10,12 +10,17 @@
 //   --out <dir>   write the PDF the editor exports for each example to <dir>
 //   --update      refresh the reference PDFs next to the sources (examples
 //                 with `reference: 'editor'`)
-import {mkdirSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright-core';
 
-const examplesDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../examples');
+const here = dirname(fileURLToPath(import.meta.url));
+const examplesDir = resolve(here, '../../../examples');
+// Stands for packages.typst.org: the archives the examples need, as
+// downloaded from there. The test never reaches the internet.
+const packagesDir = join(here, 'packages');
+const PACKAGE_HOST = 'https://packages.typst.org';
 const WRAPPER_PATH = '/__typst-editor__/main.typ';
 
 // reference: 'cli' = the PDF next to the source was made with the Typst CLI
@@ -75,6 +80,14 @@ const EXAMPLES = [
     fontWarning: ['inter', 'arial', 'liberation sans'],
     reference: 'editor',
   },
+  {
+    // A package from Typst Universe, served by the local package source.
+    doc: '/paket/paket.typ',
+    pages: 1,
+    reads: [],
+    packages: ['/preview/showybox-2.0.4.tar.gz'],
+    reference: 'editor',
+  },
 ];
 
 const args = process.argv.slice(2);
@@ -122,6 +135,90 @@ async function checkNewPhoto(page, example, imagesBefore, fail) {
   if (!(await first.getAttribute('class')).includes('used')) fail('the inserted photo should be marked as used');
 }
 
+// Answers requests to the package server from packagesDir (404 for anything
+// else) or, with offline, lets them fail like a missing network. Returns the
+// requested paths.
+async function mockPackageSource(page, {offline = false} = {}) {
+  const requests = [];
+  await page.route(`${PACKAGE_HOST}/**`, (route) => {
+    const path = new URL(route.request().url()).pathname;
+    requests.push(path);
+    const file = join(packagesDir, path);
+    if (offline) return route.abort('internetdisconnected');
+    if (!existsSync(file)) return route.fulfill({status: 404, body: 'not found'});
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/gzip',
+      headers: {'access-control-allow-origin': '*'},
+      body: readFileSync(file),
+    });
+  });
+  return requests;
+}
+
+async function waitForCompile(page) {
+  await page.waitForFunction(
+    () =>
+      !!document.querySelector('.typst-preview')?.shadowRoot?.querySelector('svg') ||
+      !!document.querySelector('.error-banner'),
+    undefined,
+    {timeout: 120000},
+  );
+  // Referenced files arrive in rounds; wait until the editor is idle.
+  await page.waitForFunction(
+    () => !document.querySelector('.status-hint')?.textContent?.includes('Kompiliere'),
+    undefined,
+    {timeout: 120000},
+  );
+  await page.waitForTimeout(500);
+}
+
+// Acceptance of the packages: opening the document again does not download
+// the package again, and without network (or for an unknown version) the
+// editor explains the problem instead of showing the raw compiler error.
+async function checkPackages(page, example, requests, fail) {
+  if (JSON.stringify(requests) !== JSON.stringify(example.packages)) {
+    fail(`expected the package downloads ${JSON.stringify(example.packages)}, got ${JSON.stringify(requests)}`);
+  }
+  await page.reload();
+  await waitForCompile(page);
+  if (await page.locator('.error-banner').count()) fail('the document should compile when opened again');
+  if (requests.length !== example.packages.length) {
+    fail(`opening again must not download packages again, got ${JSON.stringify(requests)}`);
+  }
+
+  // An unknown version, typed into the open document.
+  await page.click('button:has-text("Bearbeiten")');
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('\n#import "@preview/showybox:99.0.0": showybox');
+  await page.waitForSelector('.error-banner', {timeout: 120000});
+  const unknown = await page.locator('.error-banner').textContent();
+  if (!unknown.includes('Paket @preview/showybox:99.0.0 konnte nicht geladen werden') || !unknown.includes('gibt es in Typst Universe nicht')) {
+    fail(`an unknown package version should be explained, got "${unknown}"`);
+  }
+
+  // A fresh browser profile (nothing cached) without network.
+  const offline = await browser.newPage({viewport: {width: 1280, height: 900}});
+  try {
+    const attempts = await mockPackageSource(offline, {offline: true});
+    await offline.goto(`http://localhost:5301/examples.html?doc=${encodeURIComponent(example.doc)}`);
+    await waitForCompile(offline);
+    const message = (await offline.locator('.error-banner').count())
+      ? await offline.locator('.error-banner').textContent()
+      : '';
+    if (!message.includes('Paket @preview/showybox:2.0.4 konnte nicht geladen werden') || !message.includes('nicht erreichbar')) {
+      fail(`without network the editor should explain that the package could not be loaded, got "${message}"`);
+    }
+    if (/package not found|searched for/.test(message)) fail(`raw compiler error shown without network: "${message}"`);
+    if (attempts.length !== example.packages.length) {
+      fail(`expected one download attempt per package without network, got ${JSON.stringify(attempts)}`);
+    }
+  } finally {
+    await offline.close();
+  }
+}
+
 const browser = await chromium.launch({
   executablePath: process.env.HARNESS_CHROMIUM ?? '/opt/pw-browsers/chromium',
 });
@@ -134,21 +231,9 @@ try {
     const page = await browser.newPage({viewport: {width: 1280, height: 900}});
     const fail = (message) => problems.push(`${example.doc}: ${message}`);
     try {
+      const packageRequests = await mockPackageSource(page);
       await page.goto(`http://localhost:5301/examples.html?doc=${encodeURIComponent(example.doc)}`);
-      await page.waitForFunction(
-        () =>
-          !!document.querySelector('.typst-preview')?.shadowRoot?.querySelector('svg') ||
-          !!document.querySelector('.error-banner'),
-        undefined,
-        {timeout: 120000},
-      );
-      // Referenced files arrive in rounds; wait until the editor is idle.
-      await page.waitForFunction(
-        () => !document.querySelector('.status-hint')?.textContent?.includes('Kompiliere'),
-        undefined,
-        {timeout: 120000},
-      );
-      await page.waitForTimeout(500);
+      await waitForCompile(page);
 
       const result = await page.evaluate(async (wrapperPath) => {
         const root = document.querySelector('.typst-preview')?.shadowRoot;
@@ -221,6 +306,8 @@ try {
         }
       }
       if (example.newPhoto && !result.error) await checkNewPhoto(page, example, result.images, fail);
+      if (example.packages) await checkPackages(page, example, packageRequests, fail);
+      else if (packageRequests.length) fail(`unexpected package downloads: ${JSON.stringify(packageRequests)}`);
       report.push(
         `${example.doc}: ${result.pages} pages, ${result.images} images, ` +
           `${result.reads.length} files, pdf ${pdf ? `${Math.round(pdf.length / 1024)} kB` : '-'}` +

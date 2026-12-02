@@ -20,11 +20,18 @@ export const WRAPPER_PATH = '/__typst-editor__/main.typ';
 /** Files larger than this are not loaded into the browser. */
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 
-/** Subset of typst.ts' WritableAccessModel (not exported as a type). */
+/**
+ * Subset of typst.ts' WritableAccessModel (not exported as a type). Besides
+ * recording it holds the unpacked files of downloaded packages (packages.ts),
+ * which the package registry writes with insertFile.
+ */
 export class RequestRecorder {
   readonly requested = new Set<string>();
+  private readonly packageFiles = new Map<string, {data: Uint8Array; mtime: Date}>();
 
   getMTime(path: string): Date | undefined {
+    const file = this.packageFiles.get(path);
+    if (file) return file.mtime;
     this.requested.add(path);
     return undefined;
   }
@@ -38,13 +45,19 @@ export class RequestRecorder {
   }
 
   readAll(path: string): Uint8Array | undefined {
+    const file = this.packageFiles.get(path);
+    if (file) return file.data;
     this.requested.add(path);
     return undefined;
   }
 
-  insertFile(): void {}
+  insertFile(path: string, data: Uint8Array, mtime: Date): void {
+    if (!isSpacePath(path)) this.packageFiles.set(path, {data, mtime});
+  }
 
-  removeFile(): void {}
+  removeFile(path: string): void {
+    this.packageFiles.delete(path);
+  }
 }
 
 type ReadFile = (path: string) => Promise<ArrayBuffer>;
@@ -65,6 +78,13 @@ export class ProjectFiles {
   /** Paths loaded from OpenCloud (for tests and the status line). */
   get loadedPaths(): string[] {
     return [...this.loaded.keys()];
+  }
+
+  /** The loaded Typst files as text (scanned for package imports). */
+  get typstSources(): {path: string; text: string}[] {
+    return [...this.loaded]
+      .filter(([path]) => path.endsWith('.typ'))
+      .map(([path, data]) => ({path, text: new TextDecoder().decode(data)}));
   }
 
   isMissing(path: string): boolean {

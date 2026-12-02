@@ -10,6 +10,7 @@ Ordner, Fotos und Bildschirmfotos im Unterordner `bilder/` daneben.
 | `pruefanleitung-kleinsteuerung/` | Prüfanleitung mit Prüfprotokoll für eine Kleinsteuerung | Prüftabellen mit Sollwert, Istwert und Bewertung, Fotos, ein Bildschirmfoto (PNG), Felder zum Ausfüllen, Unterschriften |
 | `petition/` | Petition, zwei Seiten Fließtext | Ein Dokument, das außerhalb des Editors mit der Typst-Kommandozeile entstanden ist: eigene Funktionen, Kopf- und Fußzeile, Schriften, die der Editor nicht mitbringt |
 | `hausschrift/` | Eine Seite mit vier Schriften | Eine Schrift aus dem Space (`vorlagen/schriften/`), eine mitgelieferte Schrift, die erst bei Bedarf lädt, und die Standardschriften für Text, Code und Formeln |
+| `paket/` | Eine Seite mit einem Rahmen aus dem Paket `showybox` | Ein Paket aus Typst Universe (`#import "@preview/showybox:2.0.4"`). Im Test kommt das Archiv aus `typst-editor/test/harness/packages/` statt von `packages.typst.org` |
 | `vorlagen/` | `arbeitsanweisung.typ` | Gemeinsame Vorlage der beiden Anweisungen; sie wird über einen Pfad außerhalb des Dokumentordners eingebunden. Der Editor liefert diese Datei als Startfassung mit und legt sie im Space unter `/vorlagen/arbeitsanweisung.typ` an, wenn dort keine liegt |
 
 Die Arbeitsanweisung und die Prüfanleitung sind Muster: Gerät, Werte und
@@ -49,7 +50,9 @@ erzeugt sie neu. Echte Fotos ersetzen sie unter demselben Dateinamen.
 
 Der Test öffnet jedes Beispiel im echten Editor, so wie OpenCloud es täte, und
 prüft: kein Kompilierfehler, die erwartete Seitenzahl, genau die erwarteten
-Dateien aus dem Space gelesen, PDF-Export funktioniert.
+Dateien aus dem Space gelesen, PDF-Export funktioniert. Beim Paket-Beispiel
+zusätzlich: Das Paket wird beim zweiten Öffnen nicht erneut geladen, und ohne
+Netz oder bei unbekannter Version erscheint eine verständliche Meldung.
 
 ```sh
 cd typst-editor
