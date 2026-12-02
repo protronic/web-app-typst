@@ -128,6 +128,28 @@ ausformulieren, einheitlich formulieren und einen Sicherheitshinweis
 vorschlagen. Dazu ein freies Eingabefeld. Das zuletzt gewählte Ziel merkt
 sich der Browser (`localStorage`).
 
+**Dateien aus OpenCloud mitgeben.** Im Prüfdialog jeder Anfrage lassen sich
+unter „Dateien aus OpenCloud“ Dateien des Space wählen (die Liste beginnt im
+Ordner des Dokuments), zum Beispiel um bestehende Dokumentation einzulesen;
+die Schnellaktionen „Datei nach Typst umwandeln“ und „Mit Datei als Vorlage
+schreiben“ öffnen die Liste gleich mit. Textdateien (txt, md, csv, typ, tex,
+html, xml, json …) gehen als Text mit, Word- und OpenDocument-Dateien (docx,
+odt) mit ihrem Text (Überschriften, Listen und Tabellen bleiben erkennbar;
+Bilder und Formatierung nicht), PDF und Bilder als Anhang. Der Text einer
+Datei ist im Dialog änderbar, jede Datei einzeln abwählbar. Grenzen: 300 000
+Zeichen Text, 8 MB je PDF. Alte Office-Formate (doc, xls, ppt) und Tabellen
+(xlsx) gehen nicht; vorher als PDF oder docx speichern. Ob ein Ziel PDF lesen
+kann, hängt vom Modell hinter dem Gateway ab (Claude kann es); der Dialog
+weist darauf hin. Eine Datei wird erst gelesen, wenn sie gewählt wurde.
+
+**Dokumentart als Kontext.** Die Auswahl „Dokumentart“ (Arbeitsanweisung,
+Montageanleitung, Prüfanweisung, Elektronik-Dokumentation,
+Bedienungsanleitung oder ohne Angabe) gibt die Gepflogenheiten dieser
+Dokumentart als Kontext mit: Aufbau, Formulierung, übliche Tabellen und was
+nie geschätzt werden darf. Der Text steht im Prüfdialog, ist dort änderbar
+und Teil der gezeigten Anfrage; die Wahl merkt sich der Browser. Die Texte
+stehen in `DOCUMENT_KINDS` in `src/assistant.ts`.
+
 **Datenfluss.**
 
 1. Beim Öffnen des Editors fragt er einmal `GET <aiUrl>/v1/models` nach den
@@ -136,9 +158,10 @@ sich der Browser (`localStorage`).
 2. Jede Aktion öffnet zuerst den Dialog „Anfrage prüfen“. Er zeigt das Ziel
    und wohin die Daten gehen (Mistral: EU, Claude: USA, Lokal: im Haus), die
    Anweisung und den Ausschnitt des Dokuments (beide änderbar; Auswahl,
-   Abschnitt, ganzes Dokument oder nichts), die Meldungen des Compilers und
-   die Bilder des Ausschnitts (einzeln wählbar; Bilder gehen nur angekreuzt
-   mit), die feste Systemvorgabe, die Anfrage im Wortlaut, den Umfang und
+   Abschnitt, ganzes Dokument oder nichts), den Kontext zur Dokumentart, die
+   Meldungen des Compilers, die Bilder des Ausschnitts (einzeln wählbar;
+   Bilder gehen nur angekreuzt mit) und die gewählten Dateien aus OpenCloud
+   (im Browser gelesen, nur angekreuzt dabei), die feste Systemvorgabe, die Anfrage im Wortlaut, den Umfang und
    Hinweise auf E-Mail-Adressen, Telefonnummern und sehr große Anfragen.
 3. Erst „Senden“ schickt die Anfrage: `POST <aiUrl>/v1/messages` im
    Messages-Format von Anthropic mit Streaming, über das offizielle SDK
@@ -175,7 +198,8 @@ Abgeschnittene Antworten und Ablehnungen des Modells (`stop_reason`) werden
 am Vorschlag gemeldet.
 
 Der Code liegt in `src/assistant.ts` (Systemvorgabe, Aktionen, Aufbau der
-Anfrage, Aufrufe) und `src/AssistantPanel.vue` (Seitenleiste, Prüfdialog).
+Anfrage, Aufrufe), `src/assistantFiles.ts` (Dateitypen, Text aus docx und
+odt) und `src/AssistantPanel.vue` (Seitenleiste, Prüfdialog).
 
 ## Entwicklung
 
@@ -229,7 +253,9 @@ Abbrechen während der Antwort (das Gateway sieht die getrennte Verbindung);
 Warnung und „Nachbessern“ bei einem Vorschlag, der nicht kompiliert; die
 Meldungen zu 401, 400, 429 und 503; abgeschnittene und abgelehnte Antworten;
 „Fehler beheben“ mit abwählbaren Compiler-Meldungen; Bilder nur angekreuzt;
-das Protokoll und das gemerkte Ziel.
+Dateien aus OpenCloud (Text, docx, PDF) nur nach Auswahl gelesen und
+gesendet, abwählbar und änderbar; der Kontext zur Dokumentart; das Protokoll
+und das gemerkte Ziel.
 
 Die Beispiele aus `../examples` (Arbeitsanweisungen mit Fotos, Petition) prüft
 ein zweiter Lauf gegen denselben Server: kein Kompilierfehler, erwartete

@@ -69,19 +69,28 @@ ocContext.readFile = async (_space, path) => {
 // file or was created; __mtimes gives files a modification time.
 window.__folders = new Set();
 window.__mtimes = new Map();
-ocContext.listFolder = async (_space, path) => {
-  window.__harness.lists.push(path);
-  const children = [...window.__files.keys()].filter(
-    (file) => file.startsWith(`${path}/`) && !file.slice(path.length + 1).includes('/'),
+ocContext.listFolder = async (_space, requested) => {
+  window.__harness.lists.push(requested);
+  // "/" is the root of the space.
+  const path = requested.replace(/\/+$/, '');
+  const below = [...window.__files.keys(), ...[...window.__folders].map((folder) => `${folder}/`)].filter((file) =>
+    file.startsWith(`${path}/`),
   );
-  if (!children.length && !window.__folders.has(path)) throw new Error(`404 ${path}`);
-  return children.map((file) => ({
-    name: file.slice(path.length + 1),
-    path: file,
-    size: fileBytes(window.__files.get(file)!).byteLength,
-    modified: window.__mtimes.get(file) ?? 0,
-    isFolder: false,
-  }));
+  const children = below.filter((file) => !file.slice(path.length + 1).includes('/') && window.__files.has(file));
+  const folders = new Set(
+    below.filter((file) => file.slice(path.length + 1).includes('/')).map((file) => file.slice(path.length + 1).split('/')[0]!),
+  );
+  if (!below.length && !window.__folders.has(path)) throw new Error(`404 ${requested}`);
+  return [
+    ...[...folders].map((name) => ({name, path: `${path}/${name}`, size: 0, modified: 0, isFolder: true})),
+    ...children.map((file) => ({
+      name: file.slice(path.length + 1),
+      path: file,
+      size: fileBytes(window.__files.get(file)!).byteLength,
+      modified: window.__mtimes.get(file) ?? 0,
+      isFolder: false,
+    })),
+  ];
 };
 ocContext.createFolder = async (_space, path) => {
   window.__harness.foldersCreated.push(path);

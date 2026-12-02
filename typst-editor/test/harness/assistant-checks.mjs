@@ -4,7 +4,43 @@
 // answers under /llm (mock-gateway.ts). No real model is called. The mock
 // reports what arrived, so the test can compare the review dialog with the
 // request and see a cut connection.
+import {deflateRawSync} from 'node:zlib';
+
 const BASE = 'http://localhost:5301';
+
+/** A ZIP archive with one deflated file, as Base64 (stands for a .docx). */
+function zipBase64(name, content) {
+  const data = Buffer.from(content);
+  const packed = deflateRawSync(data);
+  const file = Buffer.from(name);
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(8, 8);
+  local.writeUInt32LE(packed.length, 18);
+  local.writeUInt32LE(data.length, 22);
+  local.writeUInt16LE(file.length, 26);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(8, 10);
+  central.writeUInt32LE(packed.length, 20);
+  central.writeUInt32LE(data.length, 24);
+  central.writeUInt16LE(file.length, 28);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(1, 8);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(central.length + file.length, 12);
+  end.writeUInt32LE(local.length + file.length + packed.length, 16);
+  return Buffer.concat([local, file, packed, central, file, end]).toString('base64');
+}
+
+const DOCX_XML =
+  '<w:document><w:body>' +
+  '<w:p><w:pPr><w:pStyle w:val="berschrift1"/></w:pPr><w:r><w:t>Altes Dokument</w:t></w:r></w:p>' +
+  '<w:p><w:r><w:t xml:space="preserve">Deckel &amp; </w:t></w:r><w:r><w:t>Boden verschrauben.</w:t></w:r></w:p>' +
+  '<w:tbl><w:tr><w:tc><w:tcPr/><w:p><w:r><w:t>Schraube</w:t></w:r></w:p></w:tc>' +
+  '<w:tc><w:p><w:r><w:t>5 Nm</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' +
+  '</w:body></w:document>';
 
 async function gateway(method = 'GET', body) {
   const response = await fetch(`${BASE}/llm/__mock`, {
@@ -358,6 +394,105 @@ export async function checkAssistant(browser, check) {
     `the ticked image should be sent with the text, got ${JSON.stringify(withImage).slice(0, 200)}`,
   );
   await page.click(ai('discard'));
+
+  // A12c. Files of the space go along only when picked in the dialog: text
+  // as text, Word files as their text, a PDF as attachment. The kind of
+  // document adds its context, which can be edited. Nothing is read or sent
+  // before the click.
+  await page.evaluate(
+    ({docx}) => {
+      const bytes = (base64) => Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)).buffer;
+      window.__files.set('/doku/alt.md', '# Alte Anleitung\n\nDeckel aufsetzen.\n');
+      window.__files.set('/doku/alt.docx', bytes(docx));
+      window.__files.set('/doku/plan.pdf', new TextEncoder().encode('%PDF-1.4 Testdatei').buffer);
+      window.__files.set('/doku/werte.xlsx', 'binär');
+    },
+    {docx: zipBase64('word/document.xml', DOCX_XML)},
+  );
+  await page.selectOption(ai('kind'), 'pruefanweisung');
+  const readsBefore = await page.evaluate(() => window.__harness.reads.length);
+  const sentBefore = sent(await gateway()).length;
+  await page.click('[data-action="umwandeln"]');
+  await page.waitForSelector(ai('picker'));
+  check((await page.textContent(ai('picker-path'))).trim() === '/', 'the file list should start in the folder of the document');
+  check((await page.inputValue(ai('context'))).includes('Prüfanweisung'), 'the chosen kind of document should fill the context');
+  await page.fill(ai('context'), `${await page.inputValue(ai('context'))} Zusatz zum Kontext.`);
+  await page.click('[data-folder="/doku"]');
+  await page.waitForSelector('[data-file="/doku/alt.md"]');
+  check(await page.isDisabled('[data-file="/doku/werte.xlsx"]'), 'a file type that cannot go along should not be selectable');
+  check(
+    (await page.evaluate(() => window.__harness.reads.length)) === readsBefore &&
+      !(await page.textContent(ai('request'))).includes('<datei'),
+    'listing a folder should read no file and add nothing to the request',
+  );
+  await page.click('[data-file="/doku/alt.md"]');
+  await page.click('[data-file="/doku/alt.docx"]');
+  await page.click('[data-file="/doku/plan.pdf"]');
+  await page.waitForFunction(
+    (selector) => {
+      const text = document.querySelector(selector)?.textContent ?? '';
+      return text.includes('"document"') && text.includes('alt.docx\\">');
+    },
+    ai('request'),
+  );
+  await page.click(ai('add-file'));
+  let shownRequest = JSON.parse(await page.textContent(ai('request')));
+  let shownText = shownRequest.messages[0].content.at(-1).text;
+  check(
+    shownText.includes('<datei name="/doku/alt.md">\n# Alte Anleitung') &&
+      shownText.includes('# Altes Dokument\nDeckel & Boden verschrauben.\n| Schraube | 5 Nm |') &&
+      shownText.includes('Als Anhang mitgegebene Dateien aus OpenCloud: /doku/plan.pdf') &&
+      shownText.includes('Zusatz zum Kontext.'),
+    `the request should carry the files and the context, got ${shownText}`,
+  );
+  const fileHints = await page.textContent(ai('hints'));
+  check(
+    fileHints.includes('3 Dateien aus OpenCloud') && fileHints.includes('PDF-Dateien'),
+    `the hints should name the files and the PDF, got "${fileHints}"`,
+  );
+  // A file left out does not go along; its text can be edited.
+  await page.uncheck(`${ai('files')} .ai-file:has-text("alt.docx") input`);
+  await page.click(`${ai('files')} .ai-file:has-text("alt.md") summary`);
+  await page.fill(ai('file-text'), '# Alte Anleitung\n\nDeckel abnehmen.');
+  shownRequest = JSON.parse(await page.textContent(ai('request')));
+  shownText = shownRequest.messages[0].content.at(-1).text;
+  check(!shownText.includes('Altes Dokument') && shownText.includes('Deckel abnehmen.'), 'unticked files should not go along, edited text should');
+  check(sent(await gateway()).length === sentBefore, 'picking files should send nothing');
+  await screenshot('assistent-dateien');
+  await gateway('POST', {text: '<vorschlag>\n= Alte Anleitung\n\nDeckel abnehmen.\n</vorschlag>'});
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('apply'), {timeout: 30000});
+  const withFiles = sent(await gateway()).at(-1).body.messages[0].content;
+  check(
+    Array.isArray(withFiles) &&
+      withFiles.length === 2 &&
+      withFiles[0].type === 'document' &&
+      withFiles[0].source.media_type === 'application/pdf' &&
+      Buffer.from(withFiles[0].source.data, 'base64').toString() === '%PDF-1.4 Testdatei' &&
+      withFiles[1].text === shownText,
+    `the request should be the shown text plus the PDF, got ${JSON.stringify(withFiles).slice(0, 300)}`,
+  );
+  const fileReads = await page.evaluate((from) => window.__harness.reads.slice(from), readsBefore);
+  check(fileReads.join() === '/doku/alt.md,/doku/alt.docx,/doku/plan.pdf', `only the picked files should be read, got ${fileReads}`);
+  // "Nachbessern" keeps the text, but does not attach the PDF again unasked.
+  await page.click(ai('refine'));
+  await page.waitForSelector(ai('review'));
+  const again = await page.textContent(ai('request'));
+  check(again.includes('Deckel abnehmen.') && !again.includes('"document"'), '"Nachbessern" should keep the text file and leave the PDF out');
+  await page.click(ai('cancel'));
+  await page.click(ai('discard'));
+  check(
+    (await page.evaluate(() => window.localStorage.getItem('typst-editor.aiDocumentKind'))) === 'pruefanweisung',
+    'the kind of document should be remembered',
+  );
+  // Without a kind of document no context goes along.
+  await page.selectOption(ai('kind'), '');
+  await review('korrigieren');
+  check(
+    (await page.locator(ai('context')).count()) === 0 && !(await page.textContent(ai('request'))).includes('Kontext zur Art'),
+    'without a kind of document no context should go along',
+  );
+  await page.click(ai('cancel'));
 
   // A13. The log lists every request of the session with its exact text.
   state = await gateway();
