@@ -14,6 +14,7 @@ type HarnessState = {
   uploads: Array<{path: string; size: number}>;
   foldersCreated: string[];
   thumbnails: string[];
+  picks: string[][];
   errors: string[];
 };
 
@@ -24,6 +25,7 @@ declare global {
     __files: Map<string, string | ArrayBuffer>;
     __folders: Set<string>;
     __mtimes: Map<string, number>;
+    __pick?: string;
   }
 }
 
@@ -37,6 +39,7 @@ window.__harness = {
   uploads: [],
   foldersCreated: [],
   thumbnails: [],
+  picks: [],
   errors: [],
 };
 
@@ -106,6 +109,25 @@ ocContext.loadThumbnail = async (_space, entry) => {
       '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><rect width="32" height="24" fill="#789"/></svg>',
     )
   );
+};
+
+// Mocks OpenCloud's file dialog for the assistant: the test names the file
+// that gets "chosen" in window.__pick; without it the dialog was closed.
+ocContext.pickFile = (_resource, fileTypes, onPicked) => {
+  window.__harness.picks.push(fileTypes);
+  const path = window.__pick;
+  if (!path) return;
+  const content = window.__files.get(path);
+  onPicked({
+    name: path.split('/').pop() ?? path,
+    path,
+    size: content === undefined ? 0 : fileBytes(content).byteLength,
+    read: async () => {
+      window.__harness.reads.push(path);
+      if (content === undefined) throw new Error(`404 ${path}`);
+      return fileBytes(content);
+    },
+  });
 };
 
 // Mocks the logged-in user: "Neu aus Vorlage" takes the author from it.

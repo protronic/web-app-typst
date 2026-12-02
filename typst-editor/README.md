@@ -128,6 +128,20 @@ ausformulieren, einheitlich formulieren und einen Sicherheitshinweis
 vorschlagen. Dazu ein freies Eingabefeld. Das zuletzt gewählte Ziel merkt
 sich der Browser (`localStorage`).
 
+**Dateien aus OpenCloud als Kontext.** Im Dialog „Anfrage prüfen“ öffnet
+„Datei aus OpenCloud hinzufügen …“ den Dateidialog von OpenCloud (derselbe
+wie hinter „Öffnen“ im Dateimenü der Editoren, `FilePickerModal`), beginnend
+im Ordner des Dokuments. Die gewählte Datei geht als Kontext mit, vor allem
+zum Umwandeln nach Typst; die Schnellaktion „Datei nach Typst umwandeln …“
+beginnt gleich mit dem Dateidialog. Textdateien (`txt`, `md`, `tex`, `html`,
+`csv`, `json`, `xml`, `typ` und ähnliche, bis 1 MB) stehen im Wortlaut im
+Dialog und sind dort änderbar, Bilder (`png`, `jpg`, `gif`, `webp`) und PDF
+(bis 8 MB) gehen als Anhang mit. Jede Datei ist einzeln abwählbar; gelesen
+wird sie erst nach der Wahl im Dateidialog, gesendet erst mit „Senden“. PDF
+versteht nicht jedes Ziel (das Gateway meldet es dann als abgelehnte
+Anfrage). Word- und OpenDocument-Dateien kann der Browser nicht lesen: vorher
+als PDF speichern.
+
 **Datenfluss.**
 
 1. Beim Öffnen des Editors fragt er einmal `GET <aiUrl>/v1/models` nach den
@@ -138,7 +152,7 @@ sich der Browser (`localStorage`).
    Anweisung und den Ausschnitt des Dokuments (beide änderbar; Auswahl,
    Abschnitt, ganzes Dokument oder nichts), die Meldungen des Compilers und
    die Bilder des Ausschnitts (einzeln wählbar; Bilder gehen nur angekreuzt
-   mit), die feste Systemvorgabe, die Anfrage im Wortlaut, den Umfang und
+   mit), die im Dateidialog von OpenCloud gewählten Dateien, die feste Systemvorgabe, die Anfrage im Wortlaut, den Umfang und
    Hinweise auf E-Mail-Adressen, Telefonnummern und sehr große Anfragen.
 3. Erst „Senden“ schickt die Anfrage: `POST <aiUrl>/v1/messages` im
    Messages-Format von Anthropic mit Streaming, über das offizielle SDK
@@ -229,7 +243,8 @@ Abbrechen während der Antwort (das Gateway sieht die getrennte Verbindung);
 Warnung und „Nachbessern“ bei einem Vorschlag, der nicht kompiliert; die
 Meldungen zu 401, 400, 429 und 503; abgeschnittene und abgelehnte Antworten;
 „Fehler beheben“ mit abwählbaren Compiler-Meldungen; Bilder nur angekreuzt;
-das Protokoll und das gemerkte Ziel.
+Dateien aus dem (nachgebildeten) Dateidialog von OpenCloud als Text, Bild und
+PDF, abwählbar und im Request wie im Dialog gezeigt; das Protokoll und das gemerkte Ziel.
 
 Die Beispiele aus `../examples` (Arbeitsanweisungen mit Fotos, Petition) prüft
 ein zweiter Lauf gegen denselben Server: kein Kompilierfehler, erwartete

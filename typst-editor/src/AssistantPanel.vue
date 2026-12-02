@@ -26,7 +26,7 @@
       Anfrage prüfen …
     </button>
 
-    <div v-for="group in ACTION_GROUPS" :key="group.title" class="ai-group" role="group" :aria-label="group.title">
+    <div v-for="group in actionGroups" :key="group.title" class="ai-group" role="group" :aria-label="group.title">
       <h3>{{ group.title }}</h3>
       <button
         v-for="action in group.actions"
@@ -195,6 +195,35 @@
           <p class="ai-muted">Bilder gehen nur mit, wenn sie hier angekreuzt sind.</p>
         </fieldset>
 
+        <fieldset v-if="pickFile" data-ai="files">
+          <legend>Dateien aus OpenCloud als Kontext</legend>
+          <div v-for="(file, index) in draft.files" :key="index" class="ai-file" data-ai="file">
+            <label class="ai-check">
+              <input v-model="file.include" type="checkbox" :disabled="file.loading || !!file.error" />
+              <span>
+                {{ file.path || file.name }}
+                <template v-if="file.loading"> (wird gelesen …)</template>
+                <template v-else-if="file.error"> ({{ file.error }})</template>
+                <template v-else-if="file.loaded"> ({{ FILE_KINDS[file.kind] }}, {{ Math.round(file.loaded.bytes / 1024) }} kB)</template>
+              </span>
+            </label>
+            <textarea
+              v-if="file.kind === 'text' && file.include && !file.loading && !file.error"
+              v-model="file.text"
+              class="ai-field mono"
+              data-ai="file-text"
+              :aria-label="`Inhalt von ${file.name}`"
+              rows="6"
+            />
+          </div>
+          <button type="button" class="ai-btn" data-ai="add-file" @click="addFile">Datei aus OpenCloud hinzufügen …</button>
+          <p class="ai-muted">
+            Öffnet den Dateidialog von OpenCloud. Die gewählte Datei wird in den Browser gelesen und geht nur angekreuzt
+            und erst mit „Senden“ mit: Text im Wortlaut (änderbar), Bilder und PDF als Anhang. PDF versteht nicht jedes
+            Ziel; Word- und OpenDocument-Dateien vorher als PDF speichern.
+          </p>
+        </fieldset>
+
         <details>
           <summary>Systemvorgabe (Typst-Kurzreferenz und Regeln, nicht änderbar)</summary>
           <textarea class="ai-field mono" data-ai="system" readonly rows="10" :value="SYSTEM_PROMPT" />
@@ -240,6 +269,9 @@ import ToolbarIcon from './ToolbarIcon.vue';
 import {
   ACTION_GROUPS,
   type AssistantImage,
+  CONTEXT_FILE_TYPES,
+  contextFileKind,
+  decodeText,
   type AssistantRequest,
   buildRequest,
   countTokens,
@@ -266,6 +298,7 @@ import {
   toBase64,
 } from './assistant';
 import {downscaleImage} from './images';
+import type {PickedFile} from './ocContext';
 
 export type AssistantDiagnostic = {text: string; error: boolean; offset?: number};
 /** The document as the assistant sees it at one moment. */
@@ -286,6 +319,8 @@ const props = defineProps<{
   applyChange: (from: number, to: number, expected: string, insert: string) => boolean;
   /** Reads an image by its path as written in the document. */
   readImage?: (path: string) => Promise<ArrayBuffer>;
+  /** Opens OpenCloud's file dialog; `onPicked` gets the chosen file. Without it no files are offered. */
+  pickFile?: (fileTypes: string[], onPicked: (file: PickedFile) => void) => void;
 }>();
 
 const emit = defineEmits<{(event: 'close'): void}>();
@@ -295,6 +330,17 @@ const SCOPES: Scope[] = ['selection', 'section', 'document', 'none'];
 // Long side the models work with; larger photos only cost tokens.
 const IMAGE_SIDE = 1568;
 const IMAGE_LIMIT = 3_500_000;
+const TEXT_FILE_LIMIT = 1_000_000;
+const PDF_LIMIT = 8_000_000;
+const FILE_KINDS = {text: 'Text', image: 'Bild', pdf: 'PDF'};
+
+// Actions that start with a file need OpenCloud's file dialog.
+const actionGroups = computed(() =>
+  ACTION_GROUPS.map((group) => ({
+    ...group,
+    actions: group.actions.filter((action) => !action.needsFile || !!props.pickFile),
+  })),
+);
 
 function rememberedTarget(): string {
   let stored: string | null = null;
@@ -331,6 +377,19 @@ function say(text: string, isError = false): void {
 // --- The review dialog -----------------------------------------------------------
 
 type DraftImage = {path: string; include: boolean; loading: boolean; error: string; loaded?: AssistantImage};
+/** A file picked in OpenCloud's file dialog. */
+type DraftFile = {
+  name: string;
+  path: string;
+  kind: 'text' | 'image' | 'pdf';
+  include: boolean;
+  loading: boolean;
+  error: string;
+  /** Content of a text file, editable in the dialog. */
+  text: string;
+  /** Image or PDF as it is sent; for text only the size. */
+  loaded?: AssistantImage;
+};
 type Range = {from: number; to: number};
 type Draft = {
   target: string;
@@ -345,6 +404,7 @@ type Draft = {
   anchor: number;
   diagnostics: Array<{text: string; include: boolean}>;
   images: DraftImage[];
+  files: DraftFile[];
   previous?: string;
   error: string;
 };
@@ -392,10 +452,12 @@ function prepare(action?: QuickAction): void {
     anchor,
     diagnostics: context.diagnostics.map((entry) => ({text: entry.text, include: entry.error || kind === 'fix'})),
     images: draftImages(excerpt),
+    files: [],
     error: '',
   };
   say('');
   void nextTick(() => instructionField.value?.focus());
+  if (action?.needsFile) addFile();
 }
 
 function setScope(scope: Scope): void {
@@ -432,6 +494,54 @@ async function loadImage(image: DraftImage): Promise<void> {
   }
 }
 
+/** Opens OpenCloud's file dialog; the chosen file joins the open review dialog. */
+function addFile(): void {
+  props.pickFile?.(CONTEXT_FILE_TYPES, (picked) => {
+    const current = draft.value;
+    if (!current) return;
+    const kind = contextFileKind(picked.name);
+    current.files.push({
+      name: picked.name,
+      path: picked.path,
+      kind: kind ?? 'text',
+      include: !!kind,
+      loading: !!kind,
+      error: kind ? '' : 'dieses Format kann nicht mitgesendet werden',
+      text: '',
+    });
+    // The reactive entry, so the loaded content shows.
+    if (kind) void loadFile(current.files.at(-1)!, picked);
+  });
+}
+
+async function loadFile(file: DraftFile, picked: PickedFile): Promise<void> {
+  try {
+    const limit = file.kind === 'text' ? TEXT_FILE_LIMIT : file.kind === 'pdf' ? PDF_LIMIT : Infinity;
+    if (picked.size > limit) throw new Error('zu groß');
+    const original = await picked.read();
+    if (original.byteLength > limit) throw new Error('zu groß');
+    if (file.kind === 'text') {
+      file.text = decodeText(original);
+      file.loaded = {name: file.name, mediaType: 'text/plain', data: '', bytes: original.byteLength};
+      return;
+    }
+    const small = file.kind === 'image' ? await downscaleImage(original, IMAGE_SIDE) : undefined;
+    const data = small ?? original;
+    if (data.byteLength > IMAGE_LIMIT && file.kind === 'image') throw new Error('zu groß');
+    file.loaded = {
+      name: file.name,
+      mediaType: file.kind === 'pdf' ? 'application/pdf' : small ? 'image/jpeg' : imageMediaType(file.name),
+      data: toBase64(data),
+      bytes: data.byteLength,
+    };
+  } catch (err) {
+    file.include = false;
+    file.error = `nicht lesbar: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    file.loading = false;
+  }
+}
+
 /** What the dialog shows, as the parts of the request. */
 const draftParts = computed((): RequestParts | null => {
   const current = draft.value;
@@ -443,9 +553,17 @@ const draftParts = computed((): RequestParts | null => {
     excerpt: current.excerpt,
     diagnostics: current.diagnostics.filter((entry) => entry.include).map((entry) => entry.text),
     previous: current.previous,
-    images: current.images.flatMap((image) => (image.include && image.loaded ? [image.loaded] : [])),
+    images: [
+      ...current.images.flatMap((image) => (image.include && image.loaded ? [image.loaded] : [])),
+      ...sentFiles(current, 'image').map((file) => file.loaded!),
+    ],
+    files: sentFiles(current, 'text').map((file) => ({name: file.name, text: file.text})),
+    documents: sentFiles(current, 'pdf').map((file) => file.loaded!),
   };
 });
+function sentFiles(current: Draft, kind: DraftFile['kind']): DraftFile[] {
+  return current.files.filter((file) => file.kind === kind && file.include && !!file.loaded);
+}
 const draftRequest = computed(() => (draftParts.value ? buildRequest(draftParts.value) : null));
 /** The body of the request to /v1/messages. */
 const sentBody = (request: AssistantRequest): object => ({...request, stream: true});
@@ -457,7 +575,8 @@ const canSend = computed(
     !!draft.value &&
     !!draft.value.instruction.trim() &&
     !!draft.value.target &&
-    !draft.value.images.some((image) => image.loading),
+    !draft.value.images.some((image) => image.loading) &&
+    !draft.value.files.some((file) => file.loading),
 );
 
 // The images offered are those the excerpt names, also after it was edited.
@@ -1015,7 +1134,15 @@ ul.ai-warning,
   gap: 4px;
 }
 
+.ai-file {
+  display: flex;
+  flex: 0 0 100%;
+  flex-direction: column;
+  gap: 2px;
+}
+
 fieldset[data-ai='diagnostics'] .ai-check,
+fieldset[data-ai='files'] .ai-check,
 fieldset[data-ai='images'] .ai-check {
   flex: 0 0 100%;
   font-family: 'DejaVu Sans Mono', ui-monospace, monospace;
