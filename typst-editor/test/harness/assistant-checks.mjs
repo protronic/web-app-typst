@@ -1,0 +1,392 @@
+// Browser checks for the assistant (issue #7), run by run-harness.mjs.
+//
+// The page is opened with ?aiUrl=/llm; the gateway is the mock the dev server
+// answers under /llm (mock-gateway.ts). No real model is called. The mock
+// reports what arrived, so the test can compare the review dialog with the
+// request and see a cut connection.
+const BASE = 'http://localhost:5301';
+
+async function gateway(method = 'GET', body) {
+  const response = await fetch(`${BASE}/llm/__mock`, {
+    method,
+    headers: {'Content-Type': 'application/json'},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return response.json();
+}
+
+const sent = (state) => state.log.filter((entry) => entry.path === '/v1/messages');
+
+/** JSON with sorted keys, to compare two requests. */
+function stable(value) {
+  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stable(value[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export async function checkAssistant(browser, check) {
+  const context = await browser.newContext({viewport: {width: 1400, height: 1000}});
+  const page = await context.newPage();
+  const ai = (name) => `[data-ai="${name}"]`;
+  const docText = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('.cm-content .cm-line')].map((line) => line.textContent).join('\n'),
+    );
+  const openEditor = async (query) => {
+    await page.goto(`${BASE}/${query}`, {waitUntil: 'networkidle'});
+    await page.waitForSelector('.typst-preview svg', {timeout: 60000});
+    await page.click('button:has-text("Bearbeiten")');
+    await page.waitForSelector('.cm-content', {timeout: 20000});
+  };
+  const selectLastLine = async () => {
+    await page.click('.cm-content');
+    await page.keyboard.press('Control+End');
+    await page.keyboard.press('Shift+Home');
+  };
+  /** Quick action on the last line, up to the open review dialog. */
+  const review = async (action) => {
+    await selectLastLine();
+    await page.click(`[data-action="${action}"]`);
+    await page.waitForSelector(ai('review'));
+  };
+  const screenshot = async (name) => {
+    if (!process.env.HARNESS_SCREENSHOTS) return;
+    await page.waitForTimeout(300);
+    await page.screenshot({path: `${process.env.HARNESS_SCREENSHOTS}/${name}.png`});
+  };
+
+  // A1. Without the app option there is no assistant and no request.
+  await gateway('DELETE');
+  await openEditor('');
+  await page.waitForTimeout(500);
+  check((await page.locator('button[aria-label="Assistent"]').count()) === 0, 'without aiUrl there should be no assistant button');
+  check((await gateway()).log.length === 0, 'without aiUrl the gateway should not be asked');
+
+  // A2. With the option the targets come from the gateway, with the user's
+  // token and without an API key; the first one is the default.
+  await openEditor('?aiUrl=/llm');
+  await page.waitForSelector('button[aria-label="Assistent"]', {timeout: 10000});
+  let state = await gateway();
+  check(
+    state.log.length === 1 &&
+      state.log[0].path === '/v1/models' &&
+      state.log[0].authorization === 'Bearer harness-token' &&
+      state.log[0].apiKey === null,
+    `opening the editor should only ask for the targets, with the token: ${JSON.stringify(state.log)}`,
+  );
+  await page.click('button[aria-label="Assistent"]');
+  await page.waitForSelector('.ai-panel');
+  const targets = await page.$$eval(`${ai('target')} option`, (options) => options.map((option) => option.value));
+  check(targets.join() === 'mistral,claude,lokal', `targets should be those of the gateway, got ${targets}`);
+  check((await page.inputValue(ai('target'))) === 'mistral', 'the first target should be the default');
+  check((await page.textContent(ai('place'))).includes('EU'), 'mistral should be named as EU provider');
+
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  const LINE = 'Der Text ist sehr lang und umstaendlich.';
+  await page.keyboard.type(`\n${LINE}`);
+  const original = await docText();
+
+  // A3. A quick action opens the review dialog; "Abbrechen" sends nothing.
+  await review('umformulieren');
+  check((await page.inputValue(ai('excerpt'))) === LINE, 'the excerpt should be the selection');
+  check((await page.inputValue(ai('instruction'))).length > 10, 'the quick action should fill the instruction');
+  check((await page.textContent(ai('review-place'))).includes('Mistral (EU)'), 'the dialog should say where the data goes');
+  check((await page.inputValue(ai('system'))).includes('Typst-Kurzreferenz'), 'the dialog should show the system prompt');
+  check(
+    (await page.getAttribute(ai('system'), 'readonly')) !== null,
+    'the system prompt should be read-only',
+  );
+  check(/\d Zeichen, etwa [\d.]+ Tokens/.test(await page.textContent(ai('size'))), 'the dialog should show the size in characters and tokens');
+  await page.click(ai('cancel'));
+  await page.waitForSelector(ai('review'), {state: 'detached'});
+  await page.waitForTimeout(300);
+  state = await gateway();
+  check(state.log.length === 1, 'after "Abbrechen" nothing should have been sent');
+  check((await docText()) === original, 'cancelling the dialog should leave the document unchanged');
+
+  // A4. Edited instruction and excerpt, another target, hints, token count;
+  // the request is exactly what the dialog shows. Claude.
+  await review('umformulieren');
+  const instruction = `${await page.inputValue(ai('instruction'))} Bitte förmlich.`;
+  const excerpt = `${LINE} Kontakt: max@example.org, Tel. 0221 1234567`;
+  await page.fill(ai('instruction'), instruction);
+  await page.fill(ai('excerpt'), excerpt);
+  await page.selectOption(ai('review-target'), 'claude');
+  check((await page.textContent(ai('review-place'))).includes('Claude (USA)'), 'claude should be named as US provider');
+  const hints = await page.textContent(ai('hints'));
+  check(hints.includes('max@example.org') && hints.includes('0221 1234567'), `hints should name mail and phone, got "${hints}"`);
+  await page.click(ai('count'));
+  await page.waitForFunction(
+    (selector) => document.querySelector(selector)?.textContent.includes('vom Gateway gezählt'),
+    ai('size'),
+  );
+  state = await gateway();
+  check(
+    state.log.at(-1).path === '/v1/messages/count_tokens' && sent(state).length === 0,
+    'counting tokens should use count_tokens and send no message',
+  );
+  await page.click(`${ai('review')} details:has(${ai('request')}) summary`);
+  await screenshot('assistent-anfrage-pruefen');
+  const shown = {
+    request: await page.textContent(ai('request')),
+    system: await page.inputValue(ai('system')),
+  };
+  await gateway('POST', {text: 'Gern.\n<vorschlag>\nDer Text ist kurz.\n</vorschlag>'});
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('apply'), {timeout: 30000});
+  state = await gateway();
+  const request = sent(state)[0];
+  check(sent(state).length === 1, `"Senden" should send one request, got ${sent(state).length}`);
+  check(
+    stable(JSON.parse(shown.request)) === stable(request?.body),
+    `the request should be what the dialog showed:\n${shown.request}\n${JSON.stringify(request?.body)}`,
+  );
+  check(request?.body.model === 'claude' && request?.body.stream === true, 'the request should stream from the chosen target');
+  check(request?.body.system === shown.system, 'the system prompt should be sent as shown');
+  const message = request?.body.messages?.[0]?.content ?? '';
+  check(
+    request?.body.messages.length === 1 && message.includes(instruction) && message.includes(excerpt),
+    'the message should carry the edited instruction and excerpt',
+  );
+  check(
+    request?.authorization === 'Bearer harness-token' && request?.apiKey === null,
+    'the request should carry the token and no API key',
+  );
+  const pageSecrets = await page.evaluate(() =>
+    JSON.stringify({...window.localStorage, ...window.sessionStorage}).match(/sk-|api[_-]?key/i),
+  );
+  check(!pageSecrets, 'the browser should hold no API key');
+
+  // A5. The suggestion is shown before and after; nothing changes without
+  // "Übernehmen", and one undo takes it back completely.
+  check((await page.textContent(ai('before'))).includes(LINE), 'the before view should show the text of the document');
+  check((await page.textContent(ai('after'))).trim() === 'Der Text ist kurz.', 'the after view should show the suggestion');
+  check((await page.textContent(ai('note'))) === 'Gern.', 'remarks of the model should be shown next to the suggestion');
+  check((await docText()) === original, 'without "Übernehmen" the document should be unchanged');
+  await screenshot('assistent-vorschlag');
+  await page.click(ai('apply'));
+  let text = await docText();
+  check(text.includes('Der Text ist kurz.') && !text.includes(LINE), 'taking over should replace the selection');
+  await page.click('button[title="Rückgängig"]');
+  check((await docText()) === original, 'one undo should take the suggestion back completely');
+  check(
+    (await page.evaluate(() => window.localStorage.getItem('typst-editor.aiTarget'))) === 'claude' &&
+      (await page.inputValue(ai('target'))) === 'claude',
+    'the chosen target should be remembered',
+  );
+
+  // A6. The same with Mistral; "Verwerfen" changes nothing.
+  await page.selectOption(ai('target'), 'mistral');
+  await review('kuerzen');
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('apply'), {timeout: 30000});
+  state = await gateway();
+  check(sent(state).at(-1).body.model === 'mistral', 'the quick action should go to mistral');
+  await page.click(ai('discard'));
+  check((await page.locator(ai('result')).count()) === 0, '"Verwerfen" should remove the suggestion');
+  check((await docText()) === original, '"Verwerfen" should leave the document unchanged');
+
+  // A7. The answer appears as it arrives; "Abbrechen" cuts the connection
+  // (the gateway sees it) and leaves the document alone.
+  await gateway('POST', {text: `<vorschlag>\n${'Ein langer Satz ohne Ende. '.repeat(40)}\n</vorschlag>`, delay: 250});
+  await review('korrigieren');
+  await page.click(ai('send'));
+  await page.waitForFunction(
+    (selector) => (document.querySelector(selector)?.textContent.length ?? 0) > 20,
+    ai('stream'),
+    {timeout: 15000},
+  );
+  state = await gateway();
+  check(
+    !sent(state).at(-1).completed && !sent(state).at(-1).aborted,
+    'the answer should be shown while the gateway is still sending',
+  );
+  await page.click(ai('abort'));
+  let aborted = false;
+  for (let attempt = 0; attempt < 40 && !aborted; attempt++) {
+    await page.waitForTimeout(100);
+    aborted = sent(await gateway()).at(-1).aborted;
+  }
+  check(aborted, '"Abbrechen" should cut the connection to the gateway');
+  check((await page.locator(`${ai('running')}, ${ai('result')}`).count()) === 0, 'an aborted request should leave no answer');
+  check((await page.textContent(ai('notice'))).includes('Abgebrochen'), 'aborting should be confirmed');
+  check((await docText()) === original, 'aborting should leave the document unchanged');
+
+  // A8. A suggestion that does not compile is shown with a warning;
+  // "Nachbessern" opens the review dialog with the compiler message and
+  // sends nothing by itself. "Bearbeiten" changes the suggestion first.
+  await gateway('POST', {text: '<vorschlag>\n#gibtesnicht\n</vorschlag>', delay: 15});
+  await review('uebersetzen');
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('compile-warning'), {timeout: 30000});
+  check(
+    (await page.textContent(ai('compile-warning'))).includes('unknown variable: gibtesnicht'),
+    'the warning should carry the compiler message',
+  );
+  const before = sent(await gateway()).length;
+  await page.click(ai('refine'));
+  await page.waitForSelector(ai('review'));
+  check(
+    (await page.inputValue(ai('instruction'))).includes('unknown variable: gibtesnicht'),
+    '"Nachbessern" should start with the compiler message',
+  );
+  check((await page.inputValue(ai('previous'))) === '#gibtesnicht', '"Nachbessern" should show the suggestion so far');
+  check((await page.textContent(ai('request'))).includes('<bisher>'), 'the suggestion so far should be part of the shown request');
+  await page.waitForTimeout(300);
+  check(sent(await gateway()).length === before, '"Nachbessern" should send nothing before "Senden"');
+  await page.click(ai('cancel'));
+  await page.click(ai('edit'));
+  await page.fill(ai('proposal-edit'), 'Der Text ist bearbeitet.');
+  await page.click(ai('edit'));
+  await page.waitForSelector(ai('compile-warning'), {state: 'detached', timeout: 30000});
+  check((await docText()) === original, 'checking a suggestion should leave the document unchanged');
+  await page.click(ai('apply'));
+  text = await docText();
+  check(text.includes('Der Text ist bearbeitet.') && !text.includes(LINE), 'the edited suggestion should be taken over');
+  await page.click('button[title="Rückgängig"]');
+  check((await docText()) === original, 'undo should take the edited suggestion back');
+
+  // A9. Answers of the gateway other than success get a clear message.
+  for (const [status, words] of [
+    [429, 'Anfragelimit'],
+    [401, 'Sitzung ist abgelaufen'],
+    [400, 'lehnt die Anfrage ab'],
+    [503, 'nicht erreichbar'],
+  ]) {
+    await gateway('POST', {status});
+    await review('korrigieren');
+    await page.click(ai('send'));
+    await page.waitForSelector(`${ai('notice')}.error`, {timeout: 15000});
+    const notice = await page.textContent(ai('notice'));
+    check(notice.includes(words), `status ${status} should be explained, got "${notice}"`);
+  }
+  check(sent(await gateway()).length === before + 4, 'a failed request should not be repeated by itself');
+
+  // A10. stop_reason: a cut-off answer and a refusal are reported.
+  await gateway('POST', {status: 0, stopReason: 'max_tokens', text: '<vorschlag>\nHalber Sa'});
+  await review('korrigieren');
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('stop-warning'), {timeout: 15000});
+  check((await page.textContent(ai('stop-warning'))).includes('abgeschnitten'), 'a cut-off answer should be reported');
+  check((await page.textContent(ai('after'))).includes('Halber Sa'), 'the cut-off suggestion should still be shown');
+  await page.click(ai('discard'));
+  await gateway('POST', {stopReason: 'refusal', text: ''});
+  await review('korrigieren');
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('stop-warning'), {timeout: 15000});
+  check((await page.textContent(ai('stop-warning'))).includes('abgelehnt'), 'a refusal should be reported');
+  check((await page.locator(ai('apply')).count()) === 0, 'a refusal should offer nothing to take over');
+  await page.click(ai('discard'));
+
+  // A11. "Fehler beheben": the diagnostics of the compiler and the section
+  // with the error go along; each message can be left out, and the excerpt
+  // switches to the whole document.
+  await gateway('POST', {stopReason: 'end_turn', text: 'Antwort.'});
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('\n#kaputt');
+  await page.waitForSelector('.status-hint.error', {timeout: 30000});
+  await page.click('[data-action="fehler"]');
+  await page.waitForSelector(ai('review'));
+  check(
+    (await page.textContent(ai('diagnostics'))).includes('unknown variable: kaputt'),
+    'the compiler messages should be listed in the dialog',
+  );
+  const section = await page.inputValue(ai('excerpt'));
+  check(
+    section.startsWith('= Testdokument') && section.includes('#kaputt'),
+    'without a selection the section with the error should go along',
+  );
+  check((await page.textContent(ai('request'))).includes('unknown variable: kaputt'), 'the compiler messages should be part of the request');
+  for (const box of await page.locator(`${ai('diagnostics')} input`).all()) await box.uncheck();
+  check(!(await page.textContent(ai('request'))).includes('unknown variable'), 'a message left out should not be sent');
+  await page.check(`${ai('review')} input[type="radio"][value="document"]`);
+  check((await page.inputValue(ai('excerpt'))).startsWith('#set page'), 'the excerpt should switch to the whole document');
+  await page.check(`${ai('review')} input[type="radio"][value="none"]`);
+  check(
+    (await page.locator(ai('excerpt')).count()) === 0 && !(await page.textContent(ai('request'))).includes('#kaputt'),
+    'without an excerpt no text of the document should go along',
+  );
+  await page.click(ai('cancel'));
+
+  // A12. "Typst erzeugen" takes the description from the input field and
+  // inserts at the cursor.
+  await page.fill(ai('prompt'), 'Schraube, Drehmoment, Werkzeug');
+  await gateway('POST', {text: '<vorschlag>\n#table(columns: 3, [Schraube], [Drehmoment], [Werkzeug])\n</vorschlag>'});
+  await page.click('[data-action="tabelle"]');
+  await page.waitForSelector(ai('review'));
+  check(
+    (await page.inputValue(ai('instruction'))).endsWith('Schraube, Drehmoment, Werkzeug'),
+    'the description should become part of the instruction',
+  );
+  await page.click(ai('cancel'));
+
+  // A12b. Images of the excerpt go along only when ticked in the dialog.
+  await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 40;
+    canvas.height = 30;
+    canvas.getContext('2d').fillRect(5, 5, 20, 10);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    window.__files.set('/bilder/foto.png', await blob.arrayBuffer());
+  });
+  await review('korrigieren');
+  await page.fill(ai('excerpt'), '#image("bilder/foto.png")\n#image("bilder/logo.svg")');
+  await page.waitForSelector(ai('images'));
+  const offered = await page.textContent(ai('images'));
+  check(offered.includes('bilder/foto.png') && !offered.includes('logo.svg'), `raster images of the excerpt should be offered, got "${offered}"`);
+  check(!(await page.textContent(ai('request'))).includes('"image"'), 'an image should not go along unasked');
+  await page.check(`${ai('images')} input`);
+  await page.waitForFunction((selector) => document.querySelector(selector)?.textContent.includes('"image"'), ai('request'));
+  check((await page.textContent(ai('hints'))).includes('bilder/foto.png'), 'the hints should name the image that goes along');
+  await gateway('POST', {text: 'Antwort.'});
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('result'), {timeout: 15000});
+  const withImage = sent(await gateway()).at(-1).body.messages[0].content;
+  check(
+    Array.isArray(withImage) &&
+      withImage[0]?.type === 'image' &&
+      withImage[0].source.media_type === 'image/png' &&
+      withImage[0].source.data.length > 50 &&
+      withImage[1]?.type === 'text',
+    `the ticked image should be sent with the text, got ${JSON.stringify(withImage).slice(0, 200)}`,
+  );
+  await page.click(ai('discard'));
+
+  // A13. The log lists every request of the session with its exact text.
+  state = await gateway();
+  const posts = state.log.filter((entry) => entry.method === 'POST').length;
+  const entries = await page.$$eval(ai('log-entry'), (items) => items.map((item) => item.textContent));
+  check(entries.length === posts, `the log should list every request: ${entries.length} entries, ${posts} requests`);
+  check(
+    entries.some((entry) => entry.includes('Claude') && entry.includes('Bitte förmlich.') && entry.includes('max@example.org')),
+    'the log should show the sent text and the target',
+  );
+  check(entries.some((entry) => entry.includes('abgebrochen')), 'the log should mark the aborted request');
+
+  const errors = await page.evaluate(() => window.__harness.errors);
+  check(errors.length === 0, `assistant page errors: ${errors.join(' | ')}`);
+
+  // A14. The target is remembered across openings of the editor.
+  await page.selectOption(ai('target'), 'lokal');
+  await openEditor('?aiUrl=/llm');
+  await page.click('button[aria-label="Assistent"]');
+  check((await page.inputValue(ai('target'))) === 'lokal', 'the target should be remembered for the next opening');
+  check((await page.textContent(ai('place'))).includes('im Haus'), 'lokal should be named as in-house');
+  check((await page.locator(ai('log-entry')).count()) === 0, 'the log should not outlive the session');
+
+  // A15. A gateway that offers nothing: no assistant.
+  await gateway('POST', {models: []});
+  await openEditor('?aiUrl=/llm');
+  await page.waitForTimeout(500);
+  check((await page.locator('button[aria-label="Assistent"]').count()) === 0, 'without targets there should be no assistant');
+
+  await gateway('DELETE');
+  await context.close();
+}

@@ -2,12 +2,14 @@ import {fileURLToPath} from 'node:url';
 import vue from '@vitejs/plugin-vue';
 import {defineConfig} from 'vite';
 import {buildInfoDefine} from './build-info';
+import {mockGateway} from './test/harness/mock-gateway';
 
 // Dev-only config for test/harness: mounts src/App.vue the same way the
 // OpenCloud AppWrapper does, without Module Federation.
 export default defineConfig({
   root: 'test/harness',
-  plugins: [vue()],
+  // The mocked LLM gateway answers /llm/v1/… on the address of the page.
+  plugins: [vue(), mockGateway('/llm')],
   define: buildInfoDefine(),
   server: {
     port: 5301,

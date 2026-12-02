@@ -12,6 +12,7 @@ import {
 import type {Resource} from '@opencloud-eu/web-client';
 import {useGettext} from 'vue3-gettext';
 import App from './App.vue';
+import {configureAssistant} from './assistant';
 import {ocContext} from './ocContext';
 import {configurePackageSource} from './packages';
 
@@ -33,6 +34,19 @@ export default defineWebApplication({
       );
     } catch {
       configurePackageSource(undefined);
+    }
+
+    // Assistant: only with a gateway set in apps.yaml (`typst-editor: config:
+    // aiUrl: /llm`). It sits behind the OpenCloud proxy like the package
+    // mirror; the token is read for every request, as OpenCloud renews it.
+    try {
+      const authStore = useAuthStore();
+      configureAssistant(
+        typeof applicationConfig?.aiUrl === 'string' ? applicationConfig.aiUrl : undefined,
+        () => authStore.accessToken || undefined,
+      );
+    } catch {
+      configureAssistant(undefined);
     }
 
     try {

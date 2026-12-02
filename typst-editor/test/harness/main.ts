@@ -1,6 +1,7 @@
 import {createApp, defineComponent, h, ref} from 'vue';
 import type {Resource} from '@opencloud-eu/web-client';
 import App from '../../src/App.vue';
+import {configureAssistant} from '../../src/assistant';
 import {ocContext} from '../../src/ocContext';
 
 type HarnessState = {
@@ -38,6 +39,11 @@ window.__harness = {
   thumbnails: [],
   errors: [],
 };
+
+// ?aiUrl=/llm switches the assistant on, like the app option in apps.yaml;
+// the gateway is mocked by the dev server (mock-gateway.ts) and wants the
+// user's token. Without the parameter there is no assistant.
+configureAssistant(new URLSearchParams(location.search).get('aiUrl') ?? undefined, () => 'harness-token');
 
 // Mocks the other files of the space: #import/#include/#image targets are
 // read through this bridge on demand.
