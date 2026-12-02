@@ -500,6 +500,7 @@ import {
   WRAPPER_PATH,
   wrapperSource,
 } from './projectFiles';
+import {PackageStore} from './packages';
 import {
   type Block,
   BLOCK_HELP,
@@ -654,6 +655,11 @@ function configureTypst(): RequestRecorder {
   return (instance.__typstEditorRecorder as RequestRecorder | undefined) ?? new RequestRecorder();
 }
 
+/** Packages of the shared compiler (see packages.ts); set by configureTypst. */
+function packageStore(): PackageStore | undefined {
+  return ($typst as unknown as Record<string, unknown>).__typstEditorPackages as PackageStore | undefined;
+}
+
 // Gap between two pages of the preview, in document units (pt).
 const PAGE_GAP = 14;
 
@@ -691,6 +697,7 @@ function separatePages(container: HTMLElement): void {
 }
 
 function configureTypstOnce(recorder: RequestRecorder): void {
+  const instance = $typst as unknown as Record<string, unknown>;
   // All assets are bundled and served same-origin: the instance CSP has no
   // CDN hosts in connect-src, so default remote font assets must stay off.
   $typst.use(TypstSnippet.disableDefaultFontAssets(), {
@@ -711,6 +718,16 @@ function configureTypstOnce(recorder: RequestRecorder): void {
       recorder as unknown as Parameters<typeof TypstSnippet.withAccessModel>[0],
     ),
   );
+  // Packages from Typst Universe, downloaded before the compile that needs
+  // them (packages.ts); the unpacked files live in the recorder.
+  const packages = new PackageStore();
+  $typst.use(
+    TypstSnippet.fetchPackageBy(
+      recorder as unknown as Parameters<typeof TypstSnippet.fetchPackageBy>[0],
+      packages.pull,
+    ),
+  );
+  (instance.__typstEditorPackages as unknown) = packages;
   $typst.setCompilerInitOptions({getModule: () => compilerWasmUrl});
   $typst.setRendererInitOptions({getModule: () => rendererWasmUrl});
   if (import.meta.env.DEV) (window as unknown as Record<string, unknown>).__typst = $typst;
@@ -766,6 +783,13 @@ async function compileDocument(): Promise<Uint8Array | undefined> {
       : undefined;
   let outcome: {result?: Uint8Array; diagnostics?: CompilerDiagnostic[]} = {};
   for (let round = 0; round < MAX_LOAD_ROUNDS; round++) {
+    // Packages first: the compiler must only meet packages that are there.
+    const packageProblems = await loadPackages(docPath, source);
+    if (destroyed) break;
+    if (packageProblems.length) {
+      outcome = {diagnostics: packageProblems};
+      break;
+    }
     try {
       // world.compile also reports the warnings of a successful compile
       // (compiler.compile drops them); missing fonts are warnings.
@@ -786,6 +810,19 @@ async function compileDocument(): Promise<Uint8Array | undefined> {
   missingFonts.value = unknownFontFamilies(outcome.diagnostics ?? []);
   showDiagnostics(outcome.diagnostics ?? [], docPath, source);
   return outcome.diagnostics?.some(isError) ? undefined : outcome.result;
+}
+
+/**
+ * Downloads the packages the document and the loaded space files import.
+ * Returns an error for every import that cannot be satisfied.
+ */
+async function loadPackages(docPath: string, source: string): Promise<CompilerDiagnostic[]> {
+  const sources = [
+    {path: docPath, text: source},
+    ...(projectFiles?.typstSources ?? []).filter((file) => file.path !== docPath),
+  ];
+  const problems = (await packageStore()?.ensure(sources)) ?? [];
+  return problems.map((problem) => ({...problem, severity: 'error'}));
 }
 
 /**
@@ -823,6 +860,7 @@ async function resetProjectFiles(docPath: string): Promise<void> {
   );
   await projectFiles.clear();
   fontLibrary().retry();
+  packageStore()?.retry();
   templateTried = false;
   if (filesDocPath) {
     // Wiki navigation: drop the previous document of this instance.
@@ -859,6 +897,9 @@ function clarifyMissingFiles(
 ): CompilerDiagnostic[] {
   const lines = source.split('\n');
   return diagnostics.map((diagnostic) => {
+    // A package that could not be downloaded: say why (see packages.ts).
+    const packageProblem = packageStore()?.explain(diagnostic.message ?? '');
+    if (packageProblem) return {...diagnostic, message: packageProblem};
     if (!/failed to load file \(access denied\)/.test(diagnostic.message ?? '')) return diagnostic;
     const position = parseRange(diagnostic.range);
     const literal =
@@ -968,6 +1009,8 @@ async function onWindowFocus(): Promise<void> {
     fontLibrary().retry();
     scheduleCompile();
   }
+  // A package that failed to download (no network): try again.
+  if (packageStore()?.retry()) scheduleCompile();
   if (await projectFiles.refresh((path) => ocContext.readFile!(space, path))) scheduleCompile();
 }
 
@@ -1030,7 +1073,12 @@ async function exportPdf(): Promise<void> {
   if (!editorView || exporting.value) return;
   exporting.value = true;
   try {
-    await $typst.addSource(documentPath(props.resource?.path), editorView.state.doc.toString());
+    const docPath = documentPath(props.resource?.path);
+    const source = editorView.state.doc.toString();
+    // The text may be newer than the last preview compile.
+    const packageProblem = (await loadPackages(docPath, source))[0];
+    if (packageProblem) throw new Error(packageProblem.message);
+    await $typst.addSource(docPath, source);
     const bytes = await $typst.pdf({mainFilePath: WRAPPER_PATH});
     if (!bytes) throw new Error('leere PDF-Ausgabe');
     // Exact-size ArrayBuffer: the WebDAV transport sends `view.buffer`.

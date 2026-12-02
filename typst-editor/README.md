@@ -54,8 +54,17 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
     Abhaken, Felder, Unterschriften. Der Platzhalter ist markiert und wird
     überschrieben. Fehlt dem Dokument der Import der Vorlage, kommt er mit.
   - „?“ öffnet die Kurzhilfe zu den Bausteinen.
-- Typst-Pakete (`#import "@preview/…"`) werden noch nicht geladen (bräuchte
-  `https://packages.typst.org` in der CSP)
+- Typst-Pakete aus [Typst Universe](https://typst.app/universe)
+  (`#import "@preview/cetz:0.3.4"`): Der Editor sucht vor dem Kompilieren die
+  Paket-Importe im Dokument, in den eingebundenen Dateien und in den Paketen
+  selbst, lädt die Archive von `https://packages.typst.org` und hält sie im
+  Browser vor (Cache Storage); ein Paket wird je Browser nur einmal geladen.
+  Der Paketserver erfährt dabei Paketname, Version und IP-Adresse, keine
+  Dokumentinhalte. Die Instanz muss `https://packages.typst.org/` in der CSP
+  unter `connect-src` erlauben. Kann ein Paket nicht geladen werden (kein
+  Netz, CSP, Name oder Version unbekannt), steht das als Meldung am Import.
+  Andere Namensräume als `@preview` und Importe mit berechnetem Paketnamen
+  werden nicht unterstützt
 - Autosave über den OpenCloud `AppWrapper` (debounced) plus expliziter
   Speichern-Button
 - Schriften wie in der Typst-Kommandozeile: Libertinus Serif (Text), DejaVu
