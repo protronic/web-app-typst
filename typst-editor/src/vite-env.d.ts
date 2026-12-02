@@ -10,6 +10,11 @@ declare module '*.ttf?url' {
   export default src;
 }
 
+declare module '*.otf?url' {
+  const src: string;
+  export default src;
+}
+
 declare module '*.typ?raw' {
   const source: string;
   export default source;

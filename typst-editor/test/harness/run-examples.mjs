@@ -20,7 +20,8 @@ const WRAPPER_PATH = '/__typst-editor__/main.typ';
 
 // reference: 'cli' = the PDF next to the source was made with the Typst CLI
 // and is kept; 'editor' = it is the editor's own export (--update rewrites it).
-// referencePages: page count of a 'cli' reference where the editor differs.
+// fontWarning: families the editor reports as missing (neither bundled nor
+// in /vorlagen/schriften of the space); pdfFonts: fonts the PDF must embed.
 const EXAMPLES = [
   {
     doc: '/petition/petition.typ',
@@ -28,7 +29,22 @@ const EXAMPLES = [
     // which the editor bundles; with the wider DejaVu faces it would be three.
     pages: 2,
     reads: [],
+    // The headings fall back to DejaVu Sans, loaded on demand.
+    fontWarning: ['inter', 'arial', 'liberation sans'],
+    pdfFonts: ['LibertinusSerif', 'DejaVuSans'],
     reference: 'cli',
+  },
+  {
+    // House font from the space, a bundled font loaded on demand and the
+    // three defaults (text, code, math).
+    doc: '/hausschrift/hausschrift.typ',
+    pages: 1,
+    reads: [
+      '/vorlagen/schriften/AtkinsonHyperlegible-Bold.ttf',
+      '/vorlagen/schriften/AtkinsonHyperlegible-Regular.ttf',
+    ],
+    pdfFonts: ['AtkinsonHyperlegible', 'NewCM10', 'LibertinusSerif', 'DejaVuSansMono', 'NewCMMath'],
+    reference: 'editor',
   },
   {
     doc: '/montage-steuerung/montage-steuerung.typ',
@@ -41,6 +57,7 @@ const EXAMPLES = [
       '/montage-steuerung/bilder/05-fertig.jpg',
       '/vorlagen/arbeitsanweisung.typ',
     ],
+    fontWarning: ['inter', 'arial', 'liberation sans'],
     reference: 'editor',
     // A new photo in bilder/ shows up in the image strip; a click inserts it
     // as a new step (checked after everything else).
@@ -55,6 +72,7 @@ const EXAMPLES = [
       '/pruefanleitung-kleinsteuerung/bilder/03-diagnose.png',
       '/vorlagen/arbeitsanweisung.typ',
     ],
+    fontWarning: ['inter', 'arial', 'liberation sans'],
     reference: 'editor',
   },
 ];
@@ -137,13 +155,16 @@ try {
         const compiler = await window.__typst.getCompiler();
         let diagnostics = [];
         try {
-          const outcome = await compiler.compile({mainFilePath: wrapperPath, diagnostics: 'full'});
+          const outcome = await compiler.runWithWorld({mainFilePath: wrapperPath}, (world) =>
+            world.compile({diagnostics: 'full'}),
+          );
           diagnostics = outcome.diagnostics ?? [];
         } catch (err) {
           diagnostics = Array.isArray(err) ? err : [{severity: 'error', message: String(err)}];
         }
         return {
           error: document.querySelector('.error-banner')?.textContent ?? '',
+          fontWarning: document.querySelector('.font-warning')?.textContent?.trim() ?? '',
           pages: root?.querySelectorAll('.typst-page').length ?? 0,
           images: root?.querySelectorAll('image').length ?? 0,
           // Every page lies on its own sheet, separated by a visible gap.
@@ -163,6 +184,10 @@ try {
       if (result.error) fail(`compile error: ${result.error}`);
       if (result.errors.length) fail(`page errors: ${result.errors.join(' | ')}`);
       if (result.missing.length) fail(`files not found: ${result.missing.join(', ')}`);
+      const fontWarning = example.fontWarning ? `Schrift fehlt: ${example.fontWarning.join(', ')}` : '';
+      if (result.fontWarning !== fontWarning) {
+        fail(`expected the font warning "${fontWarning}", got "${result.fontWarning}"`);
+      }
       if (result.pages !== example.pages) fail(`expected ${example.pages} pages, got ${result.pages}`);
       if (result.sheets.length !== result.pages) {
         fail(`expected one sheet per page, got ${result.sheets.length} for ${result.pages} pages`);
@@ -183,6 +208,9 @@ try {
         });
         pdf = Buffer.from(await page.evaluate(() => window.__examples.pdfBase64), 'base64');
         if (pdf.subarray(0, 5).toString() !== '%PDF-') fail('PDF export is not a PDF');
+        for (const font of example.pdfFonts ?? []) {
+          if (!pdf.includes(`+${font}`)) fail(`the PDF does not embed the font ${font}`);
+        }
         const name = example.doc.split('/').pop().replace(/\.typ$/, '.pdf');
         if (outDir) {
           mkdirSync(outDir, {recursive: true});
@@ -196,10 +224,7 @@ try {
       report.push(
         `${example.doc}: ${result.pages} pages, ${result.images} images, ` +
           `${result.reads.length} files, pdf ${pdf ? `${Math.round(pdf.length / 1024)} kB` : '-'}` +
-          (result.warnings.length ? `\n    warnings: ${[...new Set(result.warnings)].join(' | ')}` : '') +
-          (example.referencePages && example.referencePages !== result.pages
-            ? `\n    differs from the reference PDF: ${example.referencePages} pages there`
-            : ''),
+          (result.warnings.length ? `\n    warnings: ${[...new Set(result.warnings)].join(' | ')}` : ''),
       );
     } catch (err) {
       fail(String(err));

@@ -57,12 +57,17 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
   `https://packages.typst.org` in der CSP)
 - Autosave über den OpenCloud `AppWrapper` (debounced) plus expliziter
   Speichern-Button
-- Bündelt die DejaVu-Schriften; ein unsichtbarer Wrapper mappt die
-  Typst-Standardfonts (Text, Code, Mathematik) darauf, sodass auch
-  Formeln ohne weitere Konfiguration funktionieren
-- Bündelt zusätzlich Libertinus Serif (Standardschrift von Typst) für
-  Dokumente, die sie ausdrücklich wählen, etwa mit der Typst-Kommandozeile
-  erstellte; ohne Schriftangabe bleibt es bei DejaVu
+- Schriften wie in der Typst-Kommandozeile: Libertinus Serif (Text), DejaVu
+  Sans Mono (Code) und New Computer Modern Math (Formeln) sind die
+  Standardschriften und laden mit dem Compiler. New Computer Modern, DejaVu
+  Sans, DejaVu Serif und DejaVu Math TeX Gyre liefert die App ebenfalls mit,
+  lädt sie aber erst, wenn ein Dokument sie verlangt
+- Eigene Schriften (TTF, OTF) liegen im Space unter `/vorlagen/schriften/`.
+  Der Dateiname beginnt mit dem Namen der Schrift, Leerzeichen und
+  Groß-/Kleinschreibung zählen nicht: `FiraSans-Bold.ttf` für
+  `font: "Fira Sans"`. Geladen werden nur die Dateien der verlangten Schrift
+- Fehlt eine verlangte Schrift, steht „Schrift fehlt: …“ in der Werkzeugleiste
+  und die Stelle ist im Quelltext markiert
 - Vorschau und Leseansicht zeigen jede Seite als eigenes Blatt mit Abstand
 - Über-Dialog mit Git-Commit des Builds (`TYPST_GIT_COMMIT` beim
   Docker-Build, siehe `build-web-extensions.sh` in
