@@ -73,8 +73,9 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
     config:
       packageUrl: /typst-packages
   ```
- Kann ein Paket nicht geladen werden (kein
-  Netz, CSP, Name oder Version unbekannt), steht das als Meldung am Import.
+
+  Kann ein Paket nicht geladen werden (kein Netz, CSP, Spiegel nicht
+  erreichbar, Name oder Version unbekannt), steht das als Meldung am Import.
   Andere Namensräume als `@preview` und Importe mit berechnetem Paketnamen
   werden nicht unterstützt
 - Autosave über den OpenCloud `AppWrapper` (debounced) plus expliziter
