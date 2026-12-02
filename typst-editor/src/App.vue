@@ -284,7 +284,8 @@
               :class="{used: image.used, unsupported: !image.supported}"
               :title="imageTitle(image)"
               :data-name="image.name"
-              @click="insertImage(image)"
+              aria-haspopup="menu"
+              @click="openImageMenu(image, $event)"
             >
               <img
                 v-if="thumbnails[thumbnailKey(image)]"
@@ -314,6 +315,24 @@
             OpenCloud-App dorthin laden, ein Bildschirmfoto mit Strg+V einfügen oder eine Bilddatei
             in den Editor ziehen.
           </p>
+          <template v-if="imageMenu">
+            <div class="menu-backdrop" @pointerdown="imageMenu = null" />
+            <div
+              ref="imageMenuElement"
+              class="insert-menu image-menu"
+              role="menu"
+              :aria-label="`${imageMenu.image.name} einfügen`"
+              :style="{left: `${imageMenu.left}px`, bottom: `${imageMenu.bottom}px`}"
+              @keydown.esc.stop="closeImageMenu(true)"
+            >
+              <button type="button" role="menuitem" data-as="schritt" @click="onImageChoice(true)">
+                Als Schritt mit Foto
+              </button>
+              <button type="button" role="menuitem" data-as="bild" @click="onImageChoice(false)">
+                Nur das Bild
+              </button>
+            </div>
+          </template>
         </section>
       </div>
       <div
@@ -514,7 +533,7 @@ import {
   TEMPLATE_PATH,
   TEMPLATE_STARTER,
 } from './template';
-import {computed, onBeforeUnmount, onMounted, reactive, ref, watch} from 'vue';
+import {computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch} from 'vue';
 
 type ContentValue = string | ArrayBuffer | Uint8Array;
 
@@ -1255,7 +1274,7 @@ function imageTitle(image: StripImage): string {
   if (!image.supported) {
     return `${image.name}: Dieses Format (HEIC) liest Typst nicht. Bitte als JPEG speichern.`;
   }
-  return `${image.name} einfügen${image.used ? ' (schon im Dokument verwendet)' : ''}`;
+  return `${image.name} einfügen …${image.used ? ' (schon im Dokument verwendet)' : ''}`;
 }
 
 function showNotice(text: string, duration = 5000): void {
@@ -1337,9 +1356,9 @@ function insertOnOwnLine(snippet: Snippet, isBlock: boolean, at?: number): void 
   editorView.focus();
 }
 
-function insertImageBlock(name: string, at?: number, forceStep = false): void {
+function insertImageBlock(name: string, at?: number, step?: boolean): void {
   if (!editorView) return;
-  const asStep = forceStep || usesStepTemplate(editorView.state.doc.toString());
+  const asStep = step ?? usesStepTemplate(editorView.state.doc.toString());
   insertOnOwnLine(imageSnippet(name, asStep), asStep, at);
 }
 
@@ -1347,13 +1366,14 @@ function insertImageBlock(name: string, at?: number, forceStep = false): void {
  * Inserts an image of the strip. A large photo goes in as scaled-down copy
  * (`foto-klein.jpg` next to the untouched original), created on first use.
  * `data` saves the download when the original was just uploaded from here;
- * `forceStep` inserts a step even when the document has none yet.
+ * `step` decides between a step with the photo and the plain image; left
+ * out, the document decides (a step when it uses the template).
  */
 async function insertImage(
   image: StripImage,
   at?: number,
   data?: ArrayBuffer,
-  forceStep = false,
+  step?: boolean,
 ): Promise<void> {
   const space = props.space;
   if (!editorView || props.isReadOnly || !space || imageBusy.value) return;
@@ -1385,7 +1405,42 @@ async function insertImage(
     }
   }
   if (destroyed) return;
-  insertImageBlock(name, at, forceStep);
+  insertImageBlock(name, at, step);
+}
+
+// A click on a picture of the strip asks first how it goes in: as step with
+// the photo or as plain image.
+const imageMenu = ref<{image: StripImage; tile: HTMLElement; left: number; bottom: number} | null>(
+  null,
+);
+const imageMenuElement = ref<HTMLElement>();
+
+function openImageMenu(image: StripImage, event: MouseEvent): void {
+  if (!editorView || props.isReadOnly || imageBusy.value) return;
+  if (!image.supported) {
+    void insertImage(image);
+    return;
+  }
+  const tile = event.currentTarget as HTMLElement;
+  const rect = tile.getBoundingClientRect();
+  imageMenu.value = {
+    image,
+    tile,
+    left: Math.max(4, Math.min(rect.left, window.innerWidth - 220)),
+    bottom: window.innerHeight - rect.top,
+  };
+  void nextTick(() => imageMenuElement.value?.querySelector('button')?.focus());
+}
+
+function closeImageMenu(refocus = false): void {
+  if (refocus) imageMenu.value?.tile.focus();
+  imageMenu.value = null;
+}
+
+function onImageChoice(step: boolean): void {
+  const image = imageMenu.value?.image;
+  closeImageMenu();
+  if (image) void insertImage(image, undefined, undefined, step);
 }
 
 /** Stores a pasted or dropped image in bilder/ and inserts it. */
@@ -1393,7 +1448,7 @@ async function addImageFile(
   file: File,
   pasted: boolean,
   at?: number,
-  forceStep = false,
+  step?: boolean,
 ): Promise<void> {
   const space = props.space;
   if (!space || !ocContext.uploadFile || imageBusy.value) return;
@@ -1431,7 +1486,7 @@ async function addImageFile(
   } finally {
     imageBusy.value = '';
   }
-  if (stored) await insertImage(stored, at, data, forceStep);
+  if (stored) await insertImage(stored, at, data, step);
 }
 
 function imageFilesOf(transfer: DataTransfer | null): File[] {
@@ -1964,6 +2019,12 @@ onBeforeUnmount(() => {
   border-radius: var(--te-radius-lg);
   background: var(--te-bg);
   box-shadow: var(--te-shadow);
+}
+
+.insert-menu.image-menu {
+  position: fixed;
+  top: auto;
+  margin: 0 0 4px;
 }
 
 .insert-menu button {

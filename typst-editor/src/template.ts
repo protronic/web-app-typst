@@ -164,7 +164,7 @@ export const BLOCK_HELP: Array<{name: string; purpose: string; example: string}>
   {
     name: 'Schritt mit Foto',
     purpose:
-      'Schritt mit Foto rechts daneben. Ein Klick auf ein Bild der Bilderleiste fügt ihn ein. ' +
+      'Schritt mit Foto rechts daneben. Ein Klick auf ein Bild der Bilderleiste bietet ihn an („Als Schritt mit Foto“), daneben „Nur das Bild“. ' +
       'Marken sind Punkte auf dem Foto: x und y in Prozent, gemessen von links oben.',
     example: '#schritt(bild: image("bilder/01.jpg"), marken: ((50%, 30%),))[Titel][Text]',
   },
