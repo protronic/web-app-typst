@@ -184,6 +184,13 @@ export const ACTION_GROUPS: Array<{title: string; actions: QuickAction[]}> = [
   {
     title: 'Typst erzeugen',
     actions: [
+      {
+        id: 'umwandeln',
+        label: 'In Typst umwandeln',
+        kind: 'text',
+        instruction:
+          'Wandle den Inhalt in Typst-Quelltext um. Er stammt aus einem anderen Dokument (zum Beispiel Word, PDF, Markdown, LaTeX oder HTML) und kann Reste von dessen Formatierung enthalten. Überschriften, Listen, Tabellen, Formeln und Hervorhebungen werden zu den passenden Typst-Elementen; durch Tabulatoren oder mehrere Leerzeichen getrennte Spalten werden eine Tabelle. Der Wortlaut bleibt unverändert, nichts wird gekürzt oder ergänzt. Was schon Typst ist, bleibt, wie es ist.',
+      },
       {id: 'tabelle', label: 'Tabelle', kind: 'create', instruction: 'Erzeuge eine Typst-Tabelle nach dieser Beschreibung:'},
       {id: 'formel', label: 'Formel', kind: 'create', instruction: 'Schreibe diese Formel in Typst:'},
       {

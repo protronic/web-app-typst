@@ -121,8 +121,10 @@ Gateway keine Ziele anbietet oder nicht antwortet, wenn `aiUrl` auf einen
 anderen Server zeigt und für schreibgeschützte Dokumente.
 
 **Funktionen.** Schnellaktionen für die Auswahl, sonst für den Abschnitt an
-der Schreibmarke: umformulieren, kürzen, korrigieren, übersetzen; Tabelle,
-Formel, Gliederung oder Vorlage aus einer Beschreibung erzeugen; Fehler
+der Schreibmarke: umformulieren, kürzen, korrigieren, übersetzen; eingefügten
+Inhalt aus anderen Dokumenten (Word, PDF, Markdown, LaTeX, HTML) in Typst
+umwandeln; Tabelle, Formel, Gliederung oder Vorlage aus einer Beschreibung
+erzeugen; Fehler
 beheben (mit den Meldungen des Compilers); für Arbeitsanweisungen Stichpunkte
 ausformulieren, einheitlich formulieren und einen Sicherheitshinweis
 vorschlagen. Dazu ein freies Eingabefeld. Das zuletzt gewählte Ziel merkt

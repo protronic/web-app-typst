@@ -327,6 +327,25 @@ export async function checkAssistant(browser, check) {
   );
   await page.click(ai('cancel'));
 
+  // A12a. "In Typst umwandeln" converts content pasted from another document:
+  // the selection goes along and the suggestion replaces it after "Übernehmen".
+  await page.fill(ai('prompt'), '');
+  const beforeConvert = await docText();
+  await review('umwandeln');
+  check((await page.inputValue(ai('instruction'))).includes('Typst-Quelltext'), 'the conversion should fill the instruction');
+  check((await page.inputValue(ai('excerpt'))) === '#kaputt', 'the selection should go along for the conversion');
+  await page.fill(ai('excerpt'), '# Montage\n**Wichtig:** Deckel aufsetzen.');
+  await gateway('POST', {text: '<vorschlag>\n== Montage\n*Wichtig:* Deckel aufsetzen.\n</vorschlag>'});
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('result'), {timeout: 15000});
+  const convertRequest = sent(await gateway()).at(-1).body.messages[0].content;
+  check(
+    convertRequest.includes('Typst-Quelltext') && convertRequest.includes('**Wichtig:** Deckel aufsetzen.'),
+    'the pasted content should be sent with the conversion instruction',
+  );
+  check((await docText()) === beforeConvert, 'the conversion should not change the document before "Übernehmen"');
+  await page.click(ai('discard'));
+
   // A12b. Images of the excerpt go along only when ticked in the dialog.
   await page.evaluate(async () => {
     const canvas = document.createElement('canvas');
