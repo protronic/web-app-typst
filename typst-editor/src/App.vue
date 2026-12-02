@@ -1,91 +1,146 @@
 <template>
   <div class="typst-editor">
+    <!-- Groups from left to right: Verlauf, Formatierung, Einfügen, then the
+         status, then Ansicht, Dokument/Export and Info. The bar wraps; in a
+         narrow container the labelled buttons shrink to their icon. -->
     <header class="toolbar">
       <span class="app-label">Typst</span>
-      <span class="separator" aria-hidden="true" />
       <template v-if="!isReadOnly && !viewMode">
-        <div class="toolbar-group" aria-label="Verlauf">
-          <button type="button" class="tb-btn" title="Rückgängig" @click="runUndo">↶</button>
-          <button type="button" class="tb-btn" title="Wiederholen" @click="runRedo">↷</button>
+        <div class="toolbar-group" role="group" aria-label="Verlauf">
+          <button
+            type="button"
+            class="tb-btn"
+            title="Rückgängig"
+            aria-label="Rückgängig"
+            @click="runUndo"
+          >
+            <ToolbarIcon name="undo" />
+          </button>
+          <button
+            type="button"
+            class="tb-btn"
+            title="Wiederholen"
+            aria-label="Wiederholen"
+            @click="runRedo"
+          >
+            <ToolbarIcon name="redo" />
+          </button>
         </div>
-        <span class="separator" aria-hidden="true" />
-        <div class="toolbar-group" aria-label="Formatierung">
+        <div class="toolbar-group" role="group" aria-label="Formatierung">
           <button
             type="button"
             class="tb-btn"
             title="Überschrift"
+            aria-label="Überschrift"
             @click="insertLinePrefix('= ')"
           >
-            H
-          </button>
-          <button type="button" class="tb-btn bold" title="Fett" @click="wrapSelection('*')">
-            B
+            <ToolbarIcon name="heading" />
           </button>
           <button
             type="button"
-            class="tb-btn italic"
+            class="tb-btn"
+            title="Fett"
+            aria-label="Fett"
+            @click="wrapSelection('*')"
+          >
+            <ToolbarIcon name="bold" />
+          </button>
+          <button
+            type="button"
+            class="tb-btn"
             title="Kursiv"
+            aria-label="Kursiv"
             @click="wrapSelection('_')"
           >
-            I
+            <ToolbarIcon name="italic" />
           </button>
-          <button type="button" class="tb-btn mono" title="Code" @click="wrapSelection('`')">
-            &lt;&gt;
+          <button
+            type="button"
+            class="tb-btn"
+            title="Code"
+            aria-label="Code"
+            @click="wrapSelection('`')"
+          >
+            <ToolbarIcon name="code" />
           </button>
-          <button type="button" class="tb-btn" title="Liste" @click="insertLinePrefix('- ')">
-            ≔
+          <button
+            type="button"
+            class="tb-btn"
+            title="Liste"
+            aria-label="Liste"
+            @click="insertLinePrefix('- ')"
+          >
+            <ToolbarIcon name="list" />
           </button>
           <button
             type="button"
             class="tb-btn"
             title="Nummerierte Liste"
+            aria-label="Nummerierte Liste"
             @click="insertLinePrefix('+ ')"
           >
-            ⒈
+            <ToolbarIcon name="listOrdered" />
           </button>
+        </div>
+        <div
+          class="toolbar-group insert-group"
+          role="group"
+          aria-label="Einfügen"
+          @keydown.esc="closeInsertMenu"
+        >
           <button
             type="button"
             class="tb-btn"
             title="Link"
+            aria-label="Link"
             @click="insertSnippet('#link(&quot;https://&quot;)[', ']')"
           >
-            🔗
-          </button>
-          <button type="button" class="tb-btn" title="Formel" @click="wrapSelection('$ ', ' $')">
-            Σ
+            <ToolbarIcon name="link" />
           </button>
           <button
             type="button"
-            class="tb-btn mono"
+            class="tb-btn"
             title="Wiki-Link zu einer .typ-Datei"
+            aria-label="Wiki-Link zu einer .typ-Datei"
             @click="insertSnippet('#link(&quot;seite.typ&quot;)[', ']')"
           >
-            [[]]
+            <ToolbarIcon name="wikiLink" />
           </button>
-        </div>
-        <span class="separator" aria-hidden="true" />
-        <div class="toolbar-group insert-group" aria-label="Bausteine">
           <button
+            type="button"
+            class="tb-btn"
+            title="Formel"
+            aria-label="Formel"
+            @click="wrapSelection('$ ', ' $')"
+          >
+            <ToolbarIcon name="formula" />
+          </button>
+          <button
+            ref="insertToggle"
             type="button"
             class="tb-btn-text insert-toggle"
             title="Baustein der Vorlage für Arbeitsanweisungen einfügen"
+            aria-label="Baustein einfügen"
             aria-haspopup="menu"
             :aria-expanded="insertMenuOpen"
             @click="insertMenuOpen = !insertMenuOpen"
           >
-            Einfügen ▾
+            <ToolbarIcon name="block" />
+            <span class="tb-label">Baustein</span>
+            <ToolbarIcon name="caretDown" class="tb-caret" />
           </button>
           <button
             type="button"
             class="tb-btn help-toggle"
             title="Kurzhilfe zu den Bausteinen"
+            aria-label="Kurzhilfe zu den Bausteinen"
             @click="helpOpen = true"
           >
-            ?
+            <ToolbarIcon name="help" />
           </button>
           <template v-if="insertMenuOpen">
             <div class="menu-backdrop" @pointerdown="insertMenuOpen = false" />
-            <div class="insert-menu" role="menu">
+            <div class="insert-menu" role="menu" aria-label="Bausteine">
               <button
                 v-for="block in BLOCKS"
                 :key="block.id"
@@ -108,64 +163,74 @@
             @change="onPhotoPicked"
           />
         </div>
-        <span class="separator" aria-hidden="true" />
       </template>
-      <span v-if="statusText" class="status-hint" :class="{error: compileFailed}">
+      <span v-if="statusText" class="status-hint" :class="{error: compileFailed}" role="status">
         {{ statusText }}
       </span>
       <span v-else-if="missingFonts.length" class="status-hint font-warning" :title="fontWarningTitle">
         Schrift fehlt: {{ missingFonts.join(', ') }}
       </span>
       <span class="spacer" />
-      <button
-        v-if="canCreateDocument"
-        type="button"
-        class="tb-btn-text"
-        title="Neue Arbeitsanweisung oder Prüfanleitung aus der Vorlage anlegen"
-        @click="openNewDocument"
-      >
-        Neu aus Vorlage
-      </button>
-      <button
-        v-if="!isReadOnly"
-        type="button"
-        class="tb-btn-text"
-        :title="viewMode ? 'Zum Bearbeiten wechseln' : 'Zum Lesemodus wechseln'"
-        @click="toggleViewMode"
-      >
-        {{ viewMode ? 'Bearbeiten' : 'Lesemodus' }}
-      </button>
-      <button
-        type="button"
-        class="tb-btn-text"
-        title="Als PDF nach OpenCloud exportieren"
-        :disabled="!ready || exporting"
-        @click="exportPdf"
-      >
-        PDF
-      </button>
-      <template v-if="!isReadOnly">
+      <!-- Reserved: the people present (#3) and the assistant toggle (#7) go
+           here, each as its own .toolbar-group before "Ansicht". -->
+      <!-- A toggle for the image strip (#9) belongs into this group. -->
+      <div v-if="!isReadOnly" class="toolbar-group" role="group" aria-label="Ansicht">
         <button
           type="button"
           class="tb-btn-text"
+          :title="viewMode ? 'Zum Bearbeiten wechseln' : 'Zum Lesemodus wechseln'"
+          :aria-label="viewMode ? 'Bearbeiten' : 'Lesemodus'"
+          @click="toggleViewMode"
+        >
+          <ToolbarIcon :name="viewMode ? 'edit' : 'read'" />
+          <span class="tb-label">{{ viewMode ? 'Bearbeiten' : 'Lesemodus' }}</span>
+        </button>
+      </div>
+      <div class="toolbar-group" role="group" aria-label="Dokument und Export">
+        <button
+          v-if="canCreateDocument"
+          type="button"
+          class="tb-btn-text"
+          title="Neue Arbeitsanweisung oder Prüfanleitung aus der Vorlage anlegen"
+          aria-label="Neu aus Vorlage"
+          @click="openNewDocument"
+        >
+          <ToolbarIcon name="newDocument" />
+          <span class="tb-label">Neu aus Vorlage</span>
+        </button>
+        <button
+          type="button"
+          class="tb-btn-text"
+          title="Als PDF nach OpenCloud exportieren"
+          aria-label="Als PDF nach OpenCloud exportieren"
+          :disabled="!ready || exporting"
+          @click="exportPdf"
+        >
+          <ToolbarIcon name="pdf" />
+          <span class="tb-label">PDF</span>
+        </button>
+        <button
+          v-if="!isReadOnly"
+          type="button"
+          class="tb-btn-text primary"
           title="In OpenCloud speichern"
+          aria-label="In OpenCloud speichern"
           :disabled="!ready || saving"
           @click="saveToOpenCloud"
         >
-          Speichern
+          <ToolbarIcon name="save" />
+          <span class="tb-label">Speichern</span>
         </button>
-      </template>
-      <template v-else>
-        <span class="status-hint">Schreibgeschützt</span>
-      </template>
+        <span v-else class="status-hint">Schreibgeschützt</span>
+      </div>
       <button
         type="button"
-        class="tb-btn-text"
+        class="tb-btn"
         title="Über Typst Editor"
         aria-label="Über Typst Editor"
         @click="aboutOpen = true"
       >
-        ⓘ
+        <ToolbarIcon name="info" />
       </button>
     </header>
 
@@ -178,10 +243,11 @@
               type="button"
               class="tb-btn image-strip-toggle"
               :title="stripCollapsed ? 'Bilderleiste ausklappen' : 'Bilderleiste einklappen'"
+              :aria-label="stripCollapsed ? 'Bilderleiste ausklappen' : 'Bilderleiste einklappen'"
               :aria-expanded="!stripCollapsed"
               @click="stripCollapsed = !stripCollapsed"
             >
-              {{ stripCollapsed ? '▸' : '▾' }}
+              <ToolbarIcon :name="stripCollapsed ? 'caretRight' : 'caretDown'" />
             </button>
             <strong>Bilder</strong>
             <span class="image-strip-folder">{{ IMAGE_FOLDER }}/</span>
@@ -193,9 +259,10 @@
               type="button"
               class="tb-btn"
               title="Bilderliste neu laden"
+              aria-label="Bilderliste neu laden"
               @click="refreshImages()"
             >
-              ⟳
+              <ToolbarIcon name="refresh" />
             </button>
             <label
               v-if="!stripCollapsed"
@@ -225,12 +292,19 @@
                 alt=""
                 draggable="false"
               />
-              <span v-else class="image-tile-blank" aria-hidden="true">🖼</span>
-              <span v-if="image.used" class="image-tile-badge" aria-label="im Dokument verwendet">
-                ✓
+              <span v-else class="image-tile-blank" aria-hidden="true">
+                <ToolbarIcon name="image" />
+              </span>
+              <span
+                v-if="image.used"
+                class="image-tile-badge"
+                role="img"
+                aria-label="im Dokument verwendet"
+              >
+                <ToolbarIcon name="check" />
               </span>
               <span v-else-if="!image.supported" class="image-tile-badge warn" aria-hidden="true">
-                !
+                <ToolbarIcon name="warning" />
               </span>
               <span class="image-tile-name">{{ image.name }}</span>
             </button>
@@ -245,7 +319,14 @@
       <div
         v-show="!viewMode"
         class="pane-divider"
-        title="Teilung anpassen"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Teilung anpassen"
+        :aria-valuenow="Math.round(editorPct)"
+        tabindex="0"
+        title="Teilung anpassen (Pfeiltasten links/rechts)"
+        @keydown.left.prevent="nudgeDivider(-2)"
+        @keydown.right.prevent="nudgeDivider(2)"
         @pointerdown="onDividerDown"
         @pointermove="onDividerMove"
         @pointerup="onDividerUp"
@@ -262,9 +343,23 @@
           </span>
         </div>
         <div class="preview-zoom" role="group" aria-label="Vorschau-Zoom">
-          <button type="button" title="Verkleinern" @click="zoomPreview(-1)">−</button>
+          <button
+            type="button"
+            title="Verkleinern"
+            aria-label="Vorschau verkleinern"
+            @click="zoomPreview(-1)"
+          >
+            <ToolbarIcon name="zoomOut" />
+          </button>
           <span>{{ Math.round(previewZoom * 100) }}%</span>
-          <button type="button" title="Vergrößern" @click="zoomPreview(1)">+</button>
+          <button
+            type="button"
+            title="Vergrößern"
+            aria-label="Vorschau vergrößern"
+            @click="zoomPreview(1)"
+          >
+            <ToolbarIcon name="zoomIn" />
+          </button>
         </div>
         <div ref="previewElement" class="typst-preview" :style="previewStyle" />
       </div>
@@ -288,7 +383,7 @@
         <div class="about-dialog help-dialog" role="dialog" aria-label="Kurzhilfe zu den Bausteinen">
           <h2>Bausteine für Arbeitsanweisungen</h2>
           <p>
-            Über „Einfügen“ kommt ein Baustein unter den Absatz, in dem die Schreibmarke steht. Der
+            Über „Baustein“ kommt ein Baustein unter den Absatz, in dem die Schreibmarke steht. Der
             markierte Platzhalter wird direkt überschrieben; Text steht immer zwischen eckigen
             Klammern.
           </p>
@@ -365,10 +460,16 @@ import {basicSetup} from 'codemirror';
 import {EditorView, keymap} from '@codemirror/view';
 import {EditorState, StateEffect, StateField, type Text} from '@codemirror/state';
 import {indentWithTab, redo, undo} from '@codemirror/commands';
-import {ensureSyntaxTree, LanguageSupport} from '@codemirror/language';
+import {
+  defaultHighlightStyle,
+  ensureSyntaxTree,
+  type HighlightStyle,
+  LanguageSupport,
+} from '@codemirror/language';
 import {type Diagnostic, linter, lintGutter} from '@codemirror/lint';
-import {typst_lezer, typstLezerLinter} from 'codemirror-lang-typst/lezer';
+import {typst_lezer, typstLezerLinter, TypstHighlightSytle} from 'codemirror-lang-typst/lezer';
 import type {Resource, SpaceResource} from '@opencloud-eu/web-client';
+import ToolbarIcon from './ToolbarIcon.vue';
 import {FontLibrary, SPACE_FONT_FOLDER, STARTUP_FONTS, unknownFontFamilies} from './fonts';
 import {type FolderEntry, ocContext} from './ocContext';
 import {
@@ -839,6 +940,21 @@ function typstLanguage(): LanguageSupport {
   return new LanguageSupport(support.language, extensions as never);
 }
 
+// The highlight styles are made for a white background. Mixing each colour
+// with the text colour of the theme keeps the hues and stays readable on the
+// dark surface as well.
+function themedSyntaxColours(style: HighlightStyle): Record<string, {color: string}> {
+  const rules: Record<string, {color: string}> = {};
+  for (const spec of style.specs) {
+    const name = style.style(Array.isArray(spec.tag) ? spec.tag : [spec.tag]);
+    if (!name || typeof spec.color !== 'string') continue;
+    for (const cls of name.split(' ')) {
+      rules[`.${cls}`] = {color: `color-mix(in srgb, ${spec.color} 60%, var(--te-text))`};
+    }
+  }
+  return rules;
+}
+
 /** Files changed elsewhere in OpenCloud while the user was away. */
 async function onWindowFocus(): Promise<void> {
   if (destroyed || !projectFiles || !ocContext.readFile || !props.space) return;
@@ -1295,6 +1411,14 @@ function onEditorImages(event: ClipboardEvent | DragEvent, view: EditorView): bo
 // --- Work instructions: template in the space, building blocks, new document --
 
 const insertMenuOpen = ref(false);
+const insertToggle = ref<HTMLButtonElement>();
+
+/** Escape closes the block menu and hands the focus back to its button. */
+function closeInsertMenu(): void {
+  if (!insertMenuOpen.value) return;
+  insertMenuOpen.value = false;
+  insertToggle.value?.focus();
+}
 const helpOpen = ref(false);
 const photoInput = ref<HTMLInputElement>();
 
@@ -1483,6 +1607,11 @@ function zoomPreview(direction: number): void {
   previewZoom.value = Math.min(3, Math.max(0.4, Math.round(next * 100) / 100));
 }
 
+/** Keyboard counterpart of dragging the divider. */
+function nudgeDivider(step: number): void {
+  editorPct.value = Math.min(80, Math.max(20, editorPct.value + step));
+}
+
 function onDividerDown(event: PointerEvent): void {
   dividerPointer = event.pointerId;
   (event.target as HTMLElement).setPointerCapture(event.pointerId);
@@ -1601,9 +1730,39 @@ onMounted(() => {
             scheduleEmit();
           }
         }),
+        // Colours come from the OpenCloud theme (see --te-* in the style
+        // block), so the editor follows the light and the dark mode.
         EditorView.theme({
-          '&': {height: '100%', fontSize: '13px'},
+          '&': {
+            height: '100%',
+            fontSize: '13px',
+            color: 'var(--te-text)',
+            backgroundColor: 'var(--te-field-bg)',
+          },
           '.cm-scroller': {overflow: 'auto', fontFamily: "'DejaVu Sans Mono', monospace"},
+          '.cm-content': {caretColor: 'var(--te-text)'},
+          '.cm-cursor, .cm-dropCursor': {borderLeftColor: 'var(--te-text)'},
+          '.cm-gutters': {
+            backgroundColor: 'var(--te-bg)',
+            color: 'var(--te-muted)',
+            borderRight: '1px solid var(--te-border)',
+          },
+          '.cm-activeLine': {backgroundColor: 'var(--te-active-line)'},
+          '.cm-activeLineGutter': {backgroundColor: 'var(--te-hover)', color: 'var(--te-text)'},
+          '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground':
+            {backgroundColor: 'var(--te-selection)'},
+          '.cm-tooltip': {
+            border: '1px solid var(--te-border)',
+            backgroundColor: 'var(--te-bg)',
+            color: 'var(--te-text)',
+          },
+          '.cm-tooltip-autocomplete ul li[aria-selected]': {
+            backgroundColor: 'var(--te-accent)',
+            color: 'var(--te-on-accent)',
+          },
+          '.cm-panels': {backgroundColor: 'var(--te-bg)', color: 'var(--te-text)'},
+          ...themedSyntaxColours(defaultHighlightStyle),
+          ...themedSyntaxColours(TypstHighlightSytle),
         }),
       ],
     }),
@@ -1639,60 +1798,67 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+/* Colours, font and radii come from the OpenCloud theme, so the light and
+   the dark mode follow the host. The fallbacks are the light defaults of the
+   design system and only apply outside OpenCloud. */
 .typst-editor {
-  --toolbar-bg: #f9f9fa;
-  --toolbar-border: #b6b6b8;
-  --toolbar-text: #2a2a2e;
-  --toolbar-muted: #6f6f77;
-  --button-hover: #dddedf;
-  --field-bg: #ffffff;
-  --field-border: #8f8f9d;
-  --accent: #239dad;
-  --body-bg: #d4d4d7;
-  --error-bg: #fdecea;
-  --error-border: #f2b8b5;
-  --error-text: #8c1d18;
+  --te-bg: var(--oc-role-surface-container, #f6f8fa);
+  --te-border: var(--oc-role-outline-variant, #bfc8cc);
+  --te-text: var(--oc-role-on-surface, #191c1d);
+  --te-muted: var(--oc-role-on-surface-variant, #40484c);
+  --te-hover: var(--oc-role-surface-container-highest, #eceef0);
+  --te-field-bg: var(--oc-role-surface, #ffffff);
+  --te-field-border: var(--oc-role-outline, #70787c);
+  --te-accent: var(--oc-role-secondary, #20434f);
+  --te-on-accent: var(--oc-role-on-secondary, #ffffff);
+  --te-selection: var(--oc-role-secondary-container, #cfe6f1);
+  --te-active-line: color-mix(in srgb, var(--te-text) 6%, transparent);
+  --te-body-bg: var(--oc-role-surface-dim, #d8dadc);
+  --te-error: var(--oc-role-error, #ba1a1a);
+  --te-on-error: var(--oc-role-on-error, #ffffff);
+  --te-error-bg: var(--oc-role-error-container, #ffdad6);
+  --te-error-border: var(--oc-role-error, #ba1a1a);
+  --te-error-text: var(--oc-role-on-error-container, #410002);
+  --te-radius: var(--radius-sm, 0.25rem);
+  --te-radius-lg: var(--radius-lg, 0.5rem);
+  --te-shadow: 0 4px 16px color-mix(in srgb, var(--oc-role-shadow, #000000) 25%, transparent);
 
-  color-scheme: light;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100%;
   min-height: 0;
-  background: var(--body-bg);
-  font-family: system-ui, sans-serif;
+  background: var(--te-body-bg);
+  color: var(--te-text);
+  font-family: var(--oc-font-family, system-ui, sans-serif);
 }
 
-@media (prefers-color-scheme: dark) {
-  .typst-editor {
-    --toolbar-bg: #38383d;
-    --toolbar-border: #0c0c0d;
-    --toolbar-text: #f9f9fa;
-    --toolbar-muted: #b1b1b9;
-    --button-hover: #4a4a4f;
-    --field-bg: #2a2a2e;
-    --field-border: #8f8f9d;
-    --body-bg: #2a2a2e;
-    color-scheme: dark;
-  }
+.typst-editor button {
+  font-family: inherit;
+}
+
+.typst-editor :focus-visible {
+  outline: 2px solid var(--te-accent);
+  outline-offset: 1px;
 }
 
 .toolbar {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 4px 8px;
   flex-wrap: wrap;
   min-height: 40px;
   padding: 4px 10px;
-  background: var(--toolbar-bg);
-  border-bottom: 1px solid var(--toolbar-border);
-  color: var(--toolbar-text);
-  font-size: 13px;
+  background: var(--te-bg);
+  border-bottom: 1px solid var(--te-border);
+  color: var(--te-text);
+  font-size: var(--oc-font-size, 0.875rem);
 }
 
 .app-label {
   font-weight: 600;
-  color: var(--accent);
+  color: var(--te-accent);
 }
 
 .toolbar-group {
@@ -1701,35 +1867,27 @@ onBeforeUnmount(() => {
   gap: 2px;
 }
 
+/* A hairline between neighbouring groups instead of separator elements. */
+.toolbar-group + .toolbar-group {
+  padding-left: 8px;
+  border-left: 1px solid var(--te-border);
+}
+
 .tb-btn {
   display: grid;
   place-items: center;
-  min-width: 28px;
-  height: 28px;
+  min-width: 32px;
+  height: 32px;
   padding: 0 4px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--te-radius);
   background: transparent;
-  color: var(--toolbar-text);
-  font-size: 14px;
+  color: var(--te-text);
   cursor: pointer;
 }
 
 .tb-btn:hover:enabled {
-  background: var(--button-hover);
-}
-
-.tb-btn.bold {
-  font-weight: 700;
-}
-
-.tb-btn.italic {
-  font-style: italic;
-}
-
-.tb-btn.mono {
-  font-family: ui-monospace, monospace;
-  font-size: 12px;
+  background: var(--te-hover);
 }
 
 .insert-group {
@@ -1752,25 +1910,25 @@ onBeforeUnmount(() => {
   min-width: 200px;
   margin-top: 4px;
   padding: 4px;
-  border: 1px solid var(--toolbar-border);
-  border-radius: 6px;
-  background: var(--toolbar-bg);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--te-border);
+  border-radius: var(--te-radius-lg);
+  background: var(--te-bg);
+  box-shadow: var(--te-shadow);
 }
 
 .insert-menu button {
   padding: 5px 10px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--te-radius);
   background: transparent;
-  color: var(--toolbar-text);
+  color: var(--te-text);
   font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
 
 .insert-menu button:hover:enabled {
-  background: var(--button-hover);
+  background: var(--te-hover);
 }
 
 .insert-menu button:disabled {
@@ -1778,38 +1936,78 @@ onBeforeUnmount(() => {
   cursor: default;
 }
 
-.separator {
-  width: 1px;
-  height: 20px;
-  background: var(--toolbar-border);
-}
-
 .spacer {
   flex: 1;
 }
 
 .status-hint {
-  color: var(--toolbar-muted);
+  color: var(--te-muted);
   font-size: 12px;
   white-space: nowrap;
 }
 
 .status-hint.error {
-  color: #c50042;
+  color: var(--te-error);
 }
 
 .tb-btn-text {
-  padding: 4px 12px;
-  border: 1px solid var(--field-border);
-  border-radius: 4px;
-  background: var(--field-bg);
-  color: var(--toolbar-text);
-  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--te-field-border);
+  border-radius: var(--te-radius);
+  background: var(--te-field-bg);
+  color: var(--te-text);
+  font-size: inherit;
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .tb-btn-text:hover:enabled {
-  background: var(--button-hover);
+  background: var(--te-hover);
+}
+
+.tb-btn-text.primary {
+  border-color: var(--te-accent);
+  background: var(--te-accent);
+  color: var(--te-on-accent);
+}
+
+.tb-btn-text.primary:hover:enabled {
+  background: color-mix(in srgb, var(--te-accent) 85%, var(--te-on-accent));
+}
+
+.tb-caret {
+  width: 14px;
+  height: 14px;
+  margin: 0 -4px;
+}
+
+/* Narrow container (tablet, or OpenCloud with an open sidebar): labelled
+   buttons keep only their icon; the label stays readable for screenreaders
+   next to the aria-label. */
+@container (max-width: 900px) {
+  .tb-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .tb-btn-text {
+    position: relative;
+    padding: 0 6px;
+  }
+
+  .status-hint {
+    max-width: 14em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 .tb-btn-text:disabled {
@@ -1830,7 +2028,7 @@ onBeforeUnmount(() => {
   flex: 0 0 50%;
   min-width: 0;
   overflow: hidden;
-  background: var(--field-bg);
+  background: var(--te-field-bg);
 }
 
 .editor-host {
@@ -1840,26 +2038,27 @@ onBeforeUnmount(() => {
 
 .image-strip {
   flex: 0 0 auto;
-  border-top: 1px solid var(--toolbar-border);
-  background: var(--toolbar-bg);
-  color: var(--toolbar-text);
+  border-top: 1px solid var(--te-border);
+  background: var(--te-bg);
+  color: var(--te-text);
   font-size: 12px;
 }
 
 .image-strip-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 0 6px;
   padding: 2px 8px;
 }
 
 .image-strip-folder {
-  color: var(--toolbar-muted);
+  color: var(--te-muted);
   font-family: ui-monospace, monospace;
 }
 
 .image-strip-count {
-  color: var(--toolbar-muted);
+  color: var(--te-muted);
 }
 
 .image-strip-option {
@@ -1880,7 +2079,7 @@ onBeforeUnmount(() => {
 .image-strip-empty {
   margin: 0;
   padding: 2px 8px 8px;
-  color: var(--toolbar-muted);
+  color: var(--te-muted);
 }
 
 .image-tile {
@@ -1892,20 +2091,20 @@ onBeforeUnmount(() => {
   gap: 2px;
   width: 96px;
   padding: 3px;
-  border: 1px solid var(--toolbar-border);
-  border-radius: 4px;
-  background: var(--field-bg);
+  border: 1px solid var(--te-border);
+  border-radius: var(--te-radius);
+  background: var(--te-field-bg);
   color: inherit;
   font-size: 11px;
   cursor: pointer;
 }
 
 .image-tile:hover {
-  border-color: var(--accent);
+  border-color: var(--te-accent);
 }
 
 .image-tile.used {
-  border-color: var(--accent);
+  border-color: var(--te-accent);
 }
 
 .image-tile.unsupported {
@@ -1919,7 +2118,22 @@ onBeforeUnmount(() => {
   width: 88px;
   height: 60px;
   object-fit: contain;
-  font-size: 22px;
+  color: var(--te-muted);
+}
+
+.image-tile-blank .te-icon {
+  width: 24px;
+  height: 24px;
+}
+
+.image-tile-badge .te-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.image-strip .tb-btn {
+  min-width: 24px;
+  height: 24px;
 }
 
 .image-tile-name {
@@ -1938,13 +2152,14 @@ onBeforeUnmount(() => {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: var(--accent);
-  color: #ffffff;
+  background: var(--te-accent);
+  color: var(--te-on-accent);
   font-size: 11px;
 }
 
 .image-tile-badge.warn {
-  background: #c50042;
+  background: var(--te-error);
+  color: var(--te-on-error);
 }
 
 .editor-host :deep(.cm-editor) {
@@ -1954,12 +2169,13 @@ onBeforeUnmount(() => {
 .pane-divider {
   flex: 0 0 5px;
   cursor: col-resize;
-  background: var(--toolbar-border);
+  background: var(--te-border);
   touch-action: none;
 }
 
-.pane-divider:hover {
-  background: var(--accent);
+.pane-divider:hover,
+.pane-divider:focus-visible {
+  background: var(--te-accent);
 }
 
 .preview-pane {
@@ -1967,7 +2183,7 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   min-width: 0;
   overflow: auto;
-  background: var(--body-bg);
+  background: var(--te-body-bg);
 }
 
 .boot-hint {
@@ -1978,23 +2194,23 @@ onBeforeUnmount(() => {
   max-width: 340px;
   margin: 15vh auto 0;
   padding: 16px;
-  border: 1px solid var(--toolbar-border);
-  border-radius: 8px;
-  background: var(--toolbar-bg);
-  color: var(--toolbar-muted);
+  border: 1px solid var(--te-border);
+  border-radius: var(--te-radius-lg);
+  background: var(--te-bg);
+  color: var(--te-muted);
   font-size: 13px;
   text-align: center;
 }
 
 .boot-hint strong {
-  color: var(--toolbar-text);
+  color: var(--te-text);
 }
 
 .boot-spinner {
   width: 22px;
   height: 22px;
-  border: 3px solid var(--toolbar-border);
-  border-top-color: var(--accent);
+  border: 3px solid var(--te-border);
+  border-top-color: var(--te-accent);
   border-radius: 50%;
   animation: typst-spin 0.9s linear infinite;
 }
@@ -2016,27 +2232,34 @@ onBeforeUnmount(() => {
   margin-left: auto;
   margin-right: 12px;
   padding: 2px 6px;
-  border: 1px solid var(--toolbar-border);
-  border-radius: 6px;
-  background: var(--toolbar-bg);
-  color: var(--toolbar-text);
+  border: 1px solid var(--te-border);
+  border-radius: var(--te-radius-lg);
+  background: var(--te-bg);
+  color: var(--te-text);
   font-size: 12px;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
 }
 
 .preview-zoom button {
-  width: 22px;
-  height: 22px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--te-radius);
   background: transparent;
   color: inherit;
-  font-size: 14px;
   cursor: pointer;
 }
 
+.preview-zoom .te-icon {
+  width: 16px;
+  height: 16px;
+}
+
 .preview-zoom button:hover {
-  background: var(--button-hover);
+  background: var(--te-hover);
 }
 
 .typst-preview {
@@ -2058,10 +2281,10 @@ onBeforeUnmount(() => {
   z-index: 5;
   margin: 8px 16px 0;
   padding: 8px 12px;
-  border: 1px solid var(--error-border);
-  border-radius: 6px;
-  background: var(--error-bg);
-  color: var(--error-text);
+  border: 1px solid var(--te-error-border);
+  border-radius: var(--te-radius-lg);
+  background: var(--te-error-bg);
+  color: var(--te-error-text);
   font-family: 'DejaVu Sans Mono', monospace;
   font-size: 12px;
   white-space: pre-wrap;
@@ -2074,18 +2297,18 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.25);
+  background: color-mix(in srgb, var(--oc-role-scrim, #000000) 35%, transparent);
 }
 
 .about-dialog {
   margin-top: 12vh;
   width: min(360px, 90%);
   padding: 14px 16px;
-  border: 1px solid var(--toolbar-border);
-  border-radius: 8px;
-  background: var(--toolbar-bg);
-  color: var(--toolbar-text);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--te-border);
+  border-radius: var(--te-radius-lg);
+  background: var(--te-bg);
+  color: var(--te-text);
+  box-shadow: var(--te-shadow);
   font-size: 13px;
 }
 
@@ -2102,7 +2325,7 @@ onBeforeUnmount(() => {
 }
 
 .about-dialog dt {
-  color: var(--toolbar-muted);
+  color: var(--te-muted);
 }
 
 .about-dialog dd {
@@ -2149,14 +2372,14 @@ onBeforeUnmount(() => {
 }
 
 .help-dialog .help-list dt {
-  color: var(--toolbar-text);
+  color: var(--te-text);
   font-weight: 600;
 }
 
 .help-dialog .help-list code {
   display: block;
   margin-top: 2px;
-  color: var(--toolbar-muted);
+  color: var(--te-muted);
 }
 
 .new-dialog {
@@ -2168,17 +2391,17 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 2px;
   margin-bottom: 8px;
-  color: var(--toolbar-muted);
+  color: var(--te-muted);
   font-size: 12px;
 }
 
 .new-dialog input,
 .new-dialog select {
   padding: 4px 6px;
-  border: 1px solid var(--field-border);
-  border-radius: 4px;
-  background: var(--field-bg);
-  color: var(--toolbar-text);
+  border: 1px solid var(--te-field-border);
+  border-radius: var(--te-radius);
+  background: var(--te-field-bg);
+  color: var(--te-text);
   font-size: 13px;
 }
 
@@ -2188,20 +2411,20 @@ onBeforeUnmount(() => {
 }
 
 .new-dialog-error {
-  color: #c50042;
+  color: var(--te-error);
 }
 
 .about-actions button {
   padding: 4px 12px;
-  border: 1px solid var(--field-border);
-  border-radius: 4px;
-  background: var(--field-bg);
-  color: var(--toolbar-text);
+  border: 1px solid var(--te-field-border);
+  border-radius: var(--te-radius);
+  background: var(--te-field-bg);
+  color: var(--te-text);
   font-size: 13px;
   cursor: pointer;
 }
 
 .about-actions button:hover {
-  background: var(--button-hover);
+  background: var(--te-hover);
 }
 </style>
