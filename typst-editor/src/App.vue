@@ -1518,6 +1518,8 @@ function openNewDocument(): void {
   const stem = (parts.pop() ?? '').replace(/\.typ$/i, '');
   if (parts.at(-1) === stem) parts.pop();
   newDoc.ordner = `/${parts.join('/')}`;
+  // The author is the logged-in user until something else was entered.
+  if (!newDoc.erstellt.trim()) newDoc.erstellt = ocContext.userName?.() ?? '';
   newDoc.error = '';
   newDoc.open = true;
 }

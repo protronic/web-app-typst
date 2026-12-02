@@ -44,7 +44,8 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
     `../examples/vorlagen/` dort an (beim Anlegen einer Anweisung und sobald
     ein Dokument sie einbindet). Eine vorhandene Vorlage wird nie
     überschrieben.
-  - „Neu aus Vorlage“ fragt Art, Dokument-Nr., Titel und Ersteller ab und legt
+  - „Neu aus Vorlage“ fragt Art, Dokument-Nr., Titel und Ersteller ab (der
+    Ersteller ist mit dem Namen aus der OpenCloud-Anmeldung vorbelegt) und legt
     einen Ordner für die Anweisung an, darin das Dokument mit ausgefülltem
     Kopf und den Ordner `bilder/`. Das neue Dokument öffnet sich zum Schreiben.
   - „Baustein“ (Gruppe „Einfügen“ der Leiste) setzt Bausteine unter das Element, in dem die Schreibmarke

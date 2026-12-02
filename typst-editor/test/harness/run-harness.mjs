@@ -570,6 +570,10 @@ try {
   // 6g. New from template: a folder for the instruction with the document
   // (head filled in) and bilder/; it opens ready for writing.
   await page.click('button:has-text("Neu aus Vorlage")');
+  check(
+    (await page.inputValue('.new-dialog input[name="erstellt"]')) === 'Erika Beispiel',
+    'the author should be preset with the logged-in user',
+  );
   await page.fill('.new-dialog input[name="nummer"]', 'AA-007');
   await page.fill('.new-dialog input[name="titel"]', 'Lüfter tauschen');
   await page.fill('.new-dialog input[name="erstellt"]', 'M. Muster');
@@ -612,6 +616,10 @@ try {
   );
   // Creating the same instruction again is refused, nothing is overwritten.
   await page.click('button:has-text("Neu aus Vorlage")');
+  check(
+    (await page.inputValue('.new-dialog input[name="erstellt"]')) === 'M. Muster',
+    'an author entered by hand should stay',
+  );
   await page.fill('.new-dialog input[name="nummer"]', 'AA-007');
   await page.fill('.new-dialog input[name="titel"]', 'Lüfter tauschen');
   await page.click('.new-dialog button:has-text("Anlegen")');

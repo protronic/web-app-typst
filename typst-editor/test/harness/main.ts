@@ -102,6 +102,9 @@ ocContext.loadThumbnail = async (_space, entry) => {
   );
 };
 
+// Mocks the logged-in user: "Neu aus Vorlage" takes the author from it.
+ocContext.userName = () => 'Erika Beispiel';
+
 // Mocks the OpenCloud WebDAV bridge: the PDF export must land here.
 ocContext.savePdf = async (_space, path, content) => {
   window.__harness.pdfSaves.push({
