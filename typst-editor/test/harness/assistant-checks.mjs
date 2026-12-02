@@ -359,6 +359,88 @@ export async function checkAssistant(browser, check) {
   );
   await page.click(ai('discard'));
 
+  // A12c. A file from OpenCloud as context: the file dialog opens only on
+  // the button, the chosen file is shown, editable and can be left out; the
+  // request carries exactly what the dialog shows. Images and PDFs go along
+  // as blocks of their own.
+  await page.evaluate(() => {
+    window.__files.set('/alt/anleitung.md', '# Montage\n\n1. Deckel **fest** aufsetzen.\n');
+    window.__files.set('/alt/pruefung.pdf', new TextEncoder().encode('%PDF-1.4 harness').buffer);
+    window.__files.set('/alt/brief.docx', 'PK');
+  });
+  const picks = () => page.evaluate(() => window.__harness.picks.length);
+  await review('korrigieren');
+  check((await picks()) === 0, 'the file dialog should not open by itself');
+  check((await page.locator(ai('file')).count()) === 0, 'no file should go along unasked');
+  await page.click(ai('add-file'));
+  check((await picks()) === 1 && (await page.locator(ai('file')).count()) === 0, 'closing the file dialog should add nothing');
+  await page.evaluate(() => (window.__pick = '/alt/anleitung.md'));
+  await page.click(ai('add-file'));
+  await page.waitForSelector(ai('file-text'));
+  check((await page.inputValue(ai('file-text'))).startsWith('# Montage'), 'the content of the chosen file should be shown');
+  check((await page.textContent(ai('hints'))).includes('anleitung.md'), 'the hints should name the file that goes along');
+  await page.fill(ai('file-text'), '# Montage\n\n1. Deckel aufsetzen, Kontakt: lager@example.org\n');
+  check((await page.textContent(ai('hints'))).includes('lager@example.org'), 'hints should cover the content of files');
+  await page.uncheck(`${ai('file')} input`);
+  check(!(await page.textContent(ai('request'))).includes('lager@example.org'), 'a file left out should not be sent');
+  await page.check(`${ai('file')} input`);
+  for (const path of ['/alt/pruefung.pdf', '/bilder/foto.png', '/alt/brief.docx']) {
+    await page.evaluate((chosen) => (window.__pick = chosen), path);
+    await page.click(ai('add-file'));
+  }
+  await page.waitForFunction(
+    (selector) => {
+      const text = document.querySelector(selector)?.textContent ?? '';
+      return text.includes('"document"') && text.includes('"image"');
+    },
+    ai('request'),
+  );
+  check(
+    /brief\.docx\s+\(dieses Format kann nicht mitgesendet werden\)/.test(await page.textContent(ai('files'))),
+    'a format that cannot be read should be named and not sent',
+  );
+  const shownWithFiles = await page.textContent(ai('request'));
+  const sentBefore = sent(await gateway()).length;
+  await gateway('POST', {text: 'Antwort.'});
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('result'), {timeout: 15000});
+  state = await gateway();
+  const withFiles = sent(state).at(-1).body;
+  const fileBlocks = withFiles.messages[0].content;
+  check(sent(state).length === sentBefore + 1, 'files should go along with the one request of "Senden"');
+  check(
+    Array.isArray(fileBlocks) &&
+      fileBlocks.map((block) => block.type).join() === 'image,document,text' &&
+      fileBlocks[1].source.media_type === 'application/pdf' &&
+      atob(fileBlocks[1].source.data) === '%PDF-1.4 harness' &&
+      fileBlocks[2].text.includes('<datei name="anleitung.md">\n# Montage\n\n1. Deckel aufsetzen, Kontakt: lager@example.org\n\n</datei>') &&
+      !JSON.stringify(withFiles).includes('brief.docx'),
+    `the request should carry the files as shown, got ${JSON.stringify(fileBlocks).slice(0, 400)}`,
+  );
+  const shortened = (key, value) =>
+    key === 'data' && typeof value === 'string' ? `(Dateidaten, ${value.length} Zeichen Base64)` : value;
+  check(
+    stable(JSON.parse(shownWithFiles)) === stable(JSON.parse(JSON.stringify(withFiles, shortened))),
+    'with files the request should be what the dialog showed',
+  );
+  await page.click(ai('discard'));
+
+  // A12d. "Datei nach Typst umwandeln" starts with the file dialog and
+  // inserts at the cursor; still nothing is sent before "Senden".
+  await page.evaluate(() => (window.__pick = '/alt/anleitung.md'));
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.click('[data-action="umwandeln"]');
+  await page.waitForSelector(ai('file-text'));
+  check(
+    (await page.locator(ai('excerpt')).count()) === 0 && (await page.textContent(ai('request'))).includes('# Montage'),
+    'converting a file should take the file along and no excerpt',
+  );
+  await page.waitForTimeout(300);
+  check(sent(await gateway()).length === sentBefore + 1, 'choosing a file should send nothing');
+  await page.click(ai('cancel'));
+  await page.evaluate(() => (window.__pick = undefined));
+
   // A13. The log lists every request of the session with its exact text.
   state = await gateway();
   const posts = state.log.filter((entry) => entry.method === 'POST').length;

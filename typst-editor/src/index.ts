@@ -2,14 +2,19 @@ import {
   type ApplicationInformation,
   AppWrapperRoute,
   defineWebApplication,
+  FilePickerModal,
   ImageDimension,
   useClientService,
   usePreviewService,
   useAuthStore,
+  useFolderLink,
+  useGetMatchingSpace,
+  useModals,
   useRouter,
   useUserStore,
 } from '@opencloud-eu/web-pkg';
 import type {Resource} from '@opencloud-eu/web-client';
+import {markRaw} from 'vue';
 import {useGettext} from 'vue3-gettext';
 import App from './App.vue';
 import {configureAssistant} from './assistant';
@@ -186,6 +191,49 @@ export default defineWebApplication({
         userStore.user?.displayName || userStore.user?.onPremisesSamAccountName || '';
     } catch {
       ocContext.userName = undefined;
+    }
+
+    try {
+      // Assistant: a file of OpenCloud as context for a request. This is the
+      // host's own file dialog (FilePickerModal, as behind "Öffnen" in the
+      // file menu of the editors); the chosen file is read over WebDAV.
+      const clientService = useClientService();
+      const {dispatchModal} = useModals();
+      const {getParentFolderLink} = useFolderLink();
+      const {getMatchingSpace} = useGetMatchingSpace();
+      ocContext.pickFile = (resource, fileTypes, onPicked) => {
+        if (!resource) return;
+        dispatchModal({
+          elementClass: 'file-picker-modal',
+          title: $gettext('Datei für den Assistenten wählen'),
+          customComponent: markRaw(FilePickerModal),
+          hideActions: true,
+          focusTrapInitial: false,
+          customComponentAttrs: () => ({
+            allowedFileTypes: fileTypes,
+            parentFolderLink: getParentFolderLink(resource),
+            callbackFn: ({resource: picked}: {resource: Resource}) => {
+              onPicked({
+                name: picked.name ?? '',
+                path: picked.path ?? '',
+                size: Number(picked.size ?? 0) || 0,
+                read: async () => {
+                  const space = getMatchingSpace(picked);
+                  if (!space) throw new Error('Space nicht gefunden');
+                  const response = await clientService.webdav.getFileContents(
+                    space,
+                    {path: picked.path, fileId: picked.fileId},
+                    {responseType: 'arraybuffer', noCache: true},
+                  );
+                  return response.body as ArrayBuffer;
+                },
+              });
+            },
+          }),
+        });
+      };
+    } catch {
+      ocContext.pickFile = undefined;
     }
 
     const routes = [

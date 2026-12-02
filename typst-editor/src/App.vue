@@ -407,6 +407,7 @@
         :check-source="checkSource"
         :apply-change="applyAssistantChange"
         :read-image="readAssistantImage"
+        :pick-file="pickAssistantFile"
         @close="assistantOpen = false"
       />
       <div v-if="aboutOpen" class="about-backdrop" @pointerdown.self="aboutOpen = false">
@@ -519,7 +520,7 @@ import AssistantPanel, {type AssistantContext, type AssistantDiagnostic} from '.
 import ToolbarIcon from './ToolbarIcon.vue';
 import {assistantConfigured, loadTargets} from './assistant';
 import {FontLibrary, SPACE_FONT_FOLDER, STARTUP_FONTS, unknownFontFamilies} from './fonts';
-import {type FolderEntry, ocContext} from './ocContext';
+import {type FolderEntry, ocContext, type PickedFile} from './ocContext';
 import {
   downscaleImage,
   IMAGE_FOLDER,
@@ -1786,6 +1787,12 @@ function applyAssistantChange(from: number, to: number, expected: string, insert
   editorView.focus();
   return true;
 }
+
+/** OpenCloud's file dialog, for a file that goes along with a request (only inside OpenCloud). */
+const pickAssistantFile = ocContext.pickFile
+  ? (fileTypes: string[], onPicked: (file: PickedFile) => void): void =>
+      ocContext.pickFile?.(props.resource, fileTypes, onPicked)
+  : undefined;
 
 /** An image by its path as written in the document, for a request that takes it along. */
 async function readAssistantImage(path: string): Promise<ArrayBuffer> {

@@ -1,4 +1,4 @@
-import type {SpaceResource} from '@opencloud-eu/web-client';
+import type {Resource, SpaceResource} from '@opencloud-eu/web-client';
 
 type SavePdfFn = (space: SpaceResource, path: string, content: ArrayBuffer) => Promise<void>;
 
@@ -49,6 +49,18 @@ type LoadThumbnailFn = (space: SpaceResource, entry: FolderEntry) => Promise<str
 type OnFilesChangedFn = (callback: () => void) => () => void;
 /** userName is the display name of the logged-in user ("" when unknown). */
 type UserNameFn = () => string;
+/** A file chosen in OpenCloud's file dialog; `read` loads its content. */
+export type PickedFile = {name: string; path: string; size: number; read: () => Promise<ArrayBuffer>};
+/**
+ * pickFile opens OpenCloud's own file dialog (the one behind "Öffnen" in the
+ * file menu of an editor) in the folder of the open document. `onPicked` is
+ * called with the chosen file; closing the dialog calls nothing.
+ */
+type PickFileFn = (
+  resource: Resource | undefined,
+  fileTypes: string[],
+  onPicked: (file: PickedFile) => void,
+) => void;
 
 export const ocContext: {
   savePdf?: SavePdfFn;
@@ -60,4 +72,5 @@ export const ocContext: {
   loadThumbnail?: LoadThumbnailFn;
   onFilesChanged?: OnFilesChangedFn;
   userName?: UserNameFn;
+  pickFile?: PickFileFn;
 } = {};
