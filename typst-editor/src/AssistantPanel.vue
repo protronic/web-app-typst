@@ -64,12 +64,23 @@
         <strong>Antwort von {{ targetInfo(run.target).label }} läuft …</strong>
         <button type="button" class="ai-btn" data-ai="abort" @click="abortRun">Abbrechen</button>
       </div>
+      <p v-if="run.searches.length" class="ai-muted" data-ai="searching">
+        Sucht im Internet<template v-if="run.searches.at(-1)">: {{ run.searches.at(-1) }}</template>
+      </p>
       <pre class="ai-stream" data-ai="stream" aria-live="polite">{{ run.text }}</pre>
     </section>
 
     <section v-else-if="result" class="ai-answer" data-ai="result" aria-label="Antwort">
       <p v-if="result.stopWarning" class="ai-warning" data-ai="stop-warning" role="alert">{{ result.stopWarning }}</p>
       <p v-if="result.note" class="ai-note" data-ai="note">{{ result.note }}</p>
+      <div v-if="result.sources.length" class="ai-sources" data-ai="sources">
+        Quellen der Recherche:
+        <ul>
+          <li v-for="source in result.sources" :key="source.url">
+            <a :href="source.url" target="_blank" rel="noopener noreferrer">{{ source.title }}</a>
+          </li>
+        </ul>
+      </div>
       <template v-if="result.proposal !== undefined">
         <p v-if="result.checking" class="ai-muted">Der Vorschlag wird geprüft …</p>
         <div v-else-if="result.compileErrors.length" class="ai-warning" data-ai="compile-warning" role="alert">
@@ -144,6 +155,13 @@
           </select>
         </label>
         <p class="ai-place" data-ai="review-place">{{ targetInfo(draft.target).place }}</p>
+        <label v-if="searchAvailable && draft.target === SEARCH_TARGET" class="ai-check ai-search">
+          <input v-model="draft.search" type="checkbox" data-ai="search" />
+          <span>
+            Im Internet recherchieren. Mistral sucht dann mit Begriffen aus der Anfrage im Internet und nennt seine
+            Quellen; die Suche berechnet Mistral zusätzlich.
+          </span>
+        </label>
 
         <label>
           Anweisung
@@ -326,6 +344,7 @@
             {{ draftAttachments ? 'für den Text (geschätzt, ohne die Anhänge: Bilder zählt ein Ziel nach Größe, PDF nach Seiten)' : '(geschätzt)' }}</template>.
           Die Antwort ist auf {{ MAX_TOKENS.toLocaleString('de-DE') }} Tokens begrenzt.
           <button
+            v-if="!searching"
             type="button"
             class="ai-link"
             data-ai="count"
@@ -382,6 +401,7 @@ import {
   type RunningRequest,
   type Scope,
   SCOPE_LABELS,
+  type Source,
   sectionRange,
   sendRequest,
   SYSTEM_PROMPT,
@@ -389,6 +409,7 @@ import {
   toBase64,
 } from './assistant';
 import {describeDocumentError, type DocumentImage, documentRequest, readDocument} from './documentService';
+import {buildSearchRequest, describeSearchError, SEARCH_TARGET, searchRequestBody, sendSearchRequest} from './webSearch';
 import {downscaleImage, safeFileName} from './images';
 import type {PickedFile} from './ocContext';
 import {officeText} from './officeText';
@@ -418,6 +439,8 @@ const props = defineProps<{
   documentService?: boolean;
   /** Stores an image in bilder/ under a free name and returns that name. */
   saveImage?: (name: string, data: ArrayBuffer) => Promise<string>;
+  /** The server offers web search for requests to Mistral. */
+  webSearch?: boolean;
 }>();
 
 const emit = defineEmits<{(event: 'close'): void}>();
@@ -434,11 +457,16 @@ const PDF_LIMIT = 8_000_000;
 const OFFICE_LIMIT = 8_000_000;
 const FILE_KINDS = {text: 'Text', office: 'nur der Text, ohne Bilder und Formatierung', image: 'Bild', pdf: 'PDF'};
 
-// Actions that start with a file need OpenCloud's file dialog.
+/** Web search needs the service of the server and the target that can research. */
+const searchAvailable = computed(() => !!props.webSearch && props.targets.includes(SEARCH_TARGET));
+
+// Actions that start with a file need OpenCloud's file dialog, those that research the web search.
 const actionGroups = computed(() =>
   ACTION_GROUPS.map((group) => ({
     ...group,
-    actions: group.actions.filter((action) => !action.needsFile || !!props.pickFile),
+    actions: group.actions.filter(
+      (action) => (!action.needsFile || !!props.pickFile) && (!action.search || searchAvailable.value),
+    ),
   })),
 );
 
@@ -521,6 +549,8 @@ type DraftFile = {
 type Range = {from: number; to: number};
 type Draft = {
   target: string;
+  /** The model may research on the web (only with SEARCH_TARGET). */
+  search: boolean;
   instruction: string;
   /** Kind of document (DOCUMENT_CONTEXTS) and its context text, editable. */
   documentKind: string;
@@ -575,8 +605,11 @@ function prepare(action?: QuickAction): void {
   const range = scopeRange(scope, context.source, selection, anchor);
   const excerpt = context.source.slice(range.from, range.to);
   const extra = prompt.value.trim();
+  const search = !!action?.search && searchAvailable.value;
   draft.value = {
-    target: target.value,
+    // Research is Mistral's service: such an action starts with that target.
+    target: search ? SEARCH_TARGET : target.value,
+    search,
     instruction: [action?.instruction, extra].filter(Boolean).join(kind === 'create' ? ' ' : '\n'),
     documentKind: documentKind.value,
     context: kindContext(documentKind.value),
@@ -812,9 +845,19 @@ function sentFiles(current: Draft, ...kinds: Array<DraftFile['kind']>): DraftFil
   return current.files.filter((file) => kinds.includes(file.kind) && file.include && !!file.loaded);
 }
 const draftRequest = computed(() => (draftParts.value ? buildRequest(draftParts.value) : null));
+/** The request goes to Mistral's conversations API with web search instead of the gateway. */
+const searching = computed(
+  () => !!draft.value?.search && draft.value.target === SEARCH_TARGET && searchAvailable.value,
+);
+const draftSearchRequest = computed(() =>
+  searching.value && draftParts.value ? buildSearchRequest(draftParts.value) : null,
+);
 /** The body of the request to /v1/messages. */
 const sentBody = (request: AssistantRequest): object => ({...request, stream: true});
-const draftText = computed(() => (draftRequest.value ? requestText(sentBody(draftRequest.value)) : ''));
+const draftText = computed(() => {
+  if (draftSearchRequest.value) return requestText(searchRequestBody(draftSearchRequest.value));
+  return draftRequest.value ? requestText(sentBody(draftRequest.value)) : '';
+});
 const draftSize = computed(() => (draftRequest.value ? requestSize(draftRequest.value) : 0));
 /** "1 PDF und 2 Bilder (530 kB)", or "" without attachments. */
 const draftAttachments = computed(() => {
@@ -901,9 +944,11 @@ async function count(): Promise<void> {
 
 // --- Sending and the answer ------------------------------------------------------------
 
-type Run = {target: string; text: string; handle?: RunningRequest; aborted: boolean};
+type Run = {target: string; text: string; handle?: RunningRequest; aborted: boolean; searches: string[]};
 type Result = {
   note: string;
+  /** Pages the model names for what it researched on the web. */
+  sources: Source[];
   proposal?: string;
   stopWarning: string;
   editing: boolean;
@@ -923,24 +968,32 @@ let checkRun = 0;
 async function send(): Promise<void> {
   const current = draft.value;
   const request = draftRequest.value;
+  // Read before the dialog closes: both hang on it.
+  const searchRequest = draftSearchRequest.value;
   if (!current || !request || !canSend.value || run.value) return;
   draft.value = null;
   result.value = null;
   rememberTarget(current.target);
   documentKind.value = current.documentKind;
-  const entry = record('Anfrage', current.target, sentBody(request));
-  const running: Run = reactive({target: current.target, text: '', aborted: false});
+  const entry = searchRequest
+    ? record('Anfrage mit Websuche', current.target, searchRequestBody(searchRequest))
+    : record('Anfrage', current.target, sentBody(request));
+  const running: Run = reactive({target: current.target, text: '', aborted: false, searches: []});
   run.value = running;
+  const onText = (text: string): void => {
+    running.text = text;
+  };
   try {
-    running.handle = sendRequest(request, (text) => {
-      running.text = text;
-    });
+    running.handle = searchRequest
+      ? sendSearchRequest(searchRequest, onText, (query) => running.searches.push(query))
+      : sendRequest(request, onText);
     const answer = await running.handle.done;
     if (running.aborted) return;
     entry.outcome = 'beantwortet';
     const {proposal, note} = extractProposal(answer.text);
     result.value = {
       note,
+      sources: answer.sources ?? [],
       proposal,
       stopWarning: describeStop(answer.stopReason) ?? '',
       editing: false,
@@ -955,7 +1008,7 @@ async function send(): Promise<void> {
   } catch (err) {
     if (running.aborted) return;
     entry.outcome = 'Fehler';
-    say(describeError(err), true);
+    say(searchRequest ? describeSearchError(err) : describeError(err), true);
   } finally {
     if (running.aborted) entry.outcome = 'abgebrochen';
     if (run.value === running) run.value = null;
@@ -1222,6 +1275,28 @@ onBeforeUnmount(() => {
 
 .ai-note {
   white-space: pre-wrap;
+}
+
+.ai-sources {
+  color: var(--te-muted);
+  font-size: 12px;
+}
+
+.ai-sources ul {
+  margin: 2px 0 0;
+  padding-left: 18px;
+}
+
+.ai-sources a {
+  color: var(--te-accent, inherit);
+  overflow-wrap: anywhere;
+}
+
+.ai-dialog > label.ai-search {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 6px;
+  color: inherit;
 }
 
 .ai-warning {

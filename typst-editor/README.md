@@ -201,11 +201,32 @@ Anfragen mit dem Token von OpenCloud. Er geht beim Klick hinaus, also vor
 „Senden“, genau einmal und steht im Protokoll der Sitzung
 (`src/documentService.ts`).
 
+**Im Internet recherchieren (Mistrals Websuche).** Bietet der Server die
+Mistral-Dienste an (opencloud-compose: Container `mistral-services` im Modul
+`ai/llm-gateway.yml`, gesetzter `LLM_MISTRAL_API_KEY`), hat der Prüfdialog
+beim Ziel Mistral den Schalter „Im Internet recherchieren“. Er ist aus, außer
+bei der Schnellaktion „Im Internet recherchieren …“, die mit Mistral und
+eingeschalteter Suche beginnt. Mit dem Schalter sucht Mistral selbst mit
+Begriffen aus der Anfrage im Internet; die Seitenleiste zeigt, wonach gerade
+gesucht wird, und listet unter der Antwort die Quellen als Links. Die
+Systemvorgabe verlangt Belege im Vorschlag als Fußnote mit Link. Mistral
+berechnet die Suchen zusätzlich.
+
+So eine Anfrage kann das Gateway nicht übersetzen. Sie geht deshalb mit
+Mistrals eigenem SDK und Format an `POST <aiUrl>/mistral/v1/conversations`
+(Conversations-API mit dem Werkzeug `web_search`). Der Container
+`mistral-services` lässt nur diesen Endpunkt durch, setzt Modell, Werkzeuge
+und Denkstufe selbst, lässt bei Mistral nichts speichern (`store: false`) und
+fügt den Schlüssel hinzu. Der Prüfdialog zeigt die Anfrage in diesem Format;
+„Genau zählen“ gibt es dafür nicht. Bilder gehen als `image_url` mit, PDF als
+`document_url` (`src/webSearch.ts`).
+
 **Datenfluss.**
 
 1. Beim Öffnen des Editors fragt er einmal `GET <aiUrl>/v1/models` nach den
-   Zielen und danach, ob es den Dokumentendienst gibt. Das ist der einzige Abruf ohne Klick; er enthält nichts aus dem
-   Dokument.
+   Zielen und dem Dokumentendienst und, wenn Mistral dabei ist, einmal
+   `GET <aiUrl>/mistral/v1/services` nach der Websuche. Das sind die
+   einzigen Abrufe ohne Klick; sie enthalten nichts aus dem Dokument.
 2. Jede Aktion öffnet zuerst den Dialog „Anfrage prüfen“. Er zeigt das Ziel
    und wohin die Daten gehen (Mistral: EU, Claude: USA, Lokal: im Haus), die
    Anweisung, die Dokumentart mit ihrem Kontext und den Ausschnitt des
@@ -254,8 +275,9 @@ am Vorschlag gemeldet.
 
 Der Code liegt in `src/assistant.ts` (Systemvorgabe, Aktionen, Dokumentarten,
 Aufbau der Anfrage, Aufrufe), `src/AssistantPanel.vue` (Seitenleiste,
-Prüfdialog), `src/officeText.ts` (Text aus Word- und OpenDocument-Dateien) und
-`src/documentService.ts` (Mistrals Dokumentendienst).
+Prüfdialog), `src/officeText.ts` (Text aus Word- und OpenDocument-Dateien),
+`src/documentService.ts` (Mistrals Dokumentendienst) und `src/webSearch.ts`
+(Anfragen mit Mistrals Websuche).
 
 ## Entwicklung
 
@@ -321,7 +343,11 @@ Text und die Dokumentart mit änderbarem Kontext; der Umgang mit den Dateien
 Text und löst keine Warnung zum Umfang aus; „Text auslesen“ gegen den
 nachgebildeten Dokumentendienst (ein Aufruf beim Klick, im Format von Mistral
 und mit Token; danach geht der Text mit statt der Datei; Bilder nach
-`bilder/`; ein Scan als Bild; ohne den Dienst kein Knopf); das Protokoll, das gemerkte
+`bilder/`; ein Scan als Bild; ohne den Dienst kein Knopf); die Websuche gegen
+die nachgebildeten Mistral-Dienste (nur bei Mistral und nur eingeschaltet, die
+Anfrage im Format von Mistral wie im Dialog gezeigt, Suchbegriff während der
+Antwort, Quellen als Links, Abbrechen, Fehlermeldung, ohne die Dienste kein
+Schalter); das Protokoll, das gemerkte
 Ziel und die gemerkte Dokumentart.
 
 Die Beispiele aus `../examples` (Arbeitsanweisungen mit Fotos, Petition) prüft

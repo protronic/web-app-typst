@@ -5,7 +5,10 @@ import type {Plugin} from 'vite';
  * Stands for the LLM gateway (ai/llm-gateway.yml in opencloud-compose) on the
  * address of the harness page: `/llm/v1/models`, `/llm/v1/messages` (Messages
  * format with streaming), `/llm/v1/messages/count_tokens` and `/llm/v1/ocr`
- * (Mistral's document service, in Mistral's format). No real model is called.
+ * (Mistral's document service, in Mistral's format). Below `/llm/mistral` it
+ * stands for the Mistral services of that module: `/v1/services` and
+ * `/v1/conversations` (Mistral's conversations API with web search, as
+ * server-sent events). No real model is called.
  *
  * The test steers it through `/llm/__mock`: POST sets how the next requests
  * are answered, GET returns what arrived (headers, body, whether the client
@@ -13,6 +16,8 @@ import type {Plugin} from 'vite';
  */
 type Behaviour = {
   models: string[];
+  /** What the Mistral services offer (`web_search`). */
+  services: string[];
   /** Answer text, streamed in pieces. */
   text: string;
   stopReason: string;
@@ -37,6 +42,7 @@ const TOKEN = 'harness-token';
 const defaults = (): Behaviour => ({
   // Three targets and Mistral's document service, as ai/llm-gateway.yml lists them.
   models: ['mistral', 'claude', 'lokal', 'mistral-ocr'],
+  services: ['web_search'],
   text: 'Antwort des nachgebildeten Gateways.',
   stopReason: 'end_turn',
   delay: 15,
@@ -127,6 +133,21 @@ export function mockGateway(base = '/llm'): Plugin {
       return json(res, 200, {data: behaviour.models.map((id) => ({id}))});
     }
     const body = (entry.body ?? {}) as {model?: string; stream?: boolean};
+    if (req.method === 'GET' && path === '/mistral/v1/services') {
+      entry.completed = true;
+      return json(res, 200, {services: behaviour.services, model: 'mistral-large-latest'});
+    }
+    if (req.method === 'POST' && path === '/mistral/v1/conversations') {
+      if (!behaviour.services.includes('web_search')) {
+        entry.completed = true;
+        return json(res, 404, {object: 'error', message: 'web_search is not offered', type: 'mistral_services_error', code: 404});
+      }
+      if (behaviour.status) {
+        entry.completed = true;
+        return json(res, behaviour.status, {detail: [{loc: ['body'], msg: `mock status ${behaviour.status}`, type: 'value_error'}]});
+      }
+      return converse(res, entry);
+    }
     if (req.method === 'POST' && path === '/v1/messages/count_tokens') {
       entry.completed = true;
       return json(res, 200, {input_tokens: Math.ceil(JSON.stringify(body).length / 4)});
@@ -151,6 +172,46 @@ export function mockGateway(base = '/llm'): Plugin {
       return fail(res, 400, `unknown model: ${body.model}`);
     }
 
+    return messages(res, entry, body.model);
+  }
+
+  /** Mistral's conversations API: one web search, the answer in pieces, one source, the usage. */
+  async function converse(res: ServerResponse, entry: Entry): Promise<void> {
+    const {text, delay} = behaviour;
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    const event = (type: string, data: object): void => {
+      res.write(`event: ${type}\ndata: ${JSON.stringify({type, created_at: new Date().toISOString(), ...data})}\n\n`);
+    };
+    let closed = false;
+    res.on('close', () => {
+      closed = true;
+      if (!entry.completed) entry.aborted = true;
+    });
+    const message = {output_index: 1, id: 'msg_mock', role: 'assistant', model: 'mistral-large-latest'};
+    event('conversation.response.started', {conversation_id: `conv_mock_${log.length}`});
+    event('tool.execution.started', {output_index: 0, id: 'tool_mock', name: 'web_search', arguments: '{"query":"Anzugsdrehmoment M4"}'});
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    event('tool.execution.done', {output_index: 0, id: 'tool_mock', name: 'web_search'});
+    for (const piece of text.match(/[\s\S]{1,12}/g) ?? []) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      if (closed) return;
+      event('message.output.delta', {...message, content_index: 0, content: piece});
+    }
+    event('message.output.delta', {
+      ...message,
+      content_index: 1,
+      content: {type: 'tool_reference', tool: 'web_search', title: 'Drehmomente für Schrauben', url: 'https://example.org/drehmoment'},
+    });
+    event('conversation.response.done', {
+      usage: {prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, connector_tokens: 500, connectors: {web_search: 1}},
+    });
+    entry.completed = true;
+    res.end();
+  }
+
+  async function messages(res: ServerResponse, entry: Entry, model: string | undefined): Promise<void> {
     const {text, stopReason, delay} = behaviour;
     res.statusCode = 200;
     res.setHeader('Content-Type', 'text/event-stream');
@@ -168,7 +229,7 @@ export function mockGateway(base = '/llm'): Plugin {
         id: `msg_mock_${log.length}`,
         type: 'message',
         role: 'assistant',
-        model: body.model,
+        model,
         content: [],
         stop_reason: null,
         stop_sequence: null,

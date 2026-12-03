@@ -18,6 +18,7 @@ import {markRaw} from 'vue';
 import {useGettext} from 'vue3-gettext';
 import App from './App.vue';
 import {configureAssistant} from './assistant';
+import {resetWebSearch} from './webSearch';
 import {ocContext} from './ocContext';
 import {configurePackageSource} from './packages';
 
@@ -53,6 +54,7 @@ export default defineWebApplication({
     } catch {
       configureAssistant(undefined);
     }
+    resetWebSearch();
 
     try {
       // The PDF export writes the compiled document next to the .typ file.

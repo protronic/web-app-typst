@@ -118,13 +118,16 @@ export async function checkAssistant(browser, check) {
   // token and without an API key; the first one is the default.
   await openEditor('?aiUrl=/llm');
   await page.waitForSelector('button[aria-label="Assistent"]', {timeout: 10000});
+  // What the server offers is asked once: the targets, then the Mistral services.
   let state = await gateway();
+  for (let tries = 0; tries < 50 && state.log.length < 2; tries++) {
+    await page.waitForTimeout(100);
+    state = await gateway();
+  }
   check(
-    state.log.length === 1 &&
-      state.log[0].path === '/v1/models' &&
-      state.log[0].authorization === 'Bearer harness-token' &&
-      state.log[0].apiKey === null,
-    `opening the editor should only ask for the targets, with the token: ${JSON.stringify(state.log)}`,
+    state.log.map((entry) => `${entry.method} ${entry.path}`).join() === 'GET /v1/models,GET /mistral/v1/services' &&
+      state.log.every((entry) => entry.authorization === 'Bearer harness-token' && entry.apiKey === null && entry.body === null),
+    `opening the editor should only ask what is offered, with the token: ${JSON.stringify(state.log)}`,
   );
   await page.click('button[aria-label="Assistent"]');
   await page.waitForSelector('.ai-panel');
@@ -157,7 +160,7 @@ export async function checkAssistant(browser, check) {
   await page.waitForSelector(ai('review'), {state: 'detached'});
   await page.waitForTimeout(300);
   state = await gateway();
-  check(state.log.length === 1, 'after "Abbrechen" nothing should have been sent');
+  check(state.log.length === 2, 'after "Abbrechen" nothing should have been sent');
   check((await docText()) === original, 'cancelling the dialog should leave the document unchanged');
 
   // A4. Edited instruction and excerpt, another target, hints, token count;
@@ -732,6 +735,107 @@ export async function checkAssistant(browser, check) {
   await page.click(ai('cancel'));
   await page.evaluate(() => (window.__pick = undefined));
 
+  // A12g. Web search: offered for Mistral only and off unless asked for. With
+  // it the request goes to Mistral's conversations API through the Mistral
+  // services of the server, exactly as the dialog shows it; the answer names
+  // its sources.
+  const searches = async () => (await gateway()).log.filter((entry) => entry.path === '/mistral/v1/conversations');
+  await page.fill(ai('prompt'), '');
+  await review('korrigieren');
+  await page.selectOption(ai('review-target'), 'mistral');
+  check(
+    (await page.locator(ai('search')).count()) === 1 && !(await page.isChecked(ai('search'))),
+    'web search should be offered for Mistral and be off',
+  );
+  check((await page.textContent(ai('request'))).includes('"messages"'), 'without web search the request should be the usual one');
+  await page.selectOption(ai('review-target'), 'claude');
+  check((await page.locator(ai('search')).count()) === 0, 'web search should not be offered for another target');
+  await page.click(ai('cancel'));
+  // The quick action starts with Mistral and the search switched on.
+  await page.selectOption(ai('target'), 'claude');
+  await page.fill(ai('prompt'), 'Anzugsdrehmoment für Schrauben M4');
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.click('[data-action="recherche"]');
+  await page.waitForSelector(ai('review'));
+  check(
+    (await page.inputValue(ai('review-target'))) === 'mistral' && (await page.isChecked(ai('search'))),
+    '"Im Internet recherchieren" should start with Mistral and the search on',
+  );
+  check((await page.locator(ai('count')).count()) === 0, 'the token count of the gateway does not apply to a search request');
+  const shownSearch = JSON.parse(await page.textContent(ai('request')));
+  check(
+    shownSearch.tools.length === 1 &&
+      shownSearch.tools[0].type === 'web_search' &&
+      shownSearch.store === false &&
+      shownSearch.stream === true &&
+      shownSearch.instructions.includes('Typst-Kurzreferenz') &&
+      shownSearch.inputs[0].role === 'user' &&
+      shownSearch.inputs[0].content.includes('Anzugsdrehmoment für Schrauben M4') &&
+      shownSearch.completion_args.max_tokens === 8192 &&
+      shownSearch.messages === undefined,
+    `the dialog should show the request in Mistral's format, got ${JSON.stringify(shownSearch).slice(0, 400)}`,
+  );
+  check((await searches()).length === 0, 'nothing should be sent to Mistral before "Senden"');
+  const messagesBefore = sent(await gateway()).length;
+  await gateway('POST', {text: 'Laut Hersteller gilt:\n<vorschlag>\nM4: 2,5 Nm #footnote[#link("https://example.org/drehmoment")[Drehmomente]]\n</vorschlag>', delay: 30});
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('searching'), {timeout: 10000});
+  check((await page.textContent(ai('searching'))).includes('Anzugsdrehmoment M4'), 'the running answer should name what is searched for');
+  await page.waitForSelector(ai('apply'), {timeout: 30000});
+  const searched = await searches();
+  check(
+    searched.length === 1 &&
+      searched[0].authorization === 'Bearer harness-token' &&
+      searched[0].apiKey === null &&
+      stable(searched[0].body) === stable(shownSearch),
+    `the search request should go out once, with the token and as shown, got ${JSON.stringify(searched).slice(0, 300)}`,
+  );
+  check(sent(await gateway()).length === messagesBefore, 'a search request should not go to the gateway as well');
+  const sourceLinks = await page.$$eval(`${ai('sources')} a`, (links) =>
+    links.map((link) => `${link.textContent}|${link.href}|${link.target}|${link.rel}`),
+  );
+  check(
+    sourceLinks.join() === 'Drehmomente für Schrauben|https://example.org/drehmoment|_blank|noopener noreferrer',
+    `the answer should list its sources as links, got ${sourceLinks}`,
+  );
+  check((await page.textContent(ai('note'))).includes('Laut Hersteller'), 'the note of the answer should be shown');
+  check((await page.locator(ai('stop-warning')).count()) === 0, 'a complete answer of a search should carry no warning');
+  check((await page.textContent(ai('diff'))).includes('M4: 2,5 Nm'), 'the suggestion of a search should be offered like any other');
+  const searchEntry = await page.locator(ai('log-entry')).first().textContent();
+  check(searchEntry.includes('Anfrage mit Websuche') && searchEntry.includes('web_search'), 'the log should list the search request');
+  await page.click(ai('discard'));
+  // Switched off in the dialog, the same action is a usual request to the gateway.
+  await page.click('[data-action="recherche"]');
+  await page.waitForSelector(ai('review'));
+  await page.uncheck(ai('search'));
+  check(
+    (await page.textContent(ai('request'))).includes('"messages"') && (await page.locator(ai('count')).count()) === 1,
+    'without the switch the request should be the usual one',
+  );
+  await page.check(ai('search'));
+  // "Abbrechen" while Mistral answers cuts the connection.
+  await gateway('POST', {text: 'x'.repeat(600), delay: 60});
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('abort'));
+  await page.waitForTimeout(400);
+  await page.click(ai('abort'));
+  await page.waitForTimeout(400);
+  check((await searches()).at(-1).aborted === true, 'aborting a search should cut the connection');
+  // An answer of Mistral other than success gets a clear message.
+  await gateway('POST', {status: 422, delay: 15});
+  await page.click('[data-action="recherche"]');
+  await page.waitForSelector(ai('review'));
+  await page.click(ai('send'));
+  await page.waitForFunction(
+    (selector) => document.querySelector(selector)?.textContent.includes('Mistral lehnt die Anfrage ab (Status 422)'),
+    ai('notice'),
+    {timeout: 15000},
+  );
+  await gateway('POST', {status: 0, text: 'Antwort des nachgebildeten Gateways.'});
+  await page.fill(ai('prompt'), '');
+  await page.selectOption(ai('target'), 'mistral');
+
   // A13. The log lists every request of the session with its exact text.
   state = await gateway();
   const posts = state.log.filter((entry) => entry.method === 'POST').length;
@@ -755,8 +859,9 @@ export async function checkAssistant(browser, check) {
   check((await page.locator(ai('log-entry')).count()) === 0, 'the log should not outlive the session');
 
   // A14a. Without the document service in the list of the gateway there is
-  // no "Text auslesen"; a PDF stays an attachment.
-  await gateway('POST', {models: ['mistral']});
+  // no "Text auslesen"; a PDF stays an attachment. Without the Mistral
+  // services there is no web search.
+  await gateway('POST', {models: ['mistral'], services: []});
   await openEditor('?aiUrl=/llm');
   await page.click('button[aria-label="Assistent"]');
   await page.evaluate(() => {
@@ -767,6 +872,10 @@ export async function checkAssistant(browser, check) {
   await page.click('[data-action="datei-umwandeln"]');
   await page.waitForFunction((selector) => document.querySelector(selector)?.textContent.includes('1 PDF'), ai('size'));
   check((await page.locator(ai('read-file')).count()) === 0, 'without the document service "Text auslesen" should not be offered');
+  check(
+    (await page.locator('[data-action="recherche"]').count()) === 0 && (await page.locator(ai('search')).count()) === 0,
+    'without the Mistral services web search should not be offered',
+  );
   await page.click(ai('cancel'));
 
   // A15. A gateway that offers nothing: no assistant.
