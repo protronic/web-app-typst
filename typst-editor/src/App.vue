@@ -408,6 +408,8 @@
         :apply-change="applyAssistantChange"
         :read-image="readAssistantImage"
         :pick-file="pickAssistantFile"
+        :document-service="assistantDocuments"
+        :save-image="canUploadImages ? storeAssistantImage : undefined"
         @close="assistantOpen = false"
       />
       <div v-if="aboutOpen" class="about-backdrop" @pointerdown.self="aboutOpen = false">
@@ -522,7 +524,7 @@ import {typst_lezer, typstLezerLinter, TypstHighlightSytle} from 'codemirror-lan
 import type {Resource, SpaceResource} from '@opencloud-eu/web-client';
 import AssistantPanel, {type AssistantContext, type AssistantDiagnostic} from './AssistantPanel.vue';
 import ToolbarIcon from './ToolbarIcon.vue';
-import {assistantConfigured, loadTargets} from './assistant';
+import {assistantConfigured, documentServiceOffered, loadTargets} from './assistant';
 import {FontLibrary, SPACE_FONT_FOLDER, STARTUP_FONTS, unknownFontFamilies} from './fonts';
 import {type FolderEntry, ocContext, type PickedFile} from './ocContext';
 import {
@@ -1756,6 +1758,8 @@ async function createFromTemplate(): Promise<void> {
 
 // Targets the gateway offers; empty without a gateway: no assistant.
 const assistantTargets = ref<string[]>([]);
+/** The gateway offers Mistral's document service ("Text auslesen"). */
+const assistantDocuments = ref(false);
 const assistantOpen = ref(false);
 // Diagnostics of the last compile, as they go along with a request.
 let assistantDiagnostics: AssistantDiagnostic[] = [];
@@ -1820,6 +1824,25 @@ function applyAssistantChange(from: number, to: number, expected: string, insert
   });
   editorView.focus();
   return true;
+}
+
+/**
+ * Stores an image in bilder/ under a free name and returns that name: for the
+ * images the document service found in a PDF, so a suggestion can use them.
+ */
+async function storeAssistantImage(wanted: string, data: ArrayBuffer): Promise<string> {
+  const space = props.space;
+  if (!space || !ocContext.uploadFile) throw new Error('kein Schreibzugriff auf den Space');
+  const folder = imageFolderPath(documentPath(props.resource?.path));
+  await refreshImages();
+  if (!imageFolderExists) {
+    // Fails when the folder appeared meanwhile; the upload decides.
+    await ocContext.createFolder?.(space, folder).catch((): void => undefined);
+  }
+  const name = uniqueName(wanted, new Set(imageEntries.value.map((entry) => entry.name)));
+  await ocContext.uploadFile(space, `${folder}/${name}`, data);
+  await refreshImages();
+  return name;
 }
 
 /** OpenCloud's file dialog, for a file that goes along with a request (only inside OpenCloud). */
@@ -2067,6 +2090,10 @@ onMounted(() => {
   if (!props.isReadOnly && assistantConfigured()) {
     void loadTargets().then((targets) => {
       if (!destroyed) assistantTargets.value = targets;
+    });
+    // The same answer of the gateway, no second request.
+    void documentServiceOffered().then((offered) => {
+      if (!destroyed) assistantDocuments.value = offered;
     });
   }
 });

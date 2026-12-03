@@ -54,7 +54,8 @@
     </div>
     <p class="ai-muted">
       Die Aktionen gelten für die Auswahl, sonst für den Abschnitt an der Schreibmarke. Jede Anfrage wird vor dem
-      Senden gezeigt; ohne „Senden“ verlässt nichts den Browser.
+      Senden gezeigt. Ohne „Senden“ verlässt nichts den Browser, außer über die Knöpfe im Prüfdialog, die es
+      ausdrücklich sagen („Genau zählen“, „Text auslesen“).
     </p>
 
     <section v-if="run" class="ai-answer" data-ai="running" aria-label="Antwort">
@@ -230,11 +231,45 @@
                 {{ file.path || file.name }}
                 <template v-if="file.loading"> (wird gelesen …)</template>
                 <template v-else-if="file.error"> ({{ file.error }})</template>
+                <template v-else-if="file.read">
+                  (Text ausgelesen, {{ file.read.pages }} {{ file.read.pages === 1 ? 'Seite' : 'Seiten' }}<template
+                    v-if="file.read.images.length"
+                    >, {{ file.read.images.length }} {{ file.read.images.length === 1 ? 'Bild' : 'Bilder'
+                    }}{{ file.read.saved ? ' in bilder/' : '' }}</template
+                  >)
+                </template>
                 <template v-else-if="file.loaded"> ({{ FILE_KINDS[file.kind] }}, {{ Math.max(1, Math.round(file.loaded.bytes / 1024)) }} kB)</template>
               </span>
             </label>
+            <div v-if="canRead(file) || file.read" class="ai-row">
+              <button
+                v-if="canRead(file)"
+                type="button"
+                class="ai-btn"
+                data-ai="read-file"
+                title="Mistrals Dokumentendienst liest Text, Tabellen und Bilder aus der Datei; danach geht der Text mit statt der Datei"
+                :disabled="file.reading"
+                @click="readFile(file)"
+              >
+                {{ file.reading ? 'Wird ausgelesen …' : 'Text auslesen (sendet die Datei an Mistral)' }}
+              </button>
+              <button
+                v-if="file.read && file.read.images.length && !file.read.saved && saveImage"
+                type="button"
+                class="ai-btn"
+                data-ai="save-images"
+                title="Legt die Bilder der Datei in den Ordner bilder/ neben dem Dokument und trägt ihre Namen in den Text ein"
+                :disabled="file.reading"
+                @click="saveImages(file)"
+              >
+                {{ file.read.images.length === 1 ? 'Bild' : `${file.read.images.length} Bilder` }} nach bilder/ legen
+              </button>
+              <button v-if="file.read" type="button" class="ai-link" data-ai="unread-file" @click="unreadFile(file)">
+                Wieder als Anhang senden
+              </button>
+            </div>
             <textarea
-              v-if="(file.kind === 'text' || file.kind === 'office') && file.include && !file.loading && !file.error"
+              v-if="(file.kind === 'text' || file.kind === 'office' || file.read) && file.include && !file.loading && !file.error"
               v-model="file.text"
               class="ai-field mono"
               data-ai="file-text"
@@ -266,6 +301,10 @@
             Öffnet den Dateidialog von OpenCloud. Die gewählte Datei wird in den Browser gelesen und geht nur angekreuzt
             und erst mit „Senden“ mit: Text im Wortlaut (änderbar), Word- und OpenDocument-Dateien (docx, odt) mit ihrem
             Text ohne Bilder und Formatierung, Bilder und PDF als Anhang. PDF versteht nicht jedes Ziel.
+            <template v-if="documentService">
+              „Text auslesen“ schickt ein PDF oder einen Scan sofort an Mistrals Dokumentendienst (EU), nicht erst mit
+              „Senden“, und holt den Text mit Überschriften und Tabellen; danach geht dieser Text mit, bei jedem Ziel.
+            </template>
           </p>
         </fieldset>
 
@@ -322,6 +361,7 @@ import {
   decodeText,
   type AssistantRequest,
   buildRequest,
+  DOCUMENT_MODEL,
   countTokens,
   describeError,
   describeStop,
@@ -348,7 +388,8 @@ import {
   targetInfo,
   toBase64,
 } from './assistant';
-import {downscaleImage} from './images';
+import {describeDocumentError, type DocumentImage, documentRequest, readDocument} from './documentService';
+import {downscaleImage, safeFileName} from './images';
 import type {PickedFile} from './ocContext';
 import {officeText} from './officeText';
 
@@ -373,6 +414,10 @@ const props = defineProps<{
   readImage?: (path: string) => Promise<ArrayBuffer>;
   /** Opens OpenCloud's file dialog; `onPicked` gets the chosen file. Without it no files are offered. */
   pickFile?: (fileTypes: string[], onPicked: (file: PickedFile) => void) => void;
+  /** The gateway offers Mistral's document service: "Text auslesen" for PDFs and scans. */
+  documentService?: boolean;
+  /** Stores an image in bilder/ under a free name and returns that name. */
+  saveImage?: (name: string, data: ArrayBuffer) => Promise<string>;
 }>();
 
 const emit = defineEmits<{(event: 'close'): void}>();
@@ -463,10 +508,15 @@ type DraftFile = {
   include: boolean;
   loading: boolean;
   error: string;
-  /** Content of a text file or text of a Word or ODF file, editable in the dialog. */
+  /** Content of a text file, text of a Word or ODF file or what the document service read; editable in the dialog. */
   text: string;
   /** Image or PDF as it is sent; for text only the size. */
   loaded?: AssistantImage;
+  /** A PDF or image as it is in OpenCloud, for the document service (an image goes along scaled down). */
+  source?: {mediaType: string; data: ArrayBuffer};
+  reading?: boolean;
+  /** Read by the document service: the text goes along instead of the file. */
+  read?: {pages: number; images: DocumentImage[]; saved: boolean};
 };
 type Range = {from: number; to: number};
 type Draft = {
@@ -636,6 +686,11 @@ async function loadFile(file: DraftFile, picked: PickedFile): Promise<void> {
     const small = file.kind === 'image' ? await downscaleImage(original, IMAGE_SIDE) : undefined;
     const data = small ?? original;
     if (data.byteLength > IMAGE_LIMIT && file.kind === 'image') throw new Error('zu groß');
+    // The document service reads small print better from the original.
+    file.source = {
+      mediaType: file.kind === 'pdf' ? 'application/pdf' : imageMediaType(file.name),
+      data: original.byteLength <= PDF_LIMIT ? original : data,
+    };
     file.loaded = {
       name: file.name,
       mediaType: file.kind === 'pdf' ? 'application/pdf' : small ? 'image/jpeg' : imageMediaType(file.name),
@@ -647,6 +702,81 @@ async function loadFile(file: DraftFile, picked: PickedFile): Promise<void> {
     file.error = `nicht lesbar: ${err instanceof Error ? err.message : String(err)}`;
   } finally {
     file.loading = false;
+  }
+}
+
+// --- Mistral's document service: the text of a PDF or scan ---------------------------
+
+function canRead(file: DraftFile): boolean {
+  return !!props.documentService && (file.kind === 'pdf' || file.kind === 'image') && !!file.source && !file.read && !file.error;
+}
+
+/**
+ * Sends the file to the document service and takes its text in place of the
+ * file. This is a request of its own, made on the click and listed in the log.
+ */
+async function readFile(file: DraftFile): Promise<void> {
+  const current = draft.value;
+  if (!current || !file.source || file.reading) return;
+  file.reading = true;
+  current.error = '';
+  const base64 = toBase64(file.source.data);
+  // The log shows the request with the data of the file shortened, like requestText does.
+  const entry = record(
+    'Text auslesen',
+    DOCUMENT_MODEL,
+    documentRequest(file.name, file.source.mediaType, `(Dateidaten, ${base64.length} Zeichen Base64)`),
+  );
+  try {
+    const result = await readDocument(file.name, file.source.mediaType, base64);
+    if (!result.markdown.trim()) throw new Error('kein Text gefunden');
+    if (result.markdown.length > TEXT_FILE_LIMIT) throw new Error('der Text ist zu lang');
+    file.text = result.markdown;
+    file.read = {pages: result.pages, images: result.images, saved: false};
+    file.include = true;
+    entry.outcome = `${result.pages} ${result.pages === 1 ? 'Seite' : 'Seiten'}`;
+  } catch (err) {
+    entry.outcome = 'Fehler';
+    if (draft.value === current) current.error = describeDocumentError(err);
+  } finally {
+    file.reading = false;
+  }
+}
+
+/** The file goes along as attachment again; the text that was read is dropped. */
+function unreadFile(file: DraftFile): void {
+  file.read = undefined;
+  file.text = '';
+}
+
+function fromBase64(data: string): ArrayBuffer {
+  return Uint8Array.from(atob(data), (char) => char.charCodeAt(0)).buffer;
+}
+
+/**
+ * Puts the images of a file that was read into bilder/ and writes their
+ * names into the text, so a suggestion can embed them.
+ */
+async function saveImages(file: DraftFile): Promise<void> {
+  const current = draft.value;
+  if (!current || !file.read || !props.saveImage || file.reading) return;
+  file.reading = true;
+  current.error = '';
+  try {
+    const stem = file.name.replace(/\.[^.]*$/, '');
+    for (const [index, image] of file.read.images.entries()) {
+      const extension = image.id.toLowerCase().split('.').pop() || 'jpeg';
+      const stored = await props.saveImage(safeFileName(`${stem}-${index + 1}`, extension), fromBase64(image.data));
+      // Markdown names an image by its id: ![img-0.jpeg](img-0.jpeg)
+      file.text = file.text.split(`](${image.id})`).join(`](bilder/${stored})`);
+    }
+    file.read.saved = true;
+  } catch (err) {
+    if (draft.value === current) {
+      current.error = `Die Bilder konnten nicht abgelegt werden: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  } finally {
+    file.reading = false;
   }
 }
 
@@ -663,10 +793,16 @@ const draftParts = computed((): RequestParts | null => {
     previous: current.previous,
     images: [
       ...current.images.flatMap((image) => (image.include && image.loaded ? [image.loaded] : [])),
-      ...sentFiles(current, 'image').map((file) => file.loaded!),
+      ...sentFiles(current, 'image')
+        .filter((file) => !file.read)
+        .map((file) => file.loaded!),
     ],
-    files: sentFiles(current, 'text', 'office').map((file) => ({name: file.name, text: file.text})),
-    documents: sentFiles(current, 'pdf').map((file) => file.loaded!),
+    files: current.files
+      .filter((file) => file.include && !!file.loaded && (file.kind === 'text' || file.kind === 'office' || !!file.read))
+      .map((file) => ({name: file.name, text: file.text})),
+    documents: sentFiles(current, 'pdf')
+      .filter((file) => !file.read)
+      .map((file) => file.loaded!),
     context: current.documentKind ? current.context : '',
     // Only with a file that goes along.
     fileMode: current.fileMode && current.files.some((file) => file.include && !!file.loaded) ? current.fileModeText : '',
@@ -690,14 +826,16 @@ const draftAttachments = computed(() => {
   ].filter(Boolean);
   return parts.length ? `${parts.join(' und ')} (${Math.max(1, Math.round(bytes / 1024)).toLocaleString('de-DE')} kB)` : '';
 });
-const draftHints = computed(() => (draftParts.value ? findHints(draftParts.value, draftSize.value) : []));
+const draftHints = computed(() =>
+  draftParts.value ? findHints(draftParts.value, draftSize.value, !!props.documentService) : [],
+);
 const canSend = computed(
   () =>
     !!draft.value &&
     !!draft.value.instruction.trim() &&
     !!draft.value.target &&
     !draft.value.images.some((image) => image.loading) &&
-    !draft.value.files.some((file) => file.loading),
+    !draft.value.files.some((file) => file.loading || file.reading),
 );
 
 // The images offered are those the excerpt names, also after it was edited.

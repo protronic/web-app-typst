@@ -638,6 +638,100 @@ export async function checkAssistant(browser, check) {
   await page.click(ai('cancel'));
   await page.evaluate(() => (window.__pick = undefined));
 
+  // A12f. Mistral's document service: "Text auslesen" sends a PDF to the
+  // gateway on the click, in Mistral's own format and with the user's token.
+  // Its text then goes along in place of the file, whatever the target; the
+  // images of the PDF can be put into bilder/.
+  const PDF = '%PDF-1.4 kurz';
+  await page.evaluate((content) => {
+    window.__files.set('/alt/kurzanleitung.pdf', new TextEncoder().encode(content).buffer);
+    window.__pick = '/alt/kurzanleitung.pdf';
+  }, PDF);
+  const ocrCalls = async () => (await gateway()).log.filter((entry) => entry.path === '/v1/ocr');
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.click('[data-action="datei-umwandeln"]');
+  await page.waitForSelector(ai('read-file'));
+  check(
+    (await ocrCalls()).length === 0 && (await page.textContent(ai('request'))).includes('"document"'),
+    'before "Text auslesen" the PDF should be an attachment and nothing should be read',
+  );
+  const uploadsBefore = await page.evaluate(() => window.__harness.uploads.length);
+  await page.click(ai('read-file'));
+  await page.waitForSelector(ai('file-text'));
+  const ocr = await ocrCalls();
+  check(
+    ocr.length === 1 &&
+      ocr[0].authorization === 'Bearer harness-token' &&
+      ocr[0].apiKey === null &&
+      ocr[0].body.model === 'mistral-ocr' &&
+      ocr[0].body.document.type === 'document_url' &&
+      ocr[0].body.document.document_url === `data:application/pdf;base64,${Buffer.from(PDF).toString('base64')}` &&
+      ocr[0].body.include_image_base64 === true,
+    `"Text auslesen" should send the PDF once, in Mistral's format and with the token, got ${JSON.stringify(ocr).slice(0, 400)}`,
+  );
+  const readText = await page.inputValue(ai('file-text'));
+  check(
+    readText.startsWith('# Kurzanleitung') && readText.includes('| Pin | Signal |') && readText.includes('## Anschluss'),
+    `the text of both pages should be shown, got ${JSON.stringify(readText)}`,
+  );
+  check(
+    /Text ausgelesen, 2 Seiten, 1 Bild\)/.test((await page.textContent(ai('file'))).replace(/\s+/g, ' ')),
+    `the file should say what was read, got "${(await page.textContent(ai('file'))).replace(/\s+/g, ' ')}"`,
+  );
+  let readRequest = await page.textContent(ai('request'));
+  check(
+    !readRequest.includes('"document"') && readRequest.includes('<datei name=\\"kurzanleitung.pdf\\">\\n# Kurzanleitung'),
+    'after "Text auslesen" the text should go along and the PDF should not',
+  );
+  check(!(await page.textContent(ai('hints'))).includes('PDF-Dateien'), 'a PDF that goes as text needs no hint about PDF');
+  check(!(await page.textContent(ai('size'))).includes('PDF'), 'a PDF that goes as text is no attachment');
+  // The images of the PDF: stored in bilder/ on the click, their names written into the text.
+  await page.click(ai('save-images'));
+  await page.waitForFunction(
+    (selector) => document.querySelector(selector)?.value.includes('![img-0.jpeg](bilder/kurzanleitung-1.jpeg)'),
+    ai('file-text'),
+  );
+  const stored = await page.evaluate((from) => window.__harness.uploads.slice(from), uploadsBefore);
+  check(
+    stored.length === 1 && stored[0].path === '/bilder/kurzanleitung-1.jpeg' && stored[0].size > 100,
+    `the image of the PDF should be stored in bilder/, got ${JSON.stringify(stored)}`,
+  );
+  check(
+    (await page.locator(ai('save-images')).count()) === 0 && (await page.textContent(ai('file'))).includes('in bilder/'),
+    'stored images should be named as stored and not be offered again',
+  );
+  check((await ocrCalls()).length === 1, 'storing the images should not read the file again');
+  const readEntry = await page.locator(ai('log-entry')).first().textContent();
+  check(
+    readEntry.includes('mistral-ocr') && readEntry.includes('Text auslesen') && readEntry.includes('2 Seiten') && readEntry.includes('Dateidaten') && readEntry.length < 800,
+    `the log should list the reading with the data of the file shortened, got ${readEntry.length} characters`,
+  );
+  // Back to the attachment.
+  await page.click(ai('unread-file'));
+  readRequest = await page.textContent(ai('request'));
+  check(
+    readRequest.includes('"document"') && !readRequest.includes('# Kurzanleitung') && (await page.locator(ai('file-text')).count()) === 0,
+    '"Wieder als Anhang senden" should send the PDF itself again',
+  );
+  // A scan (an image) is read the same way, as image_url.
+  await page.evaluate(() => (window.__pick = '/bilder/foto.png'));
+  await page.click(ai('add-file'));
+  await page.locator(ai('read-file')).nth(1).waitFor();
+  await page.locator(ai('read-file')).nth(1).click();
+  await page.waitForSelector(ai('file-text'));
+  const scan = (await ocrCalls()).at(-1).body.document;
+  check(
+    scan.type === 'image_url' && String(scan.image_url).startsWith('data:image/png;base64,'),
+    `a scan should be read as image, got ${JSON.stringify(scan).slice(0, 120)}`,
+  );
+  check(
+    !(await page.textContent(ai('request'))).includes('"image"'),
+    'a scan that was read should go along as text, not as image',
+  );
+  await page.click(ai('cancel'));
+  await page.evaluate(() => (window.__pick = undefined));
+
   // A13. The log lists every request of the session with its exact text.
   state = await gateway();
   const posts = state.log.filter((entry) => entry.method === 'POST').length;
@@ -659,6 +753,21 @@ export async function checkAssistant(browser, check) {
   check((await page.inputValue(ai('target'))) === 'lokal', 'the target should be remembered for the next opening');
   check((await page.textContent(ai('place'))).includes('im Haus'), 'lokal should be named as in-house');
   check((await page.locator(ai('log-entry')).count()) === 0, 'the log should not outlive the session');
+
+  // A14a. Without the document service in the list of the gateway there is
+  // no "Text auslesen"; a PDF stays an attachment.
+  await gateway('POST', {models: ['mistral']});
+  await openEditor('?aiUrl=/llm');
+  await page.click('button[aria-label="Assistent"]');
+  await page.evaluate(() => {
+    window.__files.set('/alt/kurzanleitung.pdf', new TextEncoder().encode('%PDF-1.4 kurz').buffer);
+    window.__pick = '/alt/kurzanleitung.pdf';
+  });
+  await page.click('.cm-content');
+  await page.click('[data-action="datei-umwandeln"]');
+  await page.waitForFunction((selector) => document.querySelector(selector)?.textContent.includes('1 PDF'), ai('size'));
+  check((await page.locator(ai('read-file')).count()) === 0, 'without the document service "Text auslesen" should not be offered');
+  await page.click(ai('cancel'));
 
   // A15. A gateway that offers nothing: no assistant.
   await gateway('POST', {models: []});

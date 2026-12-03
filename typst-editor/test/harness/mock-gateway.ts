@@ -4,8 +4,8 @@ import type {Plugin} from 'vite';
 /**
  * Stands for the LLM gateway (ai/llm-gateway.yml in opencloud-compose) on the
  * address of the harness page: `/llm/v1/models`, `/llm/v1/messages` (Messages
- * format with streaming) and `/llm/v1/messages/count_tokens`. No real model
- * is called.
+ * format with streaming), `/llm/v1/messages/count_tokens` and `/llm/v1/ocr`
+ * (Mistral's document service, in Mistral's format). No real model is called.
  *
  * The test steers it through `/llm/__mock`: POST sets how the next requests
  * are answered, GET returns what arrived (headers, body, whether the client
@@ -35,12 +35,31 @@ type Entry = {
 
 const TOKEN = 'harness-token';
 const defaults = (): Behaviour => ({
-  models: ['mistral', 'claude', 'lokal'],
+  // Three targets and Mistral's document service, as ai/llm-gateway.yml lists them.
+  models: ['mistral', 'claude', 'lokal', 'mistral-ocr'],
   text: 'Antwort des nachgebildeten Gateways.',
   stopReason: 'end_turn',
   delay: 15,
   status: 0,
 });
+
+// What Mistral's OCR answers for a document of two pages with one image
+// (8 x 6 pixels, JPEG): Markdown per page, images named by their id.
+const OCR_IMAGE = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAGAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDlqKKK7zyj/9k=';
+const OCR_PAGES = [
+  {
+    index: 0,
+    markdown: '# Kurzanleitung\n\n| Pin | Signal |\n| --- | --- |\n| 1 | GND |\n\n![img-0.jpeg](img-0.jpeg)',
+    images: [{id: 'img-0.jpeg', top_left_x: 10, top_left_y: 20, bottom_right_x: 110, bottom_right_y: 90, image_base64: OCR_IMAGE}],
+    dimensions: {dpi: 200, height: 2200, width: 1700},
+  },
+  {
+    index: 1,
+    markdown: '## Anschluss\n\nText der zweiten Seite.',
+    images: [],
+    dimensions: {dpi: 200, height: 2200, width: 1700},
+  },
+];
 
 const ERROR_TYPES: Record<number, string> = {
   400: 'invalid_request_error',
@@ -111,6 +130,16 @@ export function mockGateway(base = '/llm'): Plugin {
     if (req.method === 'POST' && path === '/v1/messages/count_tokens') {
       entry.completed = true;
       return json(res, 200, {input_tokens: Math.ceil(JSON.stringify(body).length / 4)});
+    }
+    if (req.method === 'POST' && path === '/v1/ocr') {
+      entry.completed = true;
+      if (!behaviour.models.includes(body.model ?? '')) return fail(res, 400, `unknown model: ${body.model}`);
+      return json(res, 200, {
+        pages: OCR_PAGES,
+        model: 'mistral-ocr-latest',
+        document_annotation: null,
+        usage_info: {pages_processed: OCR_PAGES.length, doc_size_bytes: 1},
+      });
     }
     if (req.method !== 'POST' || path !== '/v1/messages') return fail(res, 404, 'not found');
     if (behaviour.status) {

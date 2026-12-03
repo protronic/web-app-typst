@@ -184,10 +184,27 @@ weiter, PDF als `file`-Teil im Format von OpenAI. Bilder verstehen damit alle
 Modelle mit Bildeingabe; ob ein Anbieter den `file`-Teil annimmt, hängt von
 ihm ab. Claude bekommt beides unverändert.
 
+**Text auslesen (Mistrals Dokumentendienst).** Listet das Gateway den Dienst
+`mistral-ocr` (opencloud-compose: gesetzter `LLM_MISTRAL_API_KEY`), bekommt
+jedes gewählte PDF und jedes Bild den Knopf „Text auslesen (sendet die Datei
+an Mistral)“. Der Dienst liest die Datei zu Markdown mit Überschriften, Listen
+und Tabellen; dieser Text steht danach änderbar im Dialog und geht statt der
+Datei mit. So lässt sich ein PDF mit jedem Ziel umwandeln, auch wenn dessen
+Modell keine PDF liest. Enthält die Datei Bilder, legt „Bilder nach bilder/
+legen“ sie neben das Dokument (`<Dateiname>-1.jpeg` …) und trägt die Namen in
+den Text ein; ein Vorschlag kann sie dann mit `image("bilder/…")` einbinden.
+„Wieder als Anhang senden“ verwirft den ausgelesenen Text.
+
+Der Aufruf nutzt Mistrals eigenes SDK (`@mistralai/mistralai`, nur die
+Funktion `ocrProcess`) und Format: `POST <aiUrl>/v1/ocr`, angemeldet wie alle
+Anfragen mit dem Token von OpenCloud. Er geht beim Klick hinaus, also vor
+„Senden“, genau einmal und steht im Protokoll der Sitzung
+(`src/documentService.ts`).
+
 **Datenfluss.**
 
 1. Beim Öffnen des Editors fragt er einmal `GET <aiUrl>/v1/models` nach den
-   Zielen. Das ist der einzige Abruf ohne Klick; er enthält nichts aus dem
+   Zielen und danach, ob es den Dokumentendienst gibt. Das ist der einzige Abruf ohne Klick; er enthält nichts aus dem
    Dokument.
 2. Jede Aktion öffnet zuerst den Dialog „Anfrage prüfen“. Er zeigt das Ziel
    und wohin die Daten gehen (Mistral: EU, Claude: USA, Lokal: im Haus), die
@@ -237,7 +254,8 @@ am Vorschlag gemeldet.
 
 Der Code liegt in `src/assistant.ts` (Systemvorgabe, Aktionen, Dokumentarten,
 Aufbau der Anfrage, Aufrufe), `src/AssistantPanel.vue` (Seitenleiste,
-Prüfdialog) und `src/officeText.ts` (Text aus Word- und OpenDocument-Dateien).
+Prüfdialog), `src/officeText.ts` (Text aus Word- und OpenDocument-Dateien) und
+`src/documentService.ts` (Mistrals Dokumentendienst).
 
 ## Entwicklung
 
@@ -300,7 +318,10 @@ Dateien aus dem (nachgebildeten) Dateidialog von OpenCloud als Text, Bild und
 PDF, abwählbar und im Request wie im Dialog gezeigt; eine Word-Datei mit ihrem
 Text und die Dokumentart mit änderbarem Kontext; der Umgang mit den Dateien
 (Vorgabe in der Anfrage, änderbar, nur mit Datei); ein PDF zählt nicht als
-Text und löst keine Warnung zum Umfang aus; das Protokoll, das gemerkte
+Text und löst keine Warnung zum Umfang aus; „Text auslesen“ gegen den
+nachgebildeten Dokumentendienst (ein Aufruf beim Klick, im Format von Mistral
+und mit Token; danach geht der Text mit statt der Datei; Bilder nach
+`bilder/`; ein Scan als Bild; ohne den Dienst kein Knopf); das Protokoll, das gemerkte
 Ziel und die gemerkte Dokumentart.
 
 Die Beispiele aus `../examples` (Arbeitsanweisungen mit Fotos, Petition) prüft
