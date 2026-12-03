@@ -242,6 +242,25 @@
               rows="6"
             />
           </div>
+          <label v-if="draft.files.length" class="ai-file-mode">
+            Umgang mit den Dateien
+            <select
+              :value="draft.fileMode"
+              data-ai="file-mode"
+              title="Gibt vor, wie der Inhalt der Dateien übernommen wird"
+              @change="setFileMode(($event.target as HTMLSelectElement).value)"
+            >
+              <option v-for="mode in FILE_MODES" :key="mode.id" :value="mode.id">{{ mode.label }}</option>
+            </select>
+            <textarea
+              v-if="draft.fileMode"
+              v-model="draft.fileModeText"
+              class="ai-field"
+              data-ai="file-mode-text"
+              aria-label="Vorgabe für die mitgesendeten Dateien"
+              rows="3"
+            />
+          </label>
           <button type="button" class="ai-btn" data-ai="add-file" @click="addFile">Datei aus OpenCloud hinzufügen …</button>
           <p class="ai-muted">
             Öffnet den Dateidialog von OpenCloud. Die gewählte Datei wird in den Browser gelesen und geht nur angekreuzt
@@ -260,9 +279,12 @@
         </details>
 
         <p class="ai-size" data-ai="size">
-          Umfang: {{ draftSize.toLocaleString('de-DE') }} Zeichen,
+          Umfang: {{ draftSize.toLocaleString('de-DE') }} Zeichen Text<template v-if="draftAttachments">
+            und {{ draftAttachments }}</template>,
           <template v-if="tokenCount !== null">{{ tokenCount.toLocaleString('de-DE') }} Tokens (vom Gateway gezählt)</template>
-          <template v-else>etwa {{ estimateTokens(draftSize).toLocaleString('de-DE') }} Tokens (geschätzt)</template>.
+          <template v-else>
+            etwa {{ estimateTokens(draftSize).toLocaleString('de-DE') }} Tokens
+            {{ draftAttachments ? 'für den Text (geschätzt, ohne die Anhänge: Bilder zählt ein Ziel nach Größe, PDF nach Seiten)' : '(geschätzt)' }}</template>.
           Die Antwort ist auf {{ MAX_TOKENS.toLocaleString('de-DE') }} Tokens begrenzt.
           <button
             type="button"
@@ -307,12 +329,14 @@ import {
   DOCUMENT_CONTEXTS,
   estimateTokens,
   extractProposal,
+  FILE_MODES,
   findHints,
   imageMediaType,
   imagesIn,
   MAX_TOKENS,
   type QuickAction,
   type RequestParts,
+  requestAttachments,
   requestSize,
   requestText,
   type RunningRequest,
@@ -462,6 +486,9 @@ type Draft = {
   diagnostics: Array<{text: string; include: boolean}>;
   images: DraftImage[];
   files: DraftFile[];
+  /** How the files are to be converted (FILE_MODES) and its text, editable. */
+  fileMode: string;
+  fileModeText: string;
   previous?: string;
   error: string;
 };
@@ -512,6 +539,8 @@ function prepare(action?: QuickAction): void {
     diagnostics: context.diagnostics.map((entry) => ({text: entry.text, include: entry.error || kind === 'fix'})),
     images: draftImages(excerpt),
     files: [],
+    fileMode: action?.fileMode ?? '',
+    fileModeText: fileModeText(action?.fileMode ?? ''),
     error: '',
   };
   say('');
@@ -524,6 +553,15 @@ function setKind(id: string): void {
   if (!current) return;
   current.documentKind = id;
   current.context = kindContext(id);
+}
+
+const fileModeText = (id: string): string => FILE_MODES.find((mode) => mode.id === id)?.text ?? '';
+
+function setFileMode(id: string): void {
+  const current = draft.value;
+  if (!current) return;
+  current.fileMode = id;
+  current.fileModeText = fileModeText(id);
 }
 
 function setScope(scope: Scope): void {
@@ -630,6 +668,8 @@ const draftParts = computed((): RequestParts | null => {
     files: sentFiles(current, 'text', 'office').map((file) => ({name: file.name, text: file.text})),
     documents: sentFiles(current, 'pdf').map((file) => file.loaded!),
     context: current.documentKind ? current.context : '',
+    // Only with a file that goes along.
+    fileMode: current.fileMode && current.files.some((file) => file.include && !!file.loaded) ? current.fileModeText : '',
   };
 });
 function sentFiles(current: Draft, ...kinds: Array<DraftFile['kind']>): DraftFile[] {
@@ -640,6 +680,16 @@ const draftRequest = computed(() => (draftParts.value ? buildRequest(draftParts.
 const sentBody = (request: AssistantRequest): object => ({...request, stream: true});
 const draftText = computed(() => (draftRequest.value ? requestText(sentBody(draftRequest.value)) : ''));
 const draftSize = computed(() => (draftRequest.value ? requestSize(draftRequest.value) : 0));
+/** "1 PDF und 2 Bilder (530 kB)", or "" without attachments. */
+const draftAttachments = computed(() => {
+  if (!draftRequest.value) return '';
+  const {images, documents, bytes} = requestAttachments(draftRequest.value);
+  const parts = [
+    documents ? `${documents} PDF` : '',
+    images ? `${images} ${images === 1 ? 'Bild' : 'Bilder'}` : '',
+  ].filter(Boolean);
+  return parts.length ? `${parts.join(' und ')} (${Math.max(1, Math.round(bytes / 1024)).toLocaleString('de-DE')} kB)` : '';
+});
 const draftHints = computed(() => (draftParts.value ? findHints(draftParts.value, draftSize.value) : []));
 const canSend = computed(
   () =>
@@ -1219,6 +1269,19 @@ fieldset[data-ai='images'] .ai-check {
   flex: 0 0 100%;
   font-family: 'DejaVu Sans Mono', ui-monospace, monospace;
   font-size: 12px;
+}
+
+.ai-file-mode {
+  display: flex;
+  flex: 0 0 100%;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--te-muted);
+  font-size: 12px;
+}
+
+.ai-file-mode > select {
+  align-self: flex-start;
 }
 
 /* In the column of a file the line takes its own height, not that of the column. */

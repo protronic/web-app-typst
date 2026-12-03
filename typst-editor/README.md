@@ -170,6 +170,20 @@ abgelehnte Anfrage). Ältere Office-Formate (`doc`) sowie Tabellen und
 Präsentationen (`xlsx`, `pptx`, `ods`, `odp`) kann der Editor nicht lesen:
 vorher als PDF speichern.
 
+Sobald eine Datei gewählt ist, bietet der Dialog „Umgang mit den Dateien“ an:
+„Formatierung erhalten“ (Aufbau, Tabellen und Hervorhebungen so genau wie
+möglich, Wortlaut unverändert), „Verbessern“ (Inhalt vollständig, Form und
+Sprache überarbeitet, nach den Gepflogenheiten der Dokumentart), „Nur Text“
+(Überschriften und Absätze ohne Tabellen, Hervorhebungen und Bilder) oder
+„Ohne Vorgabe“. Die Vorgabe geht als eigener Absatz der Anfrage mit, ihr Text
+ist im Dialog änderbar (`FILE_MODES` in `src/assistant.ts`). „Datei nach Typst
+umwandeln …“ beginnt mit „Formatierung erhalten“.
+
+Das Gateway reicht Bilder an Mistral und das lokale Ziel als `image_url`
+weiter, PDF als `file`-Teil im Format von OpenAI. Bilder verstehen damit alle
+Modelle mit Bildeingabe; ob ein Anbieter den `file`-Teil annimmt, hängt von
+ihm ab. Claude bekommt beides unverändert.
+
 **Datenfluss.**
 
 1. Beim Öffnen des Editors fragt er einmal `GET <aiUrl>/v1/models` nach den
@@ -191,7 +205,9 @@ vorher als PDF speichern.
    Dialog zeigt; das Gateway fügt keinen Text hinzu. „Abbrechen“ sendet
    nichts. „Genau zählen“ im Dialog schickt denselben Inhalt an
    `<aiUrl>/v1/messages/count_tokens`; ohne diesen Klick wird der Umfang nur
-   im Browser geschätzt.
+   im Browser geschätzt. Geschätzt wird nur der Text; Bilder und PDF nennt
+   der Dialog mit Anzahl und Größe, weil ein Ziel sie nach Bildgröße und
+   Seitenzahl zählt und nicht nach der Dateigröße.
 4. Angemeldet wird mit dem Zugriffstoken von OpenCloud
    (`Authorization: Bearer …`). Der OpenCloud-Proxy prüft den Benutzer und
    setzt den Schlüssel des Gateways ein; das Gateway reicht die Anfrage an
@@ -282,7 +298,9 @@ Meldungen zu 401, 400, 429 und 503; abgeschnittene und abgelehnte Antworten;
 „Fehler beheben“ mit abwählbaren Compiler-Meldungen; Bilder nur angekreuzt;
 Dateien aus dem (nachgebildeten) Dateidialog von OpenCloud als Text, Bild und
 PDF, abwählbar und im Request wie im Dialog gezeigt; eine Word-Datei mit ihrem
-Text und die Dokumentart mit änderbarem Kontext; das Protokoll, das gemerkte
+Text und die Dokumentart mit änderbarem Kontext; der Umgang mit den Dateien
+(Vorgabe in der Anfrage, änderbar, nur mit Datei); ein PDF zählt nicht als
+Text und löst keine Warnung zum Umfang aus; das Protokoll, das gemerkte
 Ziel und die gemerkte Dokumentart.
 
 Die Beispiele aus `../examples` (Arbeitsanweisungen mit Fotos, Petition) prüft

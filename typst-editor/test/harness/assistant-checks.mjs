@@ -152,7 +152,7 @@ export async function checkAssistant(browser, check) {
     (await page.getAttribute(ai('system'), 'readonly')) !== null,
     'the system prompt should be read-only',
   );
-  check(/\d Zeichen, etwa [\d.]+ Tokens/.test(await page.textContent(ai('size'))), 'the dialog should show the size in characters and tokens');
+  check(/\d Zeichen Text,\s+etwa [\d.]+ Tokens\s+\(geschätzt\)/.test(await page.textContent(ai('size'))), 'the dialog should show the size in characters and tokens');
   await page.click(ai('cancel'));
   await page.waitForSelector(ai('review'), {state: 'detached'});
   await page.waitForTimeout(300);
@@ -472,6 +472,14 @@ export async function checkAssistant(browser, check) {
     (await page.textContent(ai('hints'))).includes('PDF-Dateien') === ((await page.inputValue(ai('review-target'))) !== 'claude'),
     'a PDF for a target other than Claude should get a hint',
   );
+  check(
+    (await page.inputValue(ai('file-mode'))) === '' && !(await page.textContent(ai('request'))).includes('Vorgabe für die mitgesendeten Dateien'),
+    'files as context should carry no conversion mode unasked',
+  );
+  check(
+    /Zeichen Text\s+und 1 PDF und 1 Bild \(\d+ kB\)/.test(await page.textContent(ai('size'))),
+    `the size should name the attachments apart from the text, got "${await page.textContent(ai('size'))}"`,
+  );
   const shownWithFiles = await page.textContent(ai('request'));
   const sentBefore = sent(await gateway()).length;
   await gateway('POST', {text: 'Antwort.'});
@@ -511,6 +519,52 @@ export async function checkAssistant(browser, check) {
   );
   await page.waitForTimeout(300);
   check(sent(await gateway()).length === sentBefore + 1, 'choosing a file should send nothing');
+  // The conversion starts with "Formatierung erhalten"; the mode is a block
+  // of the request, its text can be edited, and it goes only with a file.
+  const modeBlock = 'Vorgabe für die mitgesendeten Dateien:';
+  check((await page.inputValue(ai('file-mode'))) === 'erhalten', 'converting a file should start with "Formatierung erhalten"');
+  check(
+    (await page.textContent(ai('request'))).includes(`${modeBlock}\\nErhalte Aufbau und Formatierung`),
+    'the conversion mode should be part of the shown request',
+  );
+  await page.selectOption(ai('file-mode'), 'text');
+  check((await page.inputValue(ai('file-mode-text'))).startsWith('Übernimm nur den Text'), 'another mode should bring its text');
+  await page.fill(ai('file-mode-text'), 'Nur die Überschriften übernehmen.');
+  check(
+    (await page.textContent(ai('request'))).includes(`${modeBlock}\\nNur die Überschriften übernehmen.`) &&
+      !(await page.textContent(ai('request'))).includes('Erhalte Aufbau'),
+    'the edited mode should replace the first one in the request',
+  );
+  await page.selectOption(ai('file-mode'), 'verbessern');
+  check((await page.textContent(ai('request'))).includes('verbessere dabei die Form'), '"Verbessern" should bring its text');
+  await page.uncheck(`${ai('file')} input`);
+  check(!(await page.textContent(ai('request'))).includes(modeBlock), 'without a file no conversion mode should go along');
+  await page.check(`${ai('file')} input`);
+  await page.selectOption(ai('file-mode'), '');
+  check(
+    (await page.locator(ai('file-mode-text')).count()) === 0 && !(await page.textContent(ai('request'))).includes(modeBlock),
+    '"Ohne Vorgabe" should add nothing',
+  );
+  // A PDF is an attachment: its data counts neither as text nor as tokens,
+  // and it is no reason for the warning about a very large request.
+  await page.evaluate(() => {
+    window.__files.set('/alt/kurzanleitung.pdf', new Uint8Array(200_000).fill(37).buffer);
+    window.__pick = '/alt/kurzanleitung.pdf';
+  });
+  const textSize = async () => Number(/Umfang: ([\d.]+) Zeichen Text/.exec(await page.textContent(ai('size')))?.[1].replaceAll('.', ''));
+  const sizeBefore = await textSize();
+  await page.click(ai('add-file'));
+  await page.waitForFunction((selector) => document.querySelector(selector)?.textContent.includes('1 PDF'), ai('size'));
+  const sizeLine = (await page.textContent(ai('size'))).replace(/\s+/g, ' ');
+  check((await textSize()) === sizeBefore, `a PDF should not add to the characters of text: ${sizeBefore} -> ${await textSize()}`);
+  check(
+    sizeLine.includes('1 PDF (195 kB)') && sizeLine.includes('ohne die Anhänge') && !/etwa \d{2,3}\.\d{3} Tokens/.test(sizeLine),
+    `the size should name the PDF and estimate the text only, got "${sizeLine}"`,
+  );
+  check(
+    !(await page.textContent(ai('hints'))).includes('Sehr großer Umfang'),
+    'a PDF of 200 kB should not count as a very large request',
+  );
   await page.click(ai('cancel'));
 
   // A12e. "Mit Datei als Vorlage schreiben" starts with the file dialog too. A
