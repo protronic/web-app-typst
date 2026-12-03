@@ -133,37 +133,23 @@ export function usesStepTemplate(source: string): boolean {
   return /#import\s+"[^"]*arbeitsanweisung\.typ"/.test(source) || /^\s*#schritt\(/m.test(source);
 }
 
-/** Path of an image of `bilder/` as it goes into a Typst string. */
-function imagePath(name: string): string {
-  return `${IMAGE_FOLDER}/${name}`.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-}
-
-/** Snippet around a title placeholder; `selectFrom/selectTo` mark the title to overwrite. */
-function titledSnippet(head: string): {text: string; selectFrom: number; selectTo: number} {
+/** Source text for an image of `bilder/`; `selectFrom/selectTo` mark the title to overwrite. */
+export function imageSnippet(
+  name: string,
+  asStep: boolean,
+): {text: string; selectFrom: number; selectTo: number} {
+  const path = `${IMAGE_FOLDER}/${name}`.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  if (!asStep) {
+    const text = `#image("${path}")`;
+    return {text, selectFrom: text.length, selectTo: text.length};
+  }
+  const head = `#schritt(bild: image("${path}"))[`;
   const title = 'Titel';
   return {
     text: `${head}${title}][Text]`,
     selectFrom: head.length,
     selectTo: head.length + title.length,
   };
-}
-
-/** Source text for an image of `bilder/`; `selectFrom/selectTo` mark the title to overwrite. */
-export function imageSnippet(
-  name: string,
-  asStep: boolean,
-): {text: string; selectFrom: number; selectTo: number} {
-  const path = imagePath(name);
-  if (!asStep) {
-    const text = `#image("${path}")`;
-    return {text, selectFrom: text.length, selectTo: text.length};
-  }
-  return titledSnippet(`#schritt(bild: image("${path}"))[`);
-}
-
-/** Source text for an image as slide with text on the left and the photo on the right. */
-export function slideImageSnippet(name: string): {text: string; selectFrom: number; selectTo: number} {
-  return titledSnippet(`#foto-folie(bild: image("${imagePath(name)}"))[`);
 }
 
 /**
