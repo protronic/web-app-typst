@@ -209,7 +209,7 @@ export const ACTION_GROUPS: Array<{title: string; actions: QuickAction[]}> = [
           'Erzeuge den Anfang eines Typst-Dokuments (Seite, Schrift, Überschriften als set- und show-Regeln) nach dieser Beschreibung:',
       },
       {
-        id: 'umwandeln',
+        id: 'datei-umwandeln',
         label: 'Datei nach Typst umwandeln …',
         kind: 'create',
         needsFile: true,

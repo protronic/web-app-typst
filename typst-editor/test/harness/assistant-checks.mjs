@@ -85,6 +85,9 @@ export async function checkAssistant(browser, check) {
   check(targets.join() === 'mistral,claude,lokal', `targets should be those of the gateway, got ${targets}`);
   check((await page.inputValue(ai('target'))) === 'mistral', 'the first target should be the default');
   check((await page.textContent(ai('place'))).includes('EU'), 'mistral should be named as EU provider');
+  // The tests and the panel address a quick action by its id.
+  const actionIds = await page.$$eval('[data-action]', (buttons) => buttons.map((button) => button.dataset.action));
+  check(new Set(actionIds).size === actionIds.length, `quick actions should have distinct ids, got ${actionIds}`);
 
   await page.click('.cm-content');
   await page.keyboard.press('Control+End');
@@ -449,7 +452,7 @@ export async function checkAssistant(browser, check) {
   await page.evaluate(() => (window.__pick = '/alt/anleitung.md'));
   await page.click('.cm-content');
   await page.keyboard.press('Control+End');
-  await page.click('[data-action="umwandeln"]');
+  await page.click('[data-action="datei-umwandeln"]');
   await page.waitForSelector(ai('file-text'));
   check(
     (await page.locator(ai('excerpt')).count()) === 0 && (await page.textContent(ai('request'))).includes('# Montage'),
