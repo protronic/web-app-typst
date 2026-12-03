@@ -2,18 +2,12 @@
   <aside class="ai-panel" aria-label="Assistent">
     <div class="ai-head">
       <strong>Assistent</strong>
-      <label class="ai-target">
-        Ziel
-        <select v-model="target" data-ai="target" :disabled="busy">
-          <option v-for="id in targets" :key="id" :value="id">{{ targetInfo(id).label }}</option>
-        </select>
-      </label>
       <button type="button" class="ai-icon" title="Assistent schließen" aria-label="Assistent schließen" @click="emit('close')">
         <ToolbarIcon name="close" />
       </button>
     </div>
-    <p class="ai-muted" data-ai="place">{{ targetInfo(target).place }}</p>
-    <label class="ai-target">
+    <p class="ai-muted" data-ai="place">{{ place }}</p>
+    <label class="ai-kind">
       Dokumentart
       <select
         v-model="documentKind"
@@ -54,14 +48,15 @@
     </div>
     <p class="ai-muted">
       Die Aktionen gelten für die Auswahl, sonst für den Abschnitt an der Schreibmarke. Jede Anfrage wird vor dem
-      Senden gezeigt. Ohne „Senden“ verlässt nichts den Browser, außer über die Knöpfe im Prüfdialog, die es
-      ausdrücklich sagen („Genau zählen“, „Text auslesen“).
+      Senden gezeigt. Ohne „Senden“ verlässt nichts den Browser<template v-if="documentService"
+        >, außer über den Knopf „Text auslesen“ im Prüfdialog, der es ausdrücklich sagt</template
+      >.
     </p>
 
     <section v-if="run" class="ai-answer" data-ai="running" aria-label="Antwort">
       <div class="ai-row">
         <span class="ai-spinner" aria-hidden="true" />
-        <strong>Antwort von {{ targetInfo(run.target).label }} läuft …</strong>
+        <strong>Antwort von Mistral läuft …</strong>
         <button type="button" class="ai-btn" data-ai="abort" @click="abortRun">Abbrechen</button>
       </div>
       <p v-if="run.searches.length" class="ai-muted" data-ai="searching">
@@ -138,7 +133,7 @@
       <p class="ai-muted">Alles, was der Assistent gesendet hat. Die Liste bleibt im Browser und endet mit dem Schließen des Editors.</p>
       <details v-for="entry in log" :key="entry.id" class="ai-log-entry" data-ai="log-entry">
         <summary>
-          {{ entry.time }} · {{ targetInfo(entry.target).label }} · {{ entry.kind }}
+          {{ entry.time }} · {{ entry.kind }}
           <span v-if="entry.outcome"> · {{ entry.outcome }}</span>
         </summary>
         <pre>{{ entry.text }}</pre>
@@ -148,14 +143,8 @@
     <div v-if="draft" class="ai-backdrop" @pointerdown.self="cancelDraft" @keydown.esc="cancelDraft">
       <form class="ai-dialog" role="dialog" aria-label="Anfrage prüfen" data-ai="review" @submit.prevent="send">
         <h2>Anfrage prüfen</h2>
-        <label>
-          Ziel
-          <select v-model="draft.target" data-ai="review-target">
-            <option v-for="id in targets" :key="id" :value="id">{{ targetInfo(id).label }}</option>
-          </select>
-        </label>
-        <p class="ai-place" data-ai="review-place">{{ targetInfo(draft.target).place }}</p>
-        <label v-if="searchAvailable && draft.target === SEARCH_TARGET" class="ai-check ai-search">
+        <p class="ai-place" data-ai="review-place">{{ place }}</p>
+        <label v-if="webSearch" class="ai-check ai-search">
           <input v-model="draft.search" type="checkbox" data-ai="search" />
           <span>
             Im Internet recherchieren. Mistral sucht dann mit Begriffen aus der Anfrage im Internet und nennt seine
@@ -318,10 +307,10 @@
           <p class="ai-muted">
             Öffnet den Dateidialog von OpenCloud. Die gewählte Datei wird in den Browser gelesen und geht nur angekreuzt
             und erst mit „Senden“ mit: Text im Wortlaut (änderbar), Word- und OpenDocument-Dateien (docx, odt) mit ihrem
-            Text ohne Bilder und Formatierung, Bilder und PDF als Anhang. PDF versteht nicht jedes Ziel.
+            Text ohne Bilder und Formatierung, Bilder und PDF als Anhang. Ein PDF als Anhang liest nicht jedes Modell.
             <template v-if="documentService">
               „Text auslesen“ schickt ein PDF oder einen Scan sofort an Mistrals Dokumentendienst (EU), nicht erst mit
-              „Senden“, und holt den Text mit Überschriften und Tabellen; danach geht dieser Text mit, bei jedem Ziel.
+              „Senden“, und holt den Text mit Überschriften und Tabellen; danach geht dieser Text mit statt der Datei.
             </template>
           </p>
         </fieldset>
@@ -338,22 +327,9 @@
         <p class="ai-size" data-ai="size">
           Umfang: {{ draftSize.toLocaleString('de-DE') }} Zeichen Text<template v-if="draftAttachments">
             und {{ draftAttachments }}</template>,
-          <template v-if="tokenCount !== null">{{ tokenCount.toLocaleString('de-DE') }} Tokens (vom Gateway gezählt)</template>
-          <template v-else>
-            etwa {{ estimateTokens(draftSize).toLocaleString('de-DE') }} Tokens
-            {{ draftAttachments ? 'für den Text (geschätzt, ohne die Anhänge: Bilder zählt ein Ziel nach Größe, PDF nach Seiten)' : '(geschätzt)' }}</template>.
+          etwa {{ estimateTokens(draftSize).toLocaleString('de-DE') }} Tokens
+          {{ draftAttachments ? 'für den Text (geschätzt, ohne die Anhänge: Bilder zählt das Modell nach Größe, PDF nach Seiten)' : '(geschätzt)' }}.
           Die Antwort ist auf {{ MAX_TOKENS.toLocaleString('de-DE') }} Tokens begrenzt.
-          <button
-            v-if="!searching"
-            type="button"
-            class="ai-link"
-            data-ai="count"
-            title="Sendet den gezeigten Inhalt zum Zählen an das Gateway (steht danach im Protokoll)"
-            :disabled="counting || !canSend"
-            @click="count"
-          >
-            Genau zählen (sendet den Inhalt an das Gateway)
-          </button>
         </p>
         <ul v-if="draftHints.length" class="ai-warning" data-ai="hints">
           <li v-for="hint in draftHints" :key="hint">{{ hint }}</li>
@@ -378,11 +354,7 @@ import {
   CONTEXT_FILE_TYPES,
   contextFileKind,
   decodeText,
-  type AssistantRequest,
   buildRequest,
-  DOCUMENT_MODEL,
-  countTokens,
-  describeError,
   describeStop,
   diffLines,
   DOCUMENT_CONTEXTS,
@@ -393,9 +365,11 @@ import {
   imageMediaType,
   imagesIn,
   MAX_TOKENS,
+  placeInfo,
   type QuickAction,
   type RequestParts,
   requestAttachments,
+  requestBody,
   requestSize,
   requestText,
   type RunningRequest,
@@ -405,11 +379,11 @@ import {
   sectionRange,
   sendRequest,
   SYSTEM_PROMPT,
-  targetInfo,
   toBase64,
 } from './assistant';
-import {describeDocumentError, type DocumentImage, documentRequest, readDocument} from './documentService';
-import {buildSearchRequest, describeSearchError, SEARCH_TARGET, searchRequestBody, sendSearchRequest} from './webSearch';
+import {type DocumentImage, documentRequest, readDocument} from './documentService';
+import {describeMistralError} from './mistral';
+import {buildSearchRequest, searchRequestBody, sendSearchRequest} from './webSearch';
 import {downscaleImage, safeFileName} from './images';
 import type {PickedFile} from './ocContext';
 import {officeText} from './officeText';
@@ -424,8 +398,8 @@ export type AssistantContext = {
 };
 
 const props = defineProps<{
-  /** Targets of the gateway, the default first. */
-  targets: string[];
+  /** Name of the model as the server reports it, for the line that says where the data goes. */
+  model?: string;
   getContext: () => AssistantContext;
   /** Compiles the document with this source; returns the errors. */
   checkSource: (source: string) => Promise<string[]>;
@@ -435,17 +409,16 @@ const props = defineProps<{
   readImage?: (path: string) => Promise<ArrayBuffer>;
   /** Opens OpenCloud's file dialog; `onPicked` gets the chosen file. Without it no files are offered. */
   pickFile?: (fileTypes: string[], onPicked: (file: PickedFile) => void) => void;
-  /** The gateway offers Mistral's document service: "Text auslesen" for PDFs and scans. */
+  /** The server offers Mistral's document service: "Text auslesen" for PDFs and scans. */
   documentService?: boolean;
   /** Stores an image in bilder/ under a free name and returns that name. */
   saveImage?: (name: string, data: ArrayBuffer) => Promise<string>;
-  /** The server offers web search for requests to Mistral. */
+  /** The server offers web search: a request may let Mistral research on the web. */
   webSearch?: boolean;
 }>();
 
 const emit = defineEmits<{(event: 'close'): void}>();
 
-const TARGET_SETTING = 'typst-editor.aiTarget';
 const KIND_SETTING = 'typst-editor.aiDocumentKind';
 const SCOPES: Scope[] = ['selection', 'section', 'document', 'none'];
 // Long side the models work with; larger photos only cost tokens.
@@ -457,41 +430,18 @@ const PDF_LIMIT = 8_000_000;
 const OFFICE_LIMIT = 8_000_000;
 const FILE_KINDS = {text: 'Text', office: 'nur der Text, ohne Bilder und Formatierung', image: 'Bild', pdf: 'PDF'};
 
-/** Web search needs the service of the server and the target that can research. */
-const searchAvailable = computed(() => !!props.webSearch && props.targets.includes(SEARCH_TARGET));
+/** Where the data goes; shown in the side panel and in the review dialog. */
+const place = computed(() => placeInfo(props.model ?? ''));
 
 // Actions that start with a file need OpenCloud's file dialog, those that research the web search.
 const actionGroups = computed(() =>
   ACTION_GROUPS.map((group) => ({
     ...group,
     actions: group.actions.filter(
-      (action) => (!action.needsFile || !!props.pickFile) && (!action.search || searchAvailable.value),
+      (action) => (!action.needsFile || !!props.pickFile) && (!action.search || !!props.webSearch),
     ),
   })),
 );
-
-function rememberedTarget(): string {
-  let stored: string | null = null;
-  try {
-    stored = window.localStorage.getItem(TARGET_SETTING);
-  } catch {
-    // Without storage the choice lasts for this session.
-  }
-  return stored && props.targets.includes(stored) ? stored : (props.targets[0] ?? '');
-}
-
-const target = ref(rememberedTarget());
-
-function rememberTarget(id: string): void {
-  target.value = id;
-  try {
-    window.localStorage.setItem(TARGET_SETTING, id);
-  } catch {
-    // See rememberedTarget.
-  }
-}
-
-watch(target, rememberTarget);
 
 const kindContext = (id: string): string => DOCUMENT_CONTEXTS.find((entry) => entry.id === id)?.context ?? '';
 
@@ -500,19 +450,19 @@ function rememberedKind(): string {
   try {
     stored = window.localStorage.getItem(KIND_SETTING);
   } catch {
-    // See rememberedTarget.
+    // Without storage the choice lasts for this session.
   }
   return DOCUMENT_CONTEXTS.some((entry) => entry.id === stored) ? stored! : '';
 }
 
-/** The kind of document whose conventions go along as context; remembered like the target. */
+/** The kind of document whose conventions go along as context; remembered in the browser. */
 const documentKind = ref(rememberedKind());
 
 watch(documentKind, (id) => {
   try {
     window.localStorage.setItem(KIND_SETTING, id);
   } catch {
-    // See rememberedTarget.
+    // See rememberedKind.
   }
 });
 
@@ -548,8 +498,7 @@ type DraftFile = {
 };
 type Range = {from: number; to: number};
 type Draft = {
-  target: string;
-  /** The model may research on the web (only with SEARCH_TARGET). */
+  /** The model may research on the web (only where the server offers it). */
   search: boolean;
   instruction: string;
   /** Kind of document (DOCUMENT_CONTEXTS) and its context text, editable. */
@@ -575,8 +524,6 @@ type Draft = {
 
 const draft = ref<Draft | null>(null);
 const instructionField = ref<HTMLTextAreaElement>();
-const tokenCount = ref<number | null>(null);
-const counting = ref(false);
 
 function scopeRange(scope: Scope, source: string, selection: Range, anchor: number): Range {
   if (scope === 'document') return {from: 0, to: source.length};
@@ -605,11 +552,8 @@ function prepare(action?: QuickAction): void {
   const range = scopeRange(scope, context.source, selection, anchor);
   const excerpt = context.source.slice(range.from, range.to);
   const extra = prompt.value.trim();
-  const search = !!action?.search && searchAvailable.value;
   draft.value = {
-    // Research is Mistral's service: such an action starts with that target.
-    target: search ? SEARCH_TARGET : target.value,
-    search,
+    search: !!action?.search && !!props.webSearch,
     instruction: [action?.instruction, extra].filter(Boolean).join(kind === 'create' ? ' ' : '\n'),
     documentKind: documentKind.value,
     context: kindContext(documentKind.value),
@@ -757,7 +701,6 @@ async function readFile(file: DraftFile): Promise<void> {
   // The log shows the request with the data of the file shortened, like requestText does.
   const entry = record(
     'Text auslesen',
-    DOCUMENT_MODEL,
     documentRequest(file.name, file.source.mediaType, `(Dateidaten, ${base64.length} Zeichen Base64)`),
   );
   try {
@@ -770,7 +713,7 @@ async function readFile(file: DraftFile): Promise<void> {
     entry.outcome = `${result.pages} ${result.pages === 1 ? 'Seite' : 'Seiten'}`;
   } catch (err) {
     entry.outcome = 'Fehler';
-    if (draft.value === current) current.error = describeDocumentError(err);
+    if (draft.value === current) current.error = describeMistralError(err, 'ocr');
   } finally {
     file.reading = false;
   }
@@ -818,7 +761,6 @@ const draftParts = computed((): RequestParts | null => {
   const current = draft.value;
   if (!current) return null;
   return {
-    target: current.target,
     instruction: current.instruction,
     scope: current.scope,
     excerpt: current.excerpt,
@@ -845,18 +787,14 @@ function sentFiles(current: Draft, ...kinds: Array<DraftFile['kind']>): DraftFil
   return current.files.filter((file) => kinds.includes(file.kind) && file.include && !!file.loaded);
 }
 const draftRequest = computed(() => (draftParts.value ? buildRequest(draftParts.value) : null));
-/** The request goes to Mistral's conversations API with web search instead of the gateway. */
-const searching = computed(
-  () => !!draft.value?.search && draft.value.target === SEARCH_TARGET && searchAvailable.value,
-);
+/** With web search the request goes to Mistral's conversations API instead of chat completions. */
 const draftSearchRequest = computed(() =>
-  searching.value && draftParts.value ? buildSearchRequest(draftParts.value) : null,
+  draft.value?.search && props.webSearch && draftParts.value ? buildSearchRequest(draftParts.value) : null,
 );
-/** The body of the request to /v1/messages. */
-const sentBody = (request: AssistantRequest): object => ({...request, stream: true});
+/** The request as it goes over the wire. */
 const draftText = computed(() => {
   if (draftSearchRequest.value) return requestText(searchRequestBody(draftSearchRequest.value));
-  return draftRequest.value ? requestText(sentBody(draftRequest.value)) : '';
+  return draftRequest.value ? requestText(requestBody(draftRequest.value)) : '';
 });
 const draftSize = computed(() => (draftRequest.value ? requestSize(draftRequest.value) : 0));
 /** "1 PDF und 2 Bilder (530 kB)", or "" without attachments. */
@@ -876,7 +814,6 @@ const canSend = computed(
   () =>
     !!draft.value &&
     !!draft.value.instruction.trim() &&
-    !!draft.value.target &&
     !draft.value.images.some((image) => image.loading) &&
     !draft.value.files.some((file) => file.loading || file.reading),
 );
@@ -894,25 +831,19 @@ watch(
   },
 );
 
-// A count belongs to the request it was made for.
-watch(draftText, () => {
-  tokenCount.value = null;
-});
-
 function cancelDraft(): void {
   draft.value = null;
 }
 
 // --- The log of this session --------------------------------------------------------
 
-type LogEntry = {id: number; time: string; target: string; kind: string; text: string; outcome: string};
+type LogEntry = {id: number; time: string; kind: string; text: string; outcome: string};
 const log = ref<LogEntry[]>([]);
 
-function record(kind: string, logTarget: string, body: object): LogEntry {
+function record(kind: string, body: object): LogEntry {
   log.value.unshift({
     id: log.value.length + 1,
     time: new Date().toLocaleTimeString('de-DE'),
-    target: logTarget,
     kind,
     text: requestText(body),
     outcome: '',
@@ -921,30 +852,9 @@ function record(kind: string, logTarget: string, body: object): LogEntry {
   return log.value[0]!;
 }
 
-async function count(): Promise<void> {
-  const request = draftRequest.value;
-  const current = draft.value;
-  if (!request || !current || counting.value) return;
-  counting.value = true;
-  current.error = '';
-  const {model, system, messages} = request;
-  const entry = record('Token-Zählung', current.target, {model, system, messages});
-  const text = draftText.value;
-  try {
-    const tokens = await countTokens(request);
-    entry.outcome = `${tokens} Tokens`;
-    if (draftText.value === text) tokenCount.value = tokens;
-  } catch (err) {
-    entry.outcome = 'Fehler';
-    current.error = describeError(err);
-  } finally {
-    counting.value = false;
-  }
-}
-
 // --- Sending and the answer ------------------------------------------------------------
 
-type Run = {target: string; text: string; handle?: RunningRequest; aborted: boolean; searches: string[]};
+type Run = {text: string; handle?: RunningRequest; aborted: boolean; searches: string[]};
 type Result = {
   note: string;
   /** Pages the model names for what it researched on the web. */
@@ -973,12 +883,11 @@ async function send(): Promise<void> {
   if (!current || !request || !canSend.value || run.value) return;
   draft.value = null;
   result.value = null;
-  rememberTarget(current.target);
   documentKind.value = current.documentKind;
   const entry = searchRequest
-    ? record('Anfrage mit Websuche', current.target, searchRequestBody(searchRequest))
-    : record('Anfrage', current.target, sentBody(request));
-  const running: Run = reactive({target: current.target, text: '', aborted: false, searches: []});
+    ? record('Anfrage mit Websuche', searchRequestBody(searchRequest))
+    : record('Anfrage', requestBody(request));
+  const running: Run = reactive({text: '', aborted: false, searches: []});
   run.value = running;
   const onText = (text: string): void => {
     running.text = text;
@@ -1008,7 +917,7 @@ async function send(): Promise<void> {
   } catch (err) {
     if (running.aborted) return;
     entry.outcome = 'Fehler';
-    say(searchRequest ? describeSearchError(err) : describeError(err), true);
+    say(describeMistralError(err, searchRequest ? 'web_search' : 'chat'), true);
   } finally {
     if (running.aborted) entry.outcome = 'abgebrochen';
     if (run.value === running) run.value = null;
@@ -1080,7 +989,6 @@ function refine(): void {
   if (!current || current.proposal === undefined) return;
   draft.value = {
     ...current.draft,
-    target: target.value,
     instruction: current.compileErrors.length
       ? `Der Vorschlag kompiliert nicht. Behebe diese Meldungen des Typst-Compilers:\n${current.compileErrors.map((line) => `- ${line}`).join('\n')}`
       : '',
@@ -1131,7 +1039,7 @@ onBeforeUnmount(() => {
   font-size: 14px;
 }
 
-.ai-target {
+.ai-kind {
   display: flex;
   align-items: center;
   gap: 4px;

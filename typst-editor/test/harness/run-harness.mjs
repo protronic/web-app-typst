@@ -964,7 +964,7 @@ try {
   const errors = await page.evaluate(() => window.__harness.errors);
   check(errors.length === 0, `page errors: ${errors.join(' | ')}`);
 
-  // 16. The assistant (#7) against the mocked gateway, see assistant-checks.mjs.
+  // 16. The assistant (#7) against the mocked Mistral services, see assistant-checks.mjs.
   await checkAssistant(browser, check);
 } catch (error) {
   problems.push(`harness run failed: ${error.message}`);

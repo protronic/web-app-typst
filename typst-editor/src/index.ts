@@ -17,8 +17,7 @@ import type {Resource} from '@opencloud-eu/web-client';
 import {markRaw} from 'vue';
 import {useGettext} from 'vue3-gettext';
 import App from './App.vue';
-import {configureAssistant} from './assistant';
-import {resetWebSearch} from './webSearch';
+import {configureAssistant} from './mistral';
 import {ocContext} from './ocContext';
 import {configurePackageSource} from './packages';
 
@@ -42,9 +41,10 @@ export default defineWebApplication({
       configurePackageSource(undefined);
     }
 
-    // Assistant: only with a gateway set in apps.yaml (`typst-editor: config:
-    // aiUrl: /llm`). It sits behind the OpenCloud proxy like the package
-    // mirror; the token is read for every request, as OpenCloud renews it.
+    // Assistant: only with the address of the server's Mistral services set in
+    // apps.yaml (`typst-editor: config: aiUrl: /llm`). They sit behind the
+    // OpenCloud proxy like the package mirror; the token is read for every
+    // request, as OpenCloud renews it.
     try {
       const authStore = useAuthStore();
       configureAssistant(
@@ -54,7 +54,6 @@ export default defineWebApplication({
     } catch {
       configureAssistant(undefined);
     }
-    resetWebSearch();
 
     try {
       // The PDF export writes the compiled document next to the .typ file.

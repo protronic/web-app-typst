@@ -1,17 +1,19 @@
 /**
- * Mistral's document service (OCR) behind the LLM gateway: reads a PDF or a
- * scan into Markdown, with headings, lists and tables, and returns the images
- * the document contains. The assistant offers it as "Text auslesen" when the
- * gateway lists it (DOCUMENT_MODEL), so that the text of a file goes along
- * with a request instead of the file, whatever the target can read.
+ * Mistral's document service (OCR): reads a PDF or a scan into Markdown, with
+ * headings, lists and tables, and returns the images the document contains.
+ * The assistant offers it as "Text auslesen" when the server offers the
+ * service `ocr`, so that the text of a file goes along with a request instead
+ * of the file, whatever the model can read.
  *
- * The call uses Mistral's own SDK and format; the gateway hands it on to
- * Mistral with the key it holds. It goes out only on a click, like every
- * other request of the assistant, and exactly once.
+ * The call uses Mistral's own SDK and format and goes through the Mistral
+ * services of the server (mistral.ts). It goes out only on a click, like
+ * every other request of the assistant, and exactly once.
  */
-import {MistralCore} from '@mistralai/mistralai/core.js';
 import {ocrProcess} from '@mistralai/mistralai/funcs/ocrProcess.js';
-import {DOCUMENT_MODEL, gatewayAccess} from './assistant';
+import {mistralClient} from './mistral';
+
+/** Stands for the model in the request; the server sets its own. */
+const DOCUMENT_MODEL = 'mistral-ocr';
 
 /** An image the document contains; `id` is its name in the Markdown (`![id](id)`). */
 export type DocumentImage = {id: string; mediaType: string; data: string; bytes: number};
@@ -45,10 +47,7 @@ function documentImage(id: string, value: string): DocumentImage {
 
 /** Reads a PDF or an image (Base64) with the document service. */
 export async function readDocument(name: string, mediaType: string, base64: string): Promise<DocumentText> {
-  const access = gatewayAccess();
-  if (!access) throw new Error('Der Assistent ist nicht eingerichtet.');
-  const client = new MistralCore({serverURL: access.base, apiKey: access.token ?? ''});
-  const result = await ocrProcess(client, documentRequest(name, mediaType, base64), {
+  const result = await ocrProcess(mistralClient(), documentRequest(name, mediaType, base64), {
     retries: {strategy: 'none'},
     timeoutMs: 300_000,
   });
@@ -64,15 +63,4 @@ export async function readDocument(name: string, mediaType: string, base64: stri
       page.images.flatMap((image) => (image.imageBase64 ? [documentImage(image.id, image.imageBase64)] : [])),
     ),
   };
-}
-
-/** A message for the dialog from what the SDK or the gateway reports. */
-export function describeDocumentError(err: unknown): string {
-  const status = (err as {statusCode?: number} | null)?.statusCode;
-  if (status === 401) return 'Die Sitzung ist abgelaufen. Bitte die Seite neu laden und erneut anmelden.';
-  if (status === 413) return 'Die Datei ist für das Gateway zu groß.';
-  if (status === 429) return 'Das Anfragelimit ist erreicht. Bitte später noch einmal versuchen.';
-  if (status && status >= 500) return 'Der Dokumentendienst ist nicht erreichbar.';
-  if (status) return `Der Dokumentendienst hat die Datei abgelehnt (${status}).`;
-  return `Die Datei konnte nicht ausgelesen werden: ${err instanceof Error ? err.message : String(err)}`;
 }

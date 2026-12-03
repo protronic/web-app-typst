@@ -1,111 +1,24 @@
 /**
- * The assistant: writing and Typst help from a language model behind the
- * LLM gateway of the OpenCloud server (app option `aiUrl` in apps.yaml, e.g.
- * `/llm`). Without the option there is no assistant and no request.
+ * The assistant: writing and Typst help from a language model of Mistral,
+ * reached through the Mistral services of the OpenCloud server (mistral.ts;
+ * app option `aiUrl` in apps.yaml, e.g. `/llm`). Without the option there is
+ * no assistant and no request.
  *
- * The gateway speaks Anthropic's Messages format for every target and
- * translates where needed. It sits behind the OpenCloud proxy, which checks
- * the user's access token and swaps it for the gateway key: the browser never
- * holds an API key. Mistral's document service for PDFs and scans goes
- * through the same gateway in Mistral's own format (documentService.ts).
+ * A request is a chat completion in Mistral's own format, sent with Mistral's
+ * SDK. Requests with web search (webSearch.ts) and the document service for
+ * PDFs and scans (documentService.ts) go to the same services.
  *
  * Nothing here sends on its own. A request is built from what the review
- * dialog shows (buildRequest) and goes out only through sendRequest or
- * countTokens, both called from a button; the gateway adds no text.
+ * dialog shows (buildRequest) and goes out only through sendRequest, called
+ * from a button; the server adds no text.
  */
-import Anthropic from '@anthropic-ai/sdk';
+import {chatStream} from '@mistralai/mistralai/funcs/chatStream.js';
+import {ChatCompletionStreamRequest$outboundSchema} from '@mistralai/mistralai/models/components/chatcompletionstreamrequest.js';
+import {mistralClient, MODEL} from './mistral';
 
-type AssistantConfig = {base: string; accessToken: () => string | undefined};
-
-let config: AssistantConfig | undefined;
-let modelsLoading: Promise<string[]> | undefined;
-
-/**
- * Name of Mistral's document service in the list of the gateway. It reads
- * documents and is no target for a request.
- */
-export const DOCUMENT_MODEL = 'mistral-ocr';
-
-/**
- * Switches the assistant on (app option `aiUrl`). The gateway has to be on
- * the origin of the page, because the request carries the user's token.
- */
-export function configureAssistant(url: string | undefined, accessToken?: () => string | undefined): void {
-  config = undefined;
-  modelsLoading = undefined;
-  const trimmed = (url ?? '').trim().replace(/\/+$/, '');
-  if (!trimmed) return;
-  try {
-    const resolved = new URL(trimmed, location.origin);
-    if (resolved.origin !== location.origin) {
-      console.warn('typst-editor: aiUrl liegt nicht auf diesem Server, der Assistent bleibt aus');
-      return;
-    }
-    config = {base: resolved.href.replace(/\/+$/, ''), accessToken: accessToken ?? (() => undefined)};
-  } catch {
-    // Not a URL: no assistant.
-  }
-}
-
-export function assistantConfigured(): boolean {
-  return !!config;
-}
-
-/** Address of the gateway and the user's token, for the calls of documentService.ts. */
-export function gatewayAccess(): {base: string; token: string | undefined} | undefined {
-  return config ? {base: config.base, token: config.accessToken()} : undefined;
-}
-
-/** Everything the gateway lists: the targets and, when offered, the document service. */
-function loadModels(): Promise<string[]> {
-  if (!config) return Promise.resolve([]);
-  const {base, accessToken} = config;
-  modelsLoading ??= (async () => {
-    try {
-      const token = accessToken();
-      const response = await fetch(`${base}/v1/models`, {
-        credentials: 'omit',
-        headers: token ? {Authorization: `Bearer ${token}`} : {},
-      });
-      if (!response.ok) throw new Error(String(response.status));
-      const body = (await response.json()) as {data?: Array<{id?: unknown}>};
-      const ids = (body.data ?? []).map((entry) => entry.id).filter((id) => typeof id === 'string' && id);
-      if (!ids.length) modelsLoading = undefined;
-      return ids as string[];
-    } catch {
-      modelsLoading = undefined;
-      return [];
-    }
-  })();
-  return modelsLoading;
-}
-
-/**
- * The targets the gateway offers, the default first. An empty list means no
- * assistant: nothing configured, nothing offered, or the gateway failed (the
- * next opening of the editor asks again).
- */
-export async function loadTargets(): Promise<string[]> {
-  return (await loadModels()).filter((id) => id !== DOCUMENT_MODEL);
-}
-
-/** The gateway offers Mistral's document service ("Text auslesen" for PDFs and scans). */
-export async function documentServiceOffered(): Promise<boolean> {
-  return (await loadModels()).includes(DOCUMENT_MODEL);
-}
-
-/** Where the data goes; it hangs on the name of the target. */
-export function targetInfo(id: string): {label: string; place: string} {
-  switch (id) {
-    case 'mistral':
-      return {label: 'Mistral', place: 'Mistral (EU): Die Daten gehen an einen Anbieter in der EU.'};
-    case 'claude':
-      return {label: 'Claude', place: 'Claude (USA): Die Daten gehen an einen Anbieter in den USA.'};
-    case 'lokal':
-      return {label: 'Lokal', place: 'Lokal (im Haus): Die Daten bleiben auf dem eigenen Server.'};
-    default:
-      return {label: id, place: `${id}: Wohin die Daten gehen, ist für dieses Ziel nicht bekannt.`};
-  }
+/** Where the data goes, with the name of the model when the server tells it. */
+export function placeInfo(model: string): string {
+  return `Mistral (EU): Die Daten gehen an einen Anbieter in der EU.${model ? ` Modell: ${model}` : ''}`;
 }
 
 // --- What is sent --------------------------------------------------------------
@@ -114,8 +27,8 @@ export function targetInfo(id: string): {label: string; place: string} {
 export const MAX_TOKENS = 8192;
 
 /**
- * The same for every request and every target. Language models confuse Typst
- * with LaTeX or Markdown and use outdated syntax, hence the short reference.
+ * The same for every request. Language models confuse Typst with LaTeX or
+ * Markdown and use outdated syntax, hence the short reference.
  */
 export const SYSTEM_PROMPT = `Du bist der Schreib- und Typst-Assistent in einem Editor für Typst-Dokumente. Die Dokumente sind deutschsprachige technische Texte, oft Arbeitsanweisungen und Prüfanleitungen.
 
@@ -309,7 +222,7 @@ export type AssistantFile = {name: string; text: string};
 /**
  * Files OpenCloud's file dialog offers for a request: text goes along in the
  * message, Word and OpenDocument files with their text (see officeText.ts),
- * images and PDFs as their own blocks. Other formats (doc, xlsx, pptx, ...)
+ * images and PDFs as chunks of their own. Other formats (doc, xlsx, pptx, ...)
  * cannot be read in the browser.
  */
 export const TEXT_FILE_TYPES = [
@@ -409,7 +322,6 @@ export const FILE_MODES: Array<{id: string; label: string; text: string}> = [
 
 /** Everything the review dialog shows; the request is built from exactly this. */
 export type RequestParts = {
-  target: string;
   instruction: string;
   scope: Scope;
   excerpt: string;
@@ -426,10 +338,18 @@ export type RequestParts = {
   fileMode?: string;
 };
 
-export type AssistantRequest = Pick<
-  Anthropic.MessageCreateParamsNonStreaming,
-  'model' | 'max_tokens' | 'system' | 'messages'
->;
+/** A part of a message in Mistral's format; images and PDFs go along as data URLs. */
+export type MessageChunk =
+  | {type: 'image_url'; imageUrl: string}
+  | {type: 'document_url'; documentUrl: string; documentName: string}
+  | {type: 'text'; text: string};
+
+/** A chat request to Mistral, as far as the assistant uses that format. */
+export type AssistantRequest = {
+  model: string;
+  maxTokens: number;
+  messages: Array<{role: 'system'; content: string} | {role: 'user'; content: string | MessageChunk[]}>;
+};
 
 const SCOPE_INTRO: Record<Exclude<Scope, 'none'>, string> = {
   selection: 'Ausschnitt des Dokuments (die Auswahl):',
@@ -459,49 +379,52 @@ export function composeMessage(parts: RequestParts): string {
   return blocks.join('\n\n');
 }
 
-export function buildRequest(parts: RequestParts): AssistantRequest {
+/**
+ * The content of the user message: the text, or with attachments the images
+ * and PDFs as chunks of their own, followed by the text.
+ */
+export function messageContent(parts: RequestParts): string | MessageChunk[] {
   const text = composeMessage(parts);
-  const documents = parts.documents ?? [];
+  const attachments: MessageChunk[] = [
+    ...parts.images.map((image) => ({
+      type: 'image_url' as const,
+      imageUrl: `data:${image.mediaType};base64,${image.data}`,
+    })),
+    ...(parts.documents ?? []).map((document) => ({
+      type: 'document_url' as const,
+      documentUrl: `data:application/pdf;base64,${document.data}`,
+      documentName: document.name,
+    })),
+  ];
+  return attachments.length ? [...attachments, {type: 'text', text}] : text;
+}
+
+export function buildRequest(parts: RequestParts): AssistantRequest {
   return {
-    model: parts.target,
-    max_tokens: MAX_TOKENS,
-    system: SYSTEM_PROMPT,
+    model: MODEL,
+    maxTokens: MAX_TOKENS,
     messages: [
-      {
-        role: 'user',
-        content: parts.images.length || documents.length
-          ? [
-              ...parts.images.map((image) => ({
-                type: 'image' as const,
-                source: {
-                  type: 'base64' as const,
-                  media_type: image.mediaType as 'image/jpeg',
-                  data: image.data,
-                },
-              })),
-              ...documents.map((document) => ({
-                type: 'document' as const,
-                source: {type: 'base64' as const, media_type: 'application/pdf' as const, data: document.data},
-                title: document.name,
-              })),
-              {type: 'text' as const, text},
-            ]
-          : text,
-      },
+      {role: 'system', content: SYSTEM_PROMPT},
+      {role: 'user', content: messageContent(parts)},
     ],
   };
 }
 
 /**
- * The request as text, for the review dialog and the log (image and PDF data
- * shortened: the `data` field of the Messages format, data URLs of Mistral's).
+ * The body as it goes over the wire (Mistral's field names, `stream: true`),
+ * for the review dialog and the log. The SDK sends the request through the
+ * same schema.
  */
+export function requestBody(request: AssistantRequest): object {
+  return ChatCompletionStreamRequest$outboundSchema.parse(request) as object;
+}
+
+/** A request as text, for the review dialog and the log (the data of images and PDFs shortened). */
 export function requestText(request: object): string {
   return JSON.stringify(
     request,
-    (key, value: unknown) => {
+    (_key, value: unknown) => {
       if (typeof value !== 'string') return value;
-      if (key === 'data') return `(Dateidaten, ${value.length} Zeichen Base64)`;
       const dataUrl = /^(data:[^;,]+;base64,)(.{200,})$/s.exec(value);
       return dataUrl ? `${dataUrl[1]}(Dateidaten, ${dataUrl[2]!.length} Zeichen Base64)` : value;
     },
@@ -512,15 +435,15 @@ export function requestText(request: object): string {
 /**
  * Characters of text in the request: system prompt and message. Images and
  * PDFs do not count here: their Base64 data says nothing about tokens (a
- * target counts an image by its pixels and a PDF by its pages).
+ * model counts an image by its pixels and a PDF by its pages).
  */
 export function requestSize(request: AssistantRequest): number {
-  let size = typeof request.system === 'string' ? request.system.length : 0;
+  let size = 0;
   for (const message of request.messages) {
     if (typeof message.content === 'string') size += message.content.length;
     else {
-      for (const block of message.content) {
-        if (block.type === 'text') size += block.text.length;
+      for (const chunk of message.content) {
+        if (chunk.type === 'text') size += chunk.text.length;
       }
     }
   }
@@ -532,11 +455,12 @@ export function requestAttachments(request: AssistantRequest): {images: number; 
   const found = {images: 0, documents: 0, bytes: 0};
   for (const message of request.messages) {
     if (typeof message.content === 'string') continue;
-    for (const block of message.content) {
-      if ((block.type !== 'image' && block.type !== 'document') || block.source.type !== 'base64') continue;
-      if (block.type === 'image') found.images++;
+    for (const chunk of message.content) {
+      if (chunk.type === 'text') continue;
+      const url = chunk.type === 'image_url' ? chunk.imageUrl : chunk.documentUrl;
+      if (chunk.type === 'image_url') found.images++;
       else found.documents++;
-      found.bytes += Math.floor((block.source.data.length * 3) / 4);
+      found.bytes += Math.floor(((url.length - url.indexOf(',') - 1) * 3) / 4);
     }
   }
   return found;
@@ -567,12 +491,10 @@ export function findHints(parts: RequestParts, size: number, documentService = f
   if (files.length) {
     hints.push(`${files.length === 1 ? 'Eine Datei aus OpenCloud geht' : `${files.length} Dateien aus OpenCloud gehen`} mit: ${files.map((file) => file.name).join(', ')}`);
   }
-  if (parts.target !== 'claude' && parts.documents?.length) {
+  if (parts.documents?.length) {
     hints.push(
-      `Ob das Ziel ${targetInfo(parts.target).label} PDF-Dateien lesen kann, hängt vom Modell dahinter ab. ${
-        documentService
-          ? 'Sicher geht es mit „Text auslesen“: Dann geht der Text der Datei mit statt der Datei.'
-          : 'Lehnt es die Anfrage ab, Claude wählen oder den Text der Datei mitgeben.'
+      `Ob PDF-Dateien als Anhang gelesen werden, hängt vom Modell ab.${
+        documentService ? ' Sicher geht es mit „Text auslesen“: Dann geht der Text der Datei mit statt der Datei.' : ''
       }`,
     );
   }
@@ -653,60 +575,18 @@ export function extractProposal(answer: string): {proposal?: string; note: strin
   return {note: answer.trim()};
 }
 
-/** A message for every way an answer can end other than normally. */
+/** A message for every way an answer can end other than normally (Mistral's `finish_reason`). */
 export function describeStop(reason: string | null | undefined): string | undefined {
   switch (reason) {
-    case 'end_turn':
-    case 'stop_sequence':
+    case 'stop':
       return undefined;
-    case 'max_tokens':
+    case 'length':
       return 'Die Antwort wurde abgeschnitten, weil sie die Längengrenze erreicht hat. Der Vorschlag ist unvollständig: einen kleineren Ausschnitt wählen.';
-    case 'model_context_window_exceeded':
-      return 'Die Anfrage war für dieses Ziel zu groß, die Antwort ist abgeschnitten. Einen kleineren Ausschnitt wählen.';
-    case 'refusal':
-      return 'Das Modell hat die Anfrage abgelehnt. Die Anweisung anders stellen oder ein anderes Ziel wählen.';
+    case 'model_length':
+      return 'Die Anfrage war für das Modell zu groß, die Antwort ist abgeschnitten. Einen kleineren Ausschnitt wählen.';
     default:
       return `Die Antwort endete unerwartet (${reason ?? 'ohne Angabe'}) und kann unvollständig sein.`;
   }
-}
-
-/** A readable message for a failed request. */
-export function describeError(err: unknown): string {
-  if (err instanceof Anthropic.APIUserAbortError) return 'Die Anfrage wurde abgebrochen.';
-  if (err instanceof Anthropic.APIConnectionError) {
-    return 'Das Gateway ist nicht erreichbar (Netzverbindung prüfen).';
-  }
-  if (err instanceof Anthropic.APIError) {
-    const status = err.status as number | undefined;
-    const detail = gatewayMessage(err);
-    if (status === 401) return 'Die Sitzung ist abgelaufen. Bitte die Seite neu laden und erneut anmelden.';
-    if (status === 400) return `Das Gateway lehnt die Anfrage ab (unbekanntes Ziel?)${detail ? `: ${detail}` : '.'}`;
-    if (status === 429) return 'Das Anfragelimit ist erreicht. Bitte später noch einmal versuchen.';
-    if (status !== undefined && status >= 500) {
-      return `Der Anbieter ist gerade nicht erreichbar (Status ${status}). Später noch einmal versuchen oder ein anderes Ziel wählen.`;
-    }
-    return `Die Anfrage ist fehlgeschlagen${status ? ` (Status ${status})` : ''}${detail ? `: ${detail}` : '.'}`;
-  }
-  return `Die Anfrage ist fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`;
-}
-
-function gatewayMessage(err: InstanceType<typeof Anthropic.APIError>): string {
-  const body = err.error as {error?: {message?: unknown}; message?: unknown} | undefined;
-  const message = body?.error?.message ?? body?.message;
-  return typeof message === 'string' ? message : '';
-}
-
-/** The token is renewed by OpenCloud while the editor is open: read it for every request. */
-function client(): Anthropic {
-  if (!config) throw new Error('Der Assistent ist nicht eingerichtet.');
-  return new Anthropic({
-    baseURL: config.base,
-    authToken: config.accessToken() ?? null,
-    apiKey: null,
-    dangerouslyAllowBrowser: true,
-    // One "Senden" is one request; nothing is sent again without the user.
-    maxRetries: 0,
-  });
 }
 
 /** A page the model names as source of an answer it researched on the web. */
@@ -715,26 +595,42 @@ export type Source = {title: string; url: string};
 export type RunningRequest = {
   /** Resolves with the whole answer; rejects on errors and after abort(). */
   done: Promise<{text: string; stopReason: string | null; sources?: Source[]}>;
-  /** Cuts the connection; the gateway ends the request at the provider. */
+  /** Cuts the connection; the server ends the request at Mistral. */
   abort: () => void;
 };
 
-/** Sends the request; `onText` gets the answer as it grows. */
+/**
+ * Sends the request; `onText` gets the answer as it grows. One "Senden" is
+ * one request: nothing is sent again without the user.
+ */
 export function sendRequest(request: AssistantRequest, onText: (text: string) => void): RunningRequest {
-  const stream = client().messages.stream(request);
-  stream.on('text', (_delta, snapshot) => onText(snapshot));
-  const done = stream.finalMessage().then((message) => ({
-    text: message.content.map((block) => (block.type === 'text' ? block.text : '')).join(''),
-    stopReason: message.stop_reason,
-  }));
-  return {done, abort: () => stream.abort()};
-}
-
-/** Asks the gateway how many tokens the request has; this sends its content. */
-export async function countTokens(request: AssistantRequest): Promise<number> {
-  const {model, system, messages} = request;
-  const result = await client().messages.countTokens({model, system, messages});
-  return result.input_tokens;
+  const controller = new AbortController();
+  const done = (async () => {
+    const result = await chatStream(mistralClient(), request, {
+      retries: {strategy: 'none'},
+      fetchOptions: {signal: controller.signal},
+    });
+    if (!result.ok) throw result.error;
+    let text = '';
+    let stopReason: string | null = null;
+    for await (const {data} of result.value) {
+      const choice = data.choices[0];
+      if (!choice) continue;
+      const content = choice.delta.content ?? '';
+      const delta =
+        typeof content === 'string'
+          ? content
+          : content.map((chunk) => (chunk.type === 'text' ? chunk.text : '')).join('');
+      if (delta) {
+        text += delta;
+        onText(text);
+      }
+      // A stream that ends without a reason was cut short.
+      if (choice.finishReason) stopReason = choice.finishReason;
+    }
+    return {text, stopReason};
+  })();
+  return {done, abort: () => controller.abort()};
 }
 
 // --- Before and after ----------------------------------------------------------------

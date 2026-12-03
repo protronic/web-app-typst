@@ -8,7 +8,7 @@ import {mockGateway} from './test/harness/mock-gateway';
 // OpenCloud AppWrapper does, without Module Federation.
 export default defineConfig({
   root: 'test/harness',
-  // The mocked LLM gateway answers /llm/v1/… on the address of the page.
+  // The mocked Mistral services answer /llm/mistral/v1/… on the address of the page.
   plugins: [vue(), mockGateway('/llm')],
   define: buildInfoDefine(),
   server: {

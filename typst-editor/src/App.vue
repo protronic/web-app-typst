@@ -174,7 +174,7 @@
       <!-- Reserved: the people present (#3) go here, as their own
            .toolbar-group before the assistant. -->
       <div
-        v-if="assistantTargets.length && !isReadOnly && !viewMode"
+        v-if="assistantOffered && !isReadOnly && !viewMode"
         class="toolbar-group"
         role="group"
         aria-label="Assistent"
@@ -401,16 +401,16 @@
         <div ref="previewElement" class="typst-preview" :style="previewStyle" />
       </div>
       <AssistantPanel
-        v-if="assistantOpen && assistantTargets.length && !isReadOnly && !viewMode"
-        :targets="assistantTargets"
+        v-if="assistantOpen && assistantOffered && !isReadOnly && !viewMode"
+        :model="assistantModel"
         :get-context="assistantContext"
         :check-source="checkSource"
         :apply-change="applyAssistantChange"
         :read-image="readAssistantImage"
         :pick-file="pickAssistantFile"
-        :document-service="assistantDocuments"
+        :document-service="assistantServices.includes('ocr')"
         :save-image="canUploadImages ? storeAssistantImage : undefined"
-        :web-search="assistantSearch"
+        :web-search="assistantServices.includes('web_search')"
         @close="assistantOpen = false"
       />
       <div v-if="aboutOpen" class="about-backdrop" @pointerdown.self="aboutOpen = false">
@@ -525,8 +525,7 @@ import {typst_lezer, typstLezerLinter, TypstHighlightSytle} from 'codemirror-lan
 import type {Resource, SpaceResource} from '@opencloud-eu/web-client';
 import AssistantPanel, {type AssistantContext, type AssistantDiagnostic} from './AssistantPanel.vue';
 import ToolbarIcon from './ToolbarIcon.vue';
-import {assistantConfigured, documentServiceOffered, loadTargets} from './assistant';
-import {SEARCH_TARGET, webSearchOffered} from './webSearch';
+import {assistantConfigured, loadServices} from './mistral';
 import {FontLibrary, SPACE_FONT_FOLDER, STARTUP_FONTS, unknownFontFamilies} from './fonts';
 import {type FolderEntry, ocContext, type PickedFile} from './ocContext';
 import {
@@ -1758,12 +1757,12 @@ async function createFromTemplate(): Promise<void> {
 
 // --- Assistant (see assistant.ts and AssistantPanel.vue) ----------------------
 
-// Targets the gateway offers; empty without a gateway: no assistant.
-const assistantTargets = ref<string[]>([]);
-/** The gateway offers Mistral's document service ("Text auslesen"). */
-const assistantDocuments = ref(false);
-/** The server offers web search for requests to Mistral. */
-const assistantSearch = ref(false);
+// What the Mistral services of the server offer: `chat` (without it no
+// assistant), `ocr` ("Text auslesen") and `web_search`. Empty without them.
+const assistantServices = ref<string[]>([]);
+/** Name of the chat model as the server reports it, for display. */
+const assistantModel = ref('');
+const assistantOffered = computed(() => assistantServices.value.includes('chat'));
 const assistantOpen = ref(false);
 // Diagnostics of the last compile, as they go along with a request.
 let assistantDiagnostics: AssistantDiagnostic[] = [];
@@ -2089,21 +2088,13 @@ onMounted(() => {
 
   void compileNow();
 
-  // What the server offers (targets, then web search) is all that is asked
-  // without a click; these requests carry no content of the document.
+  // What the server offers is all that is asked without a click, once per
+  // opening of the editor; the request carries no content of the document.
   if (!props.isReadOnly && assistantConfigured()) {
-    void loadTargets().then((targets) => {
-      if (!destroyed) assistantTargets.value = targets;
-      // Web search is a service of its own on the server; asked only where
-      // the target that can research is offered. No content goes along.
-      if (!targets.includes(SEARCH_TARGET)) return;
-      void webSearchOffered().then((offered) => {
-        if (!destroyed) assistantSearch.value = offered;
-      });
-    });
-    // The same answer of the gateway, no second request.
-    void documentServiceOffered().then((offered) => {
-      if (!destroyed) assistantDocuments.value = offered;
+    void loadServices().then(({services, model}) => {
+      if (destroyed) return;
+      assistantServices.value = services;
+      assistantModel.value = model;
     });
   }
 });

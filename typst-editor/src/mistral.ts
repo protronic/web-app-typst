@@ -1,0 +1,173 @@
+/**
+ * The Mistral services of the OpenCloud server (opencloud-compose: container
+ * `mistral-services`, module ai/llm-gateway.yml) under `<aiUrl>/mistral`.
+ * Every request of the assistant goes there, in Mistral's own format and with
+ * Mistral's SDK: chat (assistant.ts), the document service (documentService.ts)
+ * and conversations with web search (webSearch.ts).
+ *
+ * The services sit behind the OpenCloud proxy, which checks the user's access
+ * token. They set the model themselves, add the key for Mistral and let
+ * nothing else through: the browser never holds an API key.
+ */
+import {MistralCore} from '@mistralai/mistralai/core.js';
+
+type Config = {base: string; accessToken: () => string | undefined};
+
+let config: Config | undefined;
+let servicesLoading: Promise<ServicesOffered> | undefined;
+
+/**
+ * Stands where Mistral's format wants a model: the server sets its own,
+ * whatever a request names.
+ */
+export const MODEL = 'mistral';
+
+/**
+ * Switches the assistant on (app option `aiUrl` in apps.yaml, e.g. `/llm`).
+ * The address has to be on the origin of the page, because the requests carry
+ * the user's token.
+ */
+export function configureAssistant(url: string | undefined, accessToken?: () => string | undefined): void {
+  config = undefined;
+  servicesLoading = undefined;
+  const trimmed = (url ?? '').trim().replace(/\/+$/, '');
+  if (!trimmed) return;
+  try {
+    const resolved = new URL(trimmed, location.origin);
+    if (resolved.origin !== location.origin) {
+      console.warn('typst-editor: aiUrl liegt nicht auf diesem Server, der Assistent bleibt aus');
+      return;
+    }
+    config = {
+      base: `${resolved.href.replace(/\/+$/, '')}/mistral`,
+      accessToken: accessToken ?? (() => undefined),
+    };
+  } catch {
+    // Not a URL: no assistant.
+  }
+}
+
+export function assistantConfigured(): boolean {
+  return !!config;
+}
+
+/**
+ * A client for one request. The token goes along as the SDK's API key
+ * (`Authorization: Bearer …`); OpenCloud renews it while the editor is open,
+ * so it is read for every request.
+ */
+export function mistralClient(): MistralCore {
+  if (!config) throw new Error('Der Assistent ist nicht eingerichtet.');
+  return new MistralCore({serverURL: config.base, apiKey: config.accessToken() ?? ''});
+}
+
+export type MistralService = 'chat' | 'ocr' | 'web_search';
+/** The services the server offers, and the name of its chat model (for display, may be empty). */
+export type ServicesOffered = {services: string[]; model: string};
+
+const NOTHING: ServicesOffered = {services: [], model: ''};
+
+async function fetchServices({base, accessToken}: Config): Promise<ServicesOffered> {
+  try {
+    const token = accessToken();
+    const response = await fetch(`${base}/v1/services`, {
+      credentials: 'omit',
+      headers: token ? {Authorization: `Bearer ${token}`} : {},
+    });
+    if (!response.ok) return NOTHING;
+    const body = (await response.json()) as {services?: unknown; model?: unknown} | null;
+    return {
+      services: Array.isArray(body?.services)
+        ? body.services.filter((entry): entry is string => typeof entry === 'string')
+        : [],
+      model: typeof body?.model === 'string' ? body.model : '',
+    };
+  } catch {
+    // Not reachable, or no Mistral services at this address.
+    return NOTHING;
+  }
+}
+
+/**
+ * Asks the server what it offers: the only request without a click, made when
+ * the editor opens and without content of the document. The answer is kept
+ * while the page lives. Nothing offered means no assistant: nothing
+ * configured, or the server failed (then the next opening of the editor asks
+ * again).
+ */
+export function loadServices(): Promise<ServicesOffered> {
+  if (!config) return Promise.resolve(NOTHING);
+  if (!servicesLoading) {
+    const loading = fetchServices(config);
+    servicesLoading = loading;
+    void loading.then(({services}) => {
+      if (!services.length && servicesLoading === loading) servicesLoading = undefined;
+    });
+  }
+  return servicesLoading;
+}
+
+/**
+ * What the answer to a failed request says, in Mistral's shapes of an error:
+ * `{"object": "error", "message": "…", "type": "…", "code": 400}`, or the list
+ * of a validation error (422) `{"detail": [{"loc": […], "msg": "…"}]}`, which
+ * may also be the `message` of the first shape.
+ */
+function errorDetail(body: unknown): string {
+  if (typeof body !== 'string') return '';
+  let text = '';
+  try {
+    const parsed = JSON.parse(body) as {message?: unknown; detail?: unknown} | null;
+    const detail = parsed?.detail ?? (parsed?.message as {detail?: unknown} | null | undefined)?.detail;
+    if (typeof parsed?.message === 'string') text = parsed.message;
+    else if (Array.isArray(detail)) {
+      text = detail
+        .map((entry: {msg?: unknown} | null) => (typeof entry?.msg === 'string' ? entry.msg : ''))
+        .filter(Boolean)
+        .join('; ');
+    }
+  } catch {
+    // Not JSON: the answer of a proxy on the way.
+  }
+  return (text || body.trim()).slice(0, 300);
+}
+
+const WORDING: Record<MistralService, {service: string; sent: string; later: string; failed: string}> = {
+  chat: {
+    service: 'Der Assistent',
+    sent: 'Anfrage',
+    later: 'Später noch einmal versuchen.',
+    failed: 'Die Anfrage ist fehlgeschlagen',
+  },
+  ocr: {
+    service: 'Der Dokumentendienst',
+    sent: 'Datei',
+    later: 'Später noch einmal versuchen.',
+    failed: 'Die Datei konnte nicht ausgelesen werden',
+  },
+  web_search: {
+    service: 'Die Websuche',
+    sent: 'Anfrage',
+    later: 'Später noch einmal versuchen oder ohne Websuche senden.',
+    failed: 'Die Anfrage ist fehlgeschlagen',
+  },
+};
+
+/** A readable message from what the SDK, the server or Mistral report for a request to `service`. */
+export function describeMistralError(err: unknown, service: MistralService = 'chat'): string {
+  const failure = err as {statusCode?: number; body?: unknown; name?: string; message?: string} | null;
+  const wording = WORDING[service];
+  const status = failure?.statusCode;
+  if (status === 401) return 'Die Sitzung ist abgelaufen. Bitte die Seite neu laden und erneut anmelden.';
+  if (status === 404) return `${wording.service} ist auf diesem Server nicht eingerichtet.`;
+  if (status === 413) return `Die ${wording.sent} ist für den Server zu groß.`;
+  if (status === 429) return 'Das Anfragelimit ist erreicht. Bitte später noch einmal versuchen.';
+  if (status !== undefined && status >= 500) return `Mistral ist gerade nicht erreichbar (Status ${status}). ${wording.later}`;
+  if (status) {
+    const detail = errorDetail(failure?.body);
+    return `Mistral lehnt die ${wording.sent} ab (Status ${status})${detail ? `: ${detail}` : '.'}`;
+  }
+  if (failure?.name === 'RequestAbortedError') return 'Die Anfrage wurde abgebrochen.';
+  if (failure?.name === 'ConnectionError') return 'Der Server ist nicht erreichbar (Netzverbindung prüfen).';
+  return `${wording.failed}: ${failure?.message ?? String(err)}`;
+}

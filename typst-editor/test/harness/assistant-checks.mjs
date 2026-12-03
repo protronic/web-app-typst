@@ -1,9 +1,9 @@
 // Browser checks for the assistant (issue #7), run by run-harness.mjs.
 //
-// The page is opened with ?aiUrl=/llm; the gateway is the mock the dev server
-// answers under /llm (mock-gateway.ts). No real model is called. The mock
-// reports what arrived, so the test can compare the review dialog with the
-// request and see a cut connection.
+// The page is opened with ?aiUrl=/llm; the Mistral services of the server are
+// the mock the dev server answers under /llm/mistral (mock-gateway.ts). No
+// real model is called. The mock reports what arrived, so the test can
+// compare the review dialog with the request and see a cut connection.
 import {deflateRawSync} from 'node:zlib';
 
 const BASE = 'http://localhost:5301';
@@ -53,7 +53,8 @@ const ODT_XML =
   '<table:table-cell><text:p>24 V</text:p></table:table-cell></table:table-row></table:table>' +
   '</office:text></office:body></office:document-content>';
 
-async function gateway(method = 'GET', body) {
+/** The mocked server: POST sets how it answers, GET returns what arrived, DELETE resets both. */
+async function mock(method = 'GET', body) {
   const response = await fetch(`${BASE}/llm/__mock`, {
     method,
     headers: {'Content-Type': 'application/json'},
@@ -62,7 +63,8 @@ async function gateway(method = 'GET', body) {
   return response.json();
 }
 
-const sent = (state) => state.log.filter((entry) => entry.path === '/v1/messages');
+/** The chat completions that arrived, the requests of "Senden" without web search. */
+const sent = (state) => state.log.filter((entry) => entry.path === '/mistral/v1/chat/completions');
 
 /** JSON with sorted keys, to compare two requests. */
 function stable(value) {
@@ -108,33 +110,30 @@ export async function checkAssistant(browser, check) {
   };
 
   // A1. Without the app option there is no assistant and no request.
-  await gateway('DELETE');
+  await mock('DELETE');
   await openEditor('');
   await page.waitForTimeout(500);
   check((await page.locator('button[aria-label="Assistent"]').count()) === 0, 'without aiUrl there should be no assistant button');
-  check((await gateway()).log.length === 0, 'without aiUrl the gateway should not be asked');
+  check((await mock()).log.length === 0, 'without aiUrl the server should not be asked');
 
-  // A2. With the option the targets come from the gateway, with the user's
-  // token and without an API key; the first one is the default.
+  // A2. With the option the editor asks once what the server offers, with the
+  // user's token and without content: the only request without a click.
   await openEditor('?aiUrl=/llm');
   await page.waitForSelector('button[aria-label="Assistent"]', {timeout: 10000});
-  // What the server offers is asked once: the targets, then the Mistral services.
-  let state = await gateway();
-  for (let tries = 0; tries < 50 && state.log.length < 2; tries++) {
-    await page.waitForTimeout(100);
-    state = await gateway();
-  }
+  await page.waitForTimeout(500);
+  let state = await mock();
   check(
-    state.log.map((entry) => `${entry.method} ${entry.path}`).join() === 'GET /v1/models,GET /mistral/v1/services' &&
+    state.log.map((entry) => `${entry.method} ${entry.path}`).join() === 'GET /mistral/v1/services' &&
       state.log.every((entry) => entry.authorization === 'Bearer harness-token' && entry.apiKey === null && entry.body === null),
-    `opening the editor should only ask what is offered, with the token: ${JSON.stringify(state.log)}`,
+    `opening the editor should ask once what is offered, with the token: ${JSON.stringify(state.log)}`,
   );
   await page.click('button[aria-label="Assistent"]');
   await page.waitForSelector('.ai-panel');
-  const targets = await page.$$eval(`${ai('target')} option`, (options) => options.map((option) => option.value));
-  check(targets.join() === 'mistral,claude,lokal', `targets should be those of the gateway, got ${targets}`);
-  check((await page.inputValue(ai('target'))) === 'mistral', 'the first target should be the default');
-  check((await page.textContent(ai('place'))).includes('EU'), 'mistral should be named as EU provider');
+  const place = await page.textContent(ai('place'));
+  check(
+    place.includes('Mistral (EU)') && place.includes('Modell: mistral-large-latest'),
+    `the panel should say where the data goes and name the model of the server, got "${place}"`,
+  );
   // The tests and the panel address a quick action by its id.
   const actionIds = await page.$$eval('[data-action]', (buttons) => buttons.map((button) => button.dataset.action));
   check(new Set(actionIds).size === actionIds.length, `quick actions should have distinct ids, got ${actionIds}`);
@@ -149,7 +148,11 @@ export async function checkAssistant(browser, check) {
   await review('umformulieren');
   check((await page.inputValue(ai('excerpt'))) === LINE, 'the excerpt should be the selection');
   check((await page.inputValue(ai('instruction'))).length > 10, 'the quick action should fill the instruction');
-  check((await page.textContent(ai('review-place'))).includes('Mistral (EU)'), 'the dialog should say where the data goes');
+  const reviewPlace = await page.textContent(ai('review-place'));
+  check(
+    reviewPlace.includes('Mistral (EU)') && reviewPlace.includes('Modell: mistral-large-latest'),
+    `the dialog should say where the data goes, got "${reviewPlace}"`,
+  );
   check((await page.inputValue(ai('system'))).includes('Typst-Kurzreferenz'), 'the dialog should show the system prompt');
   check(
     (await page.getAttribute(ai('system'), 'readonly')) !== null,
@@ -159,53 +162,52 @@ export async function checkAssistant(browser, check) {
   await page.click(ai('cancel'));
   await page.waitForSelector(ai('review'), {state: 'detached'});
   await page.waitForTimeout(300);
-  state = await gateway();
-  check(state.log.length === 2, 'after "Abbrechen" nothing should have been sent');
+  state = await mock();
+  check(state.log.length === 1, 'after "Abbrechen" nothing should have been sent');
   check((await docText()) === original, 'cancelling the dialog should leave the document unchanged');
 
-  // A4. Edited instruction and excerpt, another target, hints, token count;
-  // the request is exactly what the dialog shows. Claude.
+  // A4. Edited instruction and excerpt, hints; the request is exactly what
+  // the dialog shows: a streamed chat completion in Mistral's format.
   await review('umformulieren');
   const instruction = `${await page.inputValue(ai('instruction'))} Bitte förmlich.`;
   const excerpt = `${LINE} Kontakt: max@example.org, Tel. 0221 1234567`;
   await page.fill(ai('instruction'), instruction);
   await page.fill(ai('excerpt'), excerpt);
-  await page.selectOption(ai('review-target'), 'claude');
-  check((await page.textContent(ai('review-place'))).includes('Claude (USA)'), 'claude should be named as US provider');
   // Contact data is no reason for a hint (documents meant for publication).
   const hints = (await page.locator(ai('hints')).count()) ? await page.textContent(ai('hints')) : '';
   check(!hints.includes('max@example.org') && !hints.includes('0221 1234567'), `no hints on mail and phone, got "${hints}"`);
-  await page.click(ai('count'));
-  await page.waitForFunction(
-    (selector) => document.querySelector(selector)?.textContent.includes('vom Gateway gezählt'),
-    ai('size'),
-  );
-  state = await gateway();
-  check(
-    state.log.at(-1).path === '/v1/messages/count_tokens' && sent(state).length === 0,
-    'counting tokens should use count_tokens and send no message',
-  );
   await page.click(`${ai('review')} details:has(${ai('request')}) summary`);
   await screenshot('assistent-anfrage-pruefen');
   const shown = {
     request: await page.textContent(ai('request')),
     system: await page.inputValue(ai('system')),
   };
-  await gateway('POST', {text: 'Gern.\n<vorschlag>\nDer Text ist kurz.\n</vorschlag>'});
+  await page.waitForTimeout(300);
+  check((await mock()).log.length === 1, 'editing the dialog should send nothing');
+  await mock('POST', {text: 'Gern.\n<vorschlag>\nDer Text ist kurz.\n</vorschlag>'});
   await page.click(ai('send'));
   await page.waitForSelector(ai('apply'), {timeout: 30000});
-  state = await gateway();
+  state = await mock();
   const request = sent(state)[0];
-  check(sent(state).length === 1, `"Senden" should send one request, got ${sent(state).length}`);
+  check(
+    sent(state).length === 1 && state.log.length === 2,
+    `"Senden" should send one request, got ${state.log.slice(1).map((entry) => entry.path)}`,
+  );
   check(
     stable(JSON.parse(shown.request)) === stable(request?.body),
     `the request should be what the dialog showed:\n${shown.request}\n${JSON.stringify(request?.body)}`,
   );
-  check(request?.body.model === 'claude' && request?.body.stream === true, 'the request should stream from the chosen target');
-  check(request?.body.system === shown.system, 'the system prompt should be sent as shown');
-  const message = request?.body.messages?.[0]?.content ?? '';
   check(
-    request?.body.messages.length === 1 && message.includes(instruction) && message.includes(excerpt),
+    request?.body.model === 'mistral' && request?.body.stream === true && request?.body.max_tokens === 8192,
+    'the request should be a streamed chat completion with the limit for the answer',
+  );
+  const [system, message] = request?.body.messages ?? [];
+  check(system?.role === 'system' && system.content === shown.system, 'the system prompt should be sent as shown');
+  check(
+    request?.body.messages.length === 2 &&
+      message?.role === 'user' &&
+      message.content.includes(instruction) &&
+      message.content.includes(excerpt),
     'the message should carry the edited instruction and excerpt',
   );
   check(
@@ -229,26 +231,23 @@ export async function checkAssistant(browser, check) {
   check(text.includes('Der Text ist kurz.') && !text.includes(LINE), 'taking over should replace the selection');
   await page.click('button[title="Rückgängig"]');
   check((await docText()) === original, 'one undo should take the suggestion back completely');
-  check(
-    (await page.evaluate(() => window.localStorage.getItem('typst-editor.aiTarget'))) === 'claude' &&
-      (await page.inputValue(ai('target'))) === 'claude',
-    'the chosen target should be remembered',
-  );
 
-  // A6. The same with Mistral; "Verwerfen" changes nothing.
-  await page.selectOption(ai('target'), 'mistral');
+  // A6. Another quick action is one more request; "Verwerfen" changes nothing.
   await review('kuerzen');
   await page.click(ai('send'));
   await page.waitForSelector(ai('apply'), {timeout: 30000});
-  state = await gateway();
-  check(sent(state).at(-1).body.model === 'mistral', 'the quick action should go to mistral');
+  state = await mock();
+  check(
+    sent(state).length === 2 && sent(state).at(-1).body.messages[1].content.includes('Kürze den Text'),
+    'the quick action should send its own request',
+  );
   await page.click(ai('discard'));
   check((await page.locator(ai('result')).count()) === 0, '"Verwerfen" should remove the suggestion');
   check((await docText()) === original, '"Verwerfen" should leave the document unchanged');
 
   // A7. The answer appears as it arrives; "Abbrechen" cuts the connection
-  // (the gateway sees it) and leaves the document alone.
-  await gateway('POST', {text: `<vorschlag>\n${'Ein langer Satz ohne Ende. '.repeat(40)}\n</vorschlag>`, delay: 250});
+  // (the server sees it) and leaves the document alone.
+  await mock('POST', {text: `<vorschlag>\n${'Ein langer Satz ohne Ende. '.repeat(40)}\n</vorschlag>`, delay: 250});
   await review('korrigieren');
   await page.click(ai('send'));
   await page.waitForFunction(
@@ -256,18 +255,18 @@ export async function checkAssistant(browser, check) {
     ai('stream'),
     {timeout: 15000},
   );
-  state = await gateway();
+  state = await mock();
   check(
     !sent(state).at(-1).completed && !sent(state).at(-1).aborted,
-    'the answer should be shown while the gateway is still sending',
+    'the answer should be shown while the server is still sending',
   );
   await page.click(ai('abort'));
   let aborted = false;
   for (let attempt = 0; attempt < 40 && !aborted; attempt++) {
     await page.waitForTimeout(100);
-    aborted = sent(await gateway()).at(-1).aborted;
+    aborted = sent(await mock()).at(-1).aborted;
   }
-  check(aborted, '"Abbrechen" should cut the connection to the gateway');
+  check(aborted, '"Abbrechen" should cut the connection to the server');
   check((await page.locator(`${ai('running')}, ${ai('result')}`).count()) === 0, 'an aborted request should leave no answer');
   check((await page.textContent(ai('notice'))).includes('Abgebrochen'), 'aborting should be confirmed');
   check((await docText()) === original, 'aborting should leave the document unchanged');
@@ -275,7 +274,7 @@ export async function checkAssistant(browser, check) {
   // A8. A suggestion that does not compile is shown with a warning;
   // "Nachbessern" opens the review dialog with the compiler message and
   // sends nothing by itself. "Bearbeiten" changes the suggestion first.
-  await gateway('POST', {text: '<vorschlag>\n#gibtesnicht\n</vorschlag>', delay: 15});
+  await mock('POST', {text: '<vorschlag>\n#gibtesnicht\n</vorschlag>', delay: 15});
   await review('uebersetzen');
   await page.click(ai('send'));
   await page.waitForSelector(ai('compile-warning'), {timeout: 30000});
@@ -283,7 +282,7 @@ export async function checkAssistant(browser, check) {
     (await page.textContent(ai('compile-warning'))).includes('unknown variable: gibtesnicht'),
     'the warning should carry the compiler message',
   );
-  const before = sent(await gateway()).length;
+  const before = sent(await mock()).length;
   await page.click(ai('refine'));
   await page.waitForSelector(ai('review'));
   check(
@@ -293,7 +292,7 @@ export async function checkAssistant(browser, check) {
   check((await page.inputValue(ai('previous'))) === '#gibtesnicht', '"Nachbessern" should show the suggestion so far');
   check((await page.textContent(ai('request'))).includes('<bisher>'), 'the suggestion so far should be part of the shown request');
   await page.waitForTimeout(300);
-  check(sent(await gateway()).length === before, '"Nachbessern" should send nothing before "Senden"');
+  check(sent(await mock()).length === before, '"Nachbessern" should send nothing before "Senden"');
   await page.click(ai('cancel'));
   await page.click(ai('edit'));
   await page.fill(ai('proposal-edit'), 'Der Text ist bearbeitet.');
@@ -306,42 +305,52 @@ export async function checkAssistant(browser, check) {
   await page.click('button[title="Rückgängig"]');
   check((await docText()) === original, 'undo should take the edited suggestion back');
 
-  // A9. Answers of the gateway other than success get a clear message.
-  for (const [status, words] of [
+  // A9. Answers of the server other than success get a clear message, with
+  // what Mistral says about a request it refuses.
+  const failures = [
     [429, 'Anfragelimit'],
     [401, 'Sitzung ist abgelaufen'],
-    [400, 'lehnt die Anfrage ab'],
-    [503, 'nicht erreichbar'],
-  ]) {
-    await gateway('POST', {status});
+    [422, 'Mistral lehnt die Anfrage ab (Status 422): mock status 422'],
+    [400, 'Mistral lehnt die Anfrage ab (Status 400): mock status 400'],
+    [503, 'Mistral ist gerade nicht erreichbar (Status 503)'],
+  ];
+  for (const [status, words] of failures) {
+    await mock('POST', {status});
     await review('korrigieren');
     await page.click(ai('send'));
     await page.waitForSelector(`${ai('notice')}.error`, {timeout: 15000});
     const notice = await page.textContent(ai('notice'));
     check(notice.includes(words), `status ${status} should be explained, got "${notice}"`);
   }
-  check(sent(await gateway()).length === before + 4, 'a failed request should not be repeated by itself');
+  check(sent(await mock()).length === before + failures.length, 'a failed request should not be repeated by itself');
 
-  // A10. stop_reason: a cut-off answer and a refusal are reported.
-  await gateway('POST', {status: 0, stopReason: 'max_tokens', text: '<vorschlag>\nHalber Sa'});
+  // A10. finish_reason: an answer that was cut off, or that ended in another
+  // way than normally, is reported.
+  await mock('POST', {status: 0, finishReason: 'length', text: '<vorschlag>\nHalber Sa'});
   await review('korrigieren');
   await page.click(ai('send'));
   await page.waitForSelector(ai('stop-warning'), {timeout: 15000});
   check((await page.textContent(ai('stop-warning'))).includes('abgeschnitten'), 'a cut-off answer should be reported');
   check((await page.textContent(ai('after'))).includes('Halber Sa'), 'the cut-off suggestion should still be shown');
   await page.click(ai('discard'));
-  await gateway('POST', {stopReason: 'refusal', text: ''});
-  await review('korrigieren');
-  await page.click(ai('send'));
-  await page.waitForSelector(ai('stop-warning'), {timeout: 15000});
-  check((await page.textContent(ai('stop-warning'))).includes('abgelehnt'), 'a refusal should be reported');
-  check((await page.locator(ai('apply')).count()) === 0, 'a refusal should offer nothing to take over');
-  await page.click(ai('discard'));
+  for (const [finishReason, words] of [
+    ['model_length', 'zu groß'],
+    ['error', 'endete unerwartet (error)'],
+  ]) {
+    await mock('POST', {finishReason, text: ''});
+    await review('korrigieren');
+    await page.click(ai('send'));
+    await page.waitForSelector(ai('stop-warning'), {timeout: 15000});
+    const warning = await page.textContent(ai('stop-warning'));
+    check(warning.includes(words), `the finish reason ${finishReason} should be reported, got "${warning}"`);
+    check((await page.locator(ai('apply')).count()) === 0, 'an empty answer should offer nothing to take over');
+    await page.click(ai('discard'));
+  }
 
   // A11. "Fehler beheben": the diagnostics of the compiler and the section
   // with the error go along; each message can be left out, and the excerpt
   // switches to the whole document.
-  await gateway('POST', {stopReason: 'end_turn', text: 'Antwort.'});
+  await mock('POST', {finishReason: 'stop', text: 'Antwort.'});
   await page.click('.cm-content');
   await page.keyboard.press('Control+End');
   await page.keyboard.type('\n#kaputt');
@@ -372,7 +381,7 @@ export async function checkAssistant(browser, check) {
   // A12. "Typst erzeugen" takes the description from the input field and
   // inserts at the cursor.
   await page.fill(ai('prompt'), 'Schraube, Drehmoment, Werkzeug');
-  await gateway('POST', {text: '<vorschlag>\n#table(columns: 3, [Schraube], [Drehmoment], [Werkzeug])\n</vorschlag>'});
+  await mock('POST', {text: '<vorschlag>\n#table(columns: 3, [Schraube], [Drehmoment], [Werkzeug])\n</vorschlag>'});
   await page.click('[data-action="tabelle"]');
   await page.waitForSelector(ai('review'));
   check(
@@ -389,10 +398,10 @@ export async function checkAssistant(browser, check) {
   check((await page.inputValue(ai('instruction'))).includes('Typst-Quelltext'), 'the conversion should fill the instruction');
   check((await page.inputValue(ai('excerpt'))) === '#kaputt', 'the selection should go along for the conversion');
   await page.fill(ai('excerpt'), '# Montage\n**Wichtig:** Deckel aufsetzen.');
-  await gateway('POST', {text: '<vorschlag>\n== Montage\n*Wichtig:* Deckel aufsetzen.\n</vorschlag>'});
+  await mock('POST', {text: '<vorschlag>\n== Montage\n*Wichtig:* Deckel aufsetzen.\n</vorschlag>'});
   await page.click(ai('send'));
   await page.waitForSelector(ai('result'), {timeout: 15000});
-  const convertRequest = sent(await gateway()).at(-1).body.messages[0].content;
+  const convertRequest = sent(await mock()).at(-1).body.messages[1].content;
   check(
     convertRequest.includes('Typst-Quelltext') && convertRequest.includes('**Wichtig:** Deckel aufsetzen.'),
     'the pasted content should be sent with the conversion instruction',
@@ -414,19 +423,18 @@ export async function checkAssistant(browser, check) {
   await page.waitForSelector(ai('images'));
   const offered = await page.textContent(ai('images'));
   check(offered.includes('bilder/foto.png') && !offered.includes('logo.svg'), `raster images of the excerpt should be offered, got "${offered}"`);
-  check(!(await page.textContent(ai('request'))).includes('"image"'), 'an image should not go along unasked');
+  check(!(await page.textContent(ai('request'))).includes('"image_url"'), 'an image should not go along unasked');
   await page.check(`${ai('images')} input`);
-  await page.waitForFunction((selector) => document.querySelector(selector)?.textContent.includes('"image"'), ai('request'));
+  await page.waitForFunction((selector) => document.querySelector(selector)?.textContent.includes('"image_url"'), ai('request'));
   check((await page.textContent(ai('hints'))).includes('bilder/foto.png'), 'the hints should name the image that goes along');
-  await gateway('POST', {text: 'Antwort.'});
+  await mock('POST', {text: 'Antwort.'});
   await page.click(ai('send'));
   await page.waitForSelector(ai('result'), {timeout: 15000});
-  const withImage = sent(await gateway()).at(-1).body.messages[0].content;
+  const withImage = sent(await mock()).at(-1).body.messages[1].content;
   check(
     Array.isArray(withImage) &&
-      withImage[0]?.type === 'image' &&
-      withImage[0].source.media_type === 'image/png' &&
-      withImage[0].source.data.length > 50 &&
+      withImage[0]?.type === 'image_url' &&
+      /^data:image\/png;base64,.{50,}$/.test(withImage[0].image_url) &&
       withImage[1]?.type === 'text',
     `the ticked image should be sent with the text, got ${JSON.stringify(withImage).slice(0, 200)}`,
   );
@@ -435,12 +443,13 @@ export async function checkAssistant(browser, check) {
   // A12c. A file from OpenCloud as context: the file dialog opens only on
   // the button, the chosen file is shown, editable and can be left out; the
   // request carries exactly what the dialog shows. Images and PDFs go along
-  // as blocks of their own.
-  await page.evaluate(() => {
+  // as chunks of their own, as data URLs.
+  const PDF_ATTACHED = `%PDF-1.4 harness ${'x'.repeat(300)}`;
+  await page.evaluate((pdf) => {
     window.__files.set('/alt/anleitung.md', '# Montage\n\n1. Deckel **fest** aufsetzen.\n');
-    window.__files.set('/alt/pruefung.pdf', new TextEncoder().encode('%PDF-1.4 harness').buffer);
+    window.__files.set('/alt/pruefung.pdf', new TextEncoder().encode(pdf).buffer);
     window.__files.set('/alt/brief.doc', 'binär');
-  });
+  }, PDF_ATTACHED);
   const picks = () => page.evaluate(() => window.__harness.picks.length);
   await review('korrigieren');
   check((await picks()) === 0, 'the file dialog should not open by itself');
@@ -463,7 +472,7 @@ export async function checkAssistant(browser, check) {
   await page.waitForFunction(
     (selector) => {
       const text = document.querySelector(selector)?.textContent ?? '';
-      return text.includes('"document"') && text.includes('"image"');
+      return text.includes('"document_url"') && text.includes('"image_url"');
     },
     ai('request'),
   );
@@ -471,9 +480,10 @@ export async function checkAssistant(browser, check) {
     /brief\.doc\s+\(dieses Format kann nicht mitgesendet werden\)/.test(await page.textContent(ai('files'))),
     'a format that cannot be read should be named and not sent',
   );
+  const pdfHints = await page.textContent(ai('hints'));
   check(
-    (await page.textContent(ai('hints'))).includes('PDF-Dateien') === ((await page.inputValue(ai('review-target'))) !== 'claude'),
-    'a PDF for a target other than Claude should get a hint',
+    pdfHints.includes('PDF-Dateien') && pdfHints.includes('Text auslesen'),
+    `a PDF as attachment should get a hint that names "Text auslesen", got "${pdfHints}"`,
   );
   check(
     (await page.inputValue(ai('file-mode'))) === '' && !(await page.textContent(ai('request'))).includes('Vorgabe für die mitgesendeten Dateien'),
@@ -484,28 +494,33 @@ export async function checkAssistant(browser, check) {
     `the size should name the attachments apart from the text, got "${await page.textContent(ai('size'))}"`,
   );
   const shownWithFiles = await page.textContent(ai('request'));
-  const sentBefore = sent(await gateway()).length;
-  await gateway('POST', {text: 'Antwort.'});
+  const sentBefore = sent(await mock()).length;
+  await mock('POST', {text: 'Antwort.'});
   await page.click(ai('send'));
   await page.waitForSelector(ai('result'), {timeout: 15000});
-  state = await gateway();
+  state = await mock();
   const withFiles = sent(state).at(-1).body;
-  const fileBlocks = withFiles.messages[0].content;
+  const fileChunks = withFiles.messages[1].content;
   check(sent(state).length === sentBefore + 1, 'files should go along with the one request of "Senden"');
   check(
-    Array.isArray(fileBlocks) &&
-      fileBlocks.map((block) => block.type).join() === 'image,document,text' &&
-      fileBlocks[1].source.media_type === 'application/pdf' &&
-      atob(fileBlocks[1].source.data) === '%PDF-1.4 harness' &&
-      fileBlocks[2].text.includes('<datei name="anleitung.md">\n# Montage\n\n1. Deckel aufsetzen, Kontakt: lager@example.org\n\n</datei>') &&
+    Array.isArray(fileChunks) &&
+      fileChunks.map((chunk) => chunk.type).join() === 'image_url,document_url,text' &&
+      fileChunks[0].image_url.startsWith('data:image/png;base64,') &&
+      fileChunks[1].document_url === `data:application/pdf;base64,${Buffer.from(PDF_ATTACHED).toString('base64')}` &&
+      fileChunks[1].document_name === 'pruefung.pdf' &&
+      fileChunks[2].text.includes('<datei name="anleitung.md">\n# Montage\n\n1. Deckel aufsetzen, Kontakt: lager@example.org\n\n</datei>') &&
       !JSON.stringify(withFiles).includes('brief.doc'),
-    `the request should carry the files as shown, got ${JSON.stringify(fileBlocks).slice(0, 400)}`,
+    `the request should carry the files as shown, got ${JSON.stringify(fileChunks).slice(0, 400)}`,
   );
-  const shortened = (key, value) =>
-    key === 'data' && typeof value === 'string' ? `(Dateidaten, ${value.length} Zeichen Base64)` : value;
+  // The dialog shortens the data of a file the way requestText does.
+  const shortened = (_key, value) => {
+    const dataUrl = typeof value === 'string' ? /^(data:[^;,]+;base64,)(.{200,})$/s.exec(value) : null;
+    return dataUrl ? `${dataUrl[1]}(Dateidaten, ${dataUrl[2].length} Zeichen Base64)` : value;
+  };
   check(
-    stable(JSON.parse(shownWithFiles)) === stable(JSON.parse(JSON.stringify(withFiles, shortened))),
-    'with files the request should be what the dialog showed',
+    shownWithFiles.includes('"data:application/pdf;base64,(Dateidaten, ') &&
+      stable(JSON.parse(shownWithFiles)) === stable(JSON.parse(JSON.stringify(withFiles, shortened))),
+    'with files the request should be what the dialog showed, the data of the files shortened',
   );
   await page.click(ai('discard'));
 
@@ -521,7 +536,7 @@ export async function checkAssistant(browser, check) {
     'converting a file should take the file along and no excerpt',
   );
   await page.waitForTimeout(300);
-  check(sent(await gateway()).length === sentBefore + 1, 'choosing a file should send nothing');
+  check(sent(await mock()).length === sentBefore + 1, 'choosing a file should send nothing');
   // The conversion starts with "Formatierung erhalten"; the mode is a block
   // of the request, its text can be edited, and it goes only with a file.
   const modeBlock = 'Vorgabe für die mitgesendeten Dateien:';
@@ -591,7 +606,7 @@ export async function checkAssistant(browser, check) {
   await page.fill(ai('prompt'), 'Prüfschritt Drehmoment');
   await page.click('.cm-content');
   await page.keyboard.press('Control+End');
-  const wordSentBefore = sent(await gateway()).length;
+  const wordSentBefore = sent(await mock()).length;
   await page.click('[data-action="datei-vorlage"]');
   await page.waitForSelector(ai('file-text'));
   check(
@@ -609,7 +624,7 @@ export async function checkAssistant(browser, check) {
     (await page.locator(ai('file-text')).nth(1).inputValue()) === '## Prüfung\n- Spannung messen\n| U | 24 V |',
     `an OpenDocument file should go along with its text, got ${JSON.stringify(await page.locator(ai('file-text')).nth(1).inputValue())}`,
   );
-  const shownWord = JSON.parse(await page.textContent(ai('request'))).messages[0].content;
+  const shownWord = JSON.parse(await page.textContent(ai('request'))).messages[1].content;
   check(
     typeof shownWord === 'string' &&
       shownWord.includes('Prüfschritt Drehmoment') &&
@@ -619,12 +634,12 @@ export async function checkAssistant(browser, check) {
       shownWord.includes('<datei name="alt.odt">\n## Prüfung'),
     `the request should carry the context and the edited text of the Word file, got ${shownWord}`,
   );
-  check(sent(await gateway()).length === wordSentBefore, 'reading a Word file should send nothing');
+  check(sent(await mock()).length === wordSentBefore, 'reading a Word file should send nothing');
   await screenshot('assistent-dateien');
-  await gateway('POST', {text: '<vorschlag>\n= Prüfung\n</vorschlag>'});
+  await mock('POST', {text: '<vorschlag>\n= Prüfung\n</vorschlag>'});
   await page.click(ai('send'));
   await page.waitForSelector(ai('result'), {timeout: 15000});
-  check(sent(await gateway()).at(-1).body.messages[0].content === shownWord, 'the request should be what the dialog showed');
+  check(sent(await mock()).at(-1).body.messages[1].content === shownWord, 'the request should be what the dialog showed');
   check(
     (await page.evaluate(() => window.localStorage.getItem('typst-editor.aiDocumentKind'))) === 'pruefanweisung',
     'the kind of document should be remembered',
@@ -642,21 +657,21 @@ export async function checkAssistant(browser, check) {
   await page.evaluate(() => (window.__pick = undefined));
 
   // A12f. Mistral's document service: "Text auslesen" sends a PDF to the
-  // gateway on the click, in Mistral's own format and with the user's token.
-  // Its text then goes along in place of the file, whatever the target; the
-  // images of the PDF can be put into bilder/.
+  // server on the click, in Mistral's own format and with the user's token.
+  // Its text then goes along in place of the file; the images of the PDF can
+  // be put into bilder/.
   const PDF = '%PDF-1.4 kurz';
   await page.evaluate((content) => {
     window.__files.set('/alt/kurzanleitung.pdf', new TextEncoder().encode(content).buffer);
     window.__pick = '/alt/kurzanleitung.pdf';
   }, PDF);
-  const ocrCalls = async () => (await gateway()).log.filter((entry) => entry.path === '/v1/ocr');
+  const ocrCalls = async () => (await mock()).log.filter((entry) => entry.path === '/mistral/v1/ocr');
   await page.click('.cm-content');
   await page.keyboard.press('Control+End');
   await page.click('[data-action="datei-umwandeln"]');
   await page.waitForSelector(ai('read-file'));
   check(
-    (await ocrCalls()).length === 0 && (await page.textContent(ai('request'))).includes('"document"'),
+    (await ocrCalls()).length === 0 && (await page.textContent(ai('request'))).includes('"document_url"'),
     'before "Text auslesen" the PDF should be an attachment and nothing should be read',
   );
   const uploadsBefore = await page.evaluate(() => window.__harness.uploads.length);
@@ -684,7 +699,7 @@ export async function checkAssistant(browser, check) {
   );
   let readRequest = await page.textContent(ai('request'));
   check(
-    !readRequest.includes('"document"') && readRequest.includes('<datei name=\\"kurzanleitung.pdf\\">\\n# Kurzanleitung'),
+    !readRequest.includes('"document_url"') && readRequest.includes('<datei name=\\"kurzanleitung.pdf\\">\\n# Kurzanleitung'),
     'after "Text auslesen" the text should go along and the PDF should not',
   );
   check(!(await page.textContent(ai('hints'))).includes('PDF-Dateien'), 'a PDF that goes as text needs no hint about PDF');
@@ -714,7 +729,7 @@ export async function checkAssistant(browser, check) {
   await page.click(ai('unread-file'));
   readRequest = await page.textContent(ai('request'));
   check(
-    readRequest.includes('"document"') && !readRequest.includes('# Kurzanleitung') && (await page.locator(ai('file-text')).count()) === 0,
+    readRequest.includes('"document_url"') && !readRequest.includes('# Kurzanleitung') && (await page.locator(ai('file-text')).count()) === 0,
     '"Wieder als Anhang senden" should send the PDF itself again',
   );
   // A scan (an image) is read the same way, as image_url.
@@ -729,40 +744,31 @@ export async function checkAssistant(browser, check) {
     `a scan should be read as image, got ${JSON.stringify(scan).slice(0, 120)}`,
   );
   check(
-    !(await page.textContent(ai('request'))).includes('"image"'),
+    !(await page.textContent(ai('request'))).includes('"image_url"'),
     'a scan that was read should go along as text, not as image',
   );
   await page.click(ai('cancel'));
   await page.evaluate(() => (window.__pick = undefined));
 
-  // A12g. Web search: offered for Mistral only and off unless asked for. With
-  // it the request goes to Mistral's conversations API through the Mistral
-  // services of the server, exactly as the dialog shows it; the answer names
-  // its sources.
-  const searches = async () => (await gateway()).log.filter((entry) => entry.path === '/mistral/v1/conversations');
+  // A12g. Web search: offered where the server has it and off unless asked
+  // for. With it the request goes to Mistral's conversations API, exactly as
+  // the dialog shows it; the answer names its sources.
+  const searches = async () => (await mock()).log.filter((entry) => entry.path === '/mistral/v1/conversations');
   await page.fill(ai('prompt'), '');
   await review('korrigieren');
-  await page.selectOption(ai('review-target'), 'mistral');
   check(
     (await page.locator(ai('search')).count()) === 1 && !(await page.isChecked(ai('search'))),
-    'web search should be offered for Mistral and be off',
+    'web search should be offered and be off',
   );
-  check((await page.textContent(ai('request'))).includes('"messages"'), 'without web search the request should be the usual one');
-  await page.selectOption(ai('review-target'), 'claude');
-  check((await page.locator(ai('search')).count()) === 0, 'web search should not be offered for another target');
+  check((await page.textContent(ai('request'))).includes('"messages"'), 'without web search the request should be a chat completion');
   await page.click(ai('cancel'));
-  // The quick action starts with Mistral and the search switched on.
-  await page.selectOption(ai('target'), 'claude');
+  // The quick action starts with the search switched on.
   await page.fill(ai('prompt'), 'Anzugsdrehmoment für Schrauben M4');
   await page.click('.cm-content');
   await page.keyboard.press('Control+End');
   await page.click('[data-action="recherche"]');
   await page.waitForSelector(ai('review'));
-  check(
-    (await page.inputValue(ai('review-target'))) === 'mistral' && (await page.isChecked(ai('search'))),
-    '"Im Internet recherchieren" should start with Mistral and the search on',
-  );
-  check((await page.locator(ai('count')).count()) === 0, 'the token count of the gateway does not apply to a search request');
+  check(await page.isChecked(ai('search')), '"Im Internet recherchieren" should start with the search on');
   const shownSearch = JSON.parse(await page.textContent(ai('request')));
   check(
     shownSearch.tools.length === 1 &&
@@ -777,8 +783,8 @@ export async function checkAssistant(browser, check) {
     `the dialog should show the request in Mistral's format, got ${JSON.stringify(shownSearch).slice(0, 400)}`,
   );
   check((await searches()).length === 0, 'nothing should be sent to Mistral before "Senden"');
-  const messagesBefore = sent(await gateway()).length;
-  await gateway('POST', {text: 'Laut Hersteller gilt:\n<vorschlag>\nM4: 2,5 Nm #footnote[#link("https://example.org/drehmoment")[Drehmomente]]\n</vorschlag>', delay: 30});
+  const chatBefore = sent(await mock()).length;
+  await mock('POST', {text: 'Laut Hersteller gilt:\n<vorschlag>\nM4: 2,5 Nm #footnote[#link("https://example.org/drehmoment")[Drehmomente]]\n</vorschlag>', delay: 30});
   await page.click(ai('send'));
   await page.waitForSelector(ai('searching'), {timeout: 10000});
   check((await page.textContent(ai('searching'))).includes('Anzugsdrehmoment M4'), 'the running answer should name what is searched for');
@@ -791,7 +797,7 @@ export async function checkAssistant(browser, check) {
       stable(searched[0].body) === stable(shownSearch),
     `the search request should go out once, with the token and as shown, got ${JSON.stringify(searched).slice(0, 300)}`,
   );
-  check(sent(await gateway()).length === messagesBefore, 'a search request should not go to the gateway as well');
+  check(sent(await mock()).length === chatBefore, 'a search request should not go to chat completions as well');
   const sourceLinks = await page.$$eval(`${ai('sources')} a`, (links) =>
     links.map((link) => `${link.textContent}|${link.href}|${link.target}|${link.rel}`),
   );
@@ -805,17 +811,18 @@ export async function checkAssistant(browser, check) {
   const searchEntry = await page.locator(ai('log-entry')).first().textContent();
   check(searchEntry.includes('Anfrage mit Websuche') && searchEntry.includes('web_search'), 'the log should list the search request');
   await page.click(ai('discard'));
-  // Switched off in the dialog, the same action is a usual request to the gateway.
+  // Switched off in the dialog, the same action is a chat completion.
   await page.click('[data-action="recherche"]');
   await page.waitForSelector(ai('review'));
   await page.uncheck(ai('search'));
+  const withoutSearch = await page.textContent(ai('request'));
   check(
-    (await page.textContent(ai('request'))).includes('"messages"') && (await page.locator(ai('count')).count()) === 1,
-    'without the switch the request should be the usual one',
+    withoutSearch.includes('"messages"') && !withoutSearch.includes('"tools"'),
+    'without the switch the request should be a chat completion',
   );
   await page.check(ai('search'));
   // "Abbrechen" while Mistral answers cuts the connection.
-  await gateway('POST', {text: 'x'.repeat(600), delay: 60});
+  await mock('POST', {text: 'x'.repeat(600), delay: 60});
   await page.click(ai('send'));
   await page.waitForSelector(ai('abort'));
   await page.waitForTimeout(400);
@@ -823,7 +830,7 @@ export async function checkAssistant(browser, check) {
   await page.waitForTimeout(400);
   check((await searches()).at(-1).aborted === true, 'aborting a search should cut the connection');
   // An answer of Mistral other than success gets a clear message.
-  await gateway('POST', {status: 422, delay: 15});
+  await mock('POST', {status: 422, delay: 15});
   await page.click('[data-action="recherche"]');
   await page.waitForSelector(ai('review'));
   await page.click(ai('send'));
@@ -832,38 +839,53 @@ export async function checkAssistant(browser, check) {
     ai('notice'),
     {timeout: 15000},
   );
-  await gateway('POST', {status: 0, text: 'Antwort des nachgebildeten Gateways.'});
+  await mock('POST', {status: 0, text: 'Antwort.'});
   await page.fill(ai('prompt'), '');
-  await page.selectOption(ai('target'), 'mistral');
 
   // A13. The log lists every request of the session with its exact text.
-  state = await gateway();
+  state = await mock();
   const posts = state.log.filter((entry) => entry.method === 'POST').length;
   const entries = await page.$$eval(ai('log-entry'), (items) => items.map((item) => item.textContent));
   check(entries.length === posts, `the log should list every request: ${entries.length} entries, ${posts} requests`);
   check(
-    entries.some((entry) => entry.includes('Claude') && entry.includes('Bitte förmlich.') && entry.includes('max@example.org')),
-    'the log should show the sent text and the target',
+    entries.some((entry) => entry.includes('Bitte förmlich.') && entry.includes('max@example.org')),
+    'the log should show the sent text',
   );
   check(entries.some((entry) => entry.includes('abgebrochen')), 'the log should mark the aborted request');
 
   const errors = await page.evaluate(() => window.__harness.errors);
   check(errors.length === 0, `assistant page errors: ${errors.join(' | ')}`);
 
-  // A14. The target is remembered across openings of the editor.
-  await page.selectOption(ai('target'), 'lokal');
+  // A14. Loaded again, the editor asks the server once again; the place line
+  // names the model the server reports. The log does not outlive the session.
+  await mock('DELETE');
+  await mock('POST', {model: 'mistral-medium-latest'});
   await openEditor('?aiUrl=/llm');
   await page.click('button[aria-label="Assistent"]');
-  check((await page.inputValue(ai('target'))) === 'lokal', 'the target should be remembered for the next opening');
-  check((await page.textContent(ai('place'))).includes('im Haus'), 'lokal should be named as in-house');
+  await page.waitForTimeout(300);
+  state = await mock();
+  check(
+    state.log.map((entry) => `${entry.method} ${entry.path}`).join() === 'GET /mistral/v1/services',
+    `loading the editor again should ask once what is offered, got ${JSON.stringify(state.log).slice(0, 300)}`,
+  );
+  check(
+    (await page.textContent(ai('place'))).includes('Modell: mistral-medium-latest'),
+    'the place line should name the model the server reports',
+  );
   check((await page.locator(ai('log-entry')).count()) === 0, 'the log should not outlive the session');
 
-  // A14a. Without the document service in the list of the gateway there is
-  // no "Text auslesen"; a PDF stays an attachment. Without the Mistral
-  // services there is no web search.
-  await gateway('POST', {models: ['mistral'], services: []});
+  // A14a. Without `ocr` in the services there is no "Text auslesen" and a
+  // PDF stays an attachment; without `web_search` there is neither the switch
+  // nor the research action. Without a name of the model the place line does
+  // without it.
+  await mock('POST', {services: ['chat'], model: ''});
   await openEditor('?aiUrl=/llm');
   await page.click('button[aria-label="Assistent"]');
+  const placeWithoutModel = await page.textContent(ai('place'));
+  check(
+    placeWithoutModel.includes('Mistral (EU)') && !placeWithoutModel.includes('Modell'),
+    `without a name of the model the place line should not name one, got "${placeWithoutModel}"`,
+  );
   await page.evaluate(() => {
     window.__files.set('/alt/kurzanleitung.pdf', new TextEncoder().encode('%PDF-1.4 kurz').buffer);
     window.__pick = '/alt/kurzanleitung.pdf';
@@ -872,18 +894,26 @@ export async function checkAssistant(browser, check) {
   await page.click('[data-action="datei-umwandeln"]');
   await page.waitForFunction((selector) => document.querySelector(selector)?.textContent.includes('1 PDF'), ai('size'));
   check((await page.locator(ai('read-file')).count()) === 0, 'without the document service "Text auslesen" should not be offered');
+  const hintsWithoutOcr = await page.textContent(ai('hints'));
+  check(
+    hintsWithoutOcr.includes('PDF-Dateien') && !hintsWithoutOcr.includes('Text auslesen'),
+    `without the document service the hint on PDFs should not name it, got "${hintsWithoutOcr}"`,
+  );
   check(
     (await page.locator('[data-action="recherche"]').count()) === 0 && (await page.locator(ai('search')).count()) === 0,
-    'without the Mistral services web search should not be offered',
+    'without web search neither the switch nor the research action should be offered',
   );
   await page.click(ai('cancel'));
 
-  // A15. A gateway that offers nothing: no assistant.
-  await gateway('POST', {models: []});
+  // A15. A server that offers no chat: no assistant.
+  await mock('POST', {services: ['ocr', 'web_search']});
   await openEditor('?aiUrl=/llm');
   await page.waitForTimeout(500);
-  check((await page.locator('button[aria-label="Assistent"]').count()) === 0, 'without targets there should be no assistant');
+  check(
+    (await page.locator('button[aria-label="Assistent"]').count()) === 0,
+    'without chat in the services there should be no assistant',
+  );
 
-  await gateway('DELETE');
+  await mock('DELETE');
   await context.close();
 }

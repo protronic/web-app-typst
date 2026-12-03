@@ -90,9 +90,8 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
   erreichbar, Name oder Version unbekannt), steht das als Meldung am Import.
   Andere Namensräume als `@preview` und Importe mit berechnetem Paketnamen
   werden nicht unterstützt
-- KI-Assistent (Claude, Mistral oder lokales Modell) über das LLM-Gateway des
-  Servers, abgeschaltet ohne die Einstellung `aiUrl`: siehe
-  [KI-Assistent](#ki-assistent)
+- KI-Assistent mit Mistral über die Mistral-Dienste des Servers, abgeschaltet
+  ohne die Einstellung `aiUrl`: siehe [KI-Assistent](#ki-assistent)
 - Autosave über den OpenCloud `AppWrapper` (debounced) plus expliziter
   Speichern-Button
 - Schriften wie in der Typst-Kommandozeile: Libertinus Serif (Text), DejaVu
@@ -114,12 +113,14 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
 ## KI-Assistent
 
 Schreib- und Typst-Hilfe in der Seitenleiste „Assistent“ (Knopf in der
-Werkzeugleiste, nur im Bearbeiten-Modus), wahlweise mit Mistral, Claude oder
-einem lokalen Modell. Welche Ziele es gibt, bestimmt das LLM-Gateway des
-Servers (opencloud-compose: Modul `ai/llm-gateway.yml`).
+Werkzeugleiste, nur im Bearbeiten-Modus) mit einem Modell von Mistral
+(Anbieter in der EU). Alle Anfragen gehen an einen Dienst des eigenen Servers,
+`mistral-services` (opencloud-compose: Modul `ai/llm-gateway.yml`), im Format
+von Mistral und mit Mistrals SDK (`@mistralai/mistralai`). Der Dienst bestimmt
+das Modell und fügt den Schlüssel für Mistral hinzu.
 
 **Einschalten und abschalten.** Der Assistent ist aus, solange `apps.yaml`
-kein Gateway nennt:
+die Adresse des Dienstes nicht nennt:
 
 ```yaml
 typst-editor:
@@ -127,10 +128,11 @@ typst-editor:
     aiUrl: /llm
 ```
 
-Ohne `aiUrl` gibt es keinen Knopf, keine Seitenleiste und keinen Abruf; zum
-Abschalten die Zeile entfernen. Der Assistent bleibt auch aus, wenn das
-Gateway keine Ziele anbietet oder nicht antwortet, wenn `aiUrl` auf einen
-anderen Server zeigt und für schreibgeschützte Dokumente.
+Der Editor erreicht den Dienst unter `<aiUrl>/mistral`. Ohne `aiUrl` gibt es
+keinen Knopf, keine Seitenleiste und keinen Abruf; zum Abschalten die Zeile
+entfernen. Der Assistent bleibt auch aus, wenn der Dienst `chat` nicht
+anbietet oder nicht antwortet, wenn `aiUrl` auf einen anderen Server zeigt und
+für schreibgeschützte Dokumente.
 
 **Funktionen.** Schnellaktionen für die Auswahl, sonst für den Abschnitt an
 der Schreibmarke: umformulieren, kürzen, korrigieren, übersetzen; eingefügten
@@ -139,16 +141,15 @@ umwandeln; Tabelle, Formel, Gliederung oder Vorlage aus einer Beschreibung
 erzeugen; Fehler
 beheben (mit den Meldungen des Compilers); für Arbeitsanweisungen Stichpunkte
 ausformulieren, einheitlich formulieren und einen Sicherheitshinweis
-vorschlagen. Dazu ein freies Eingabefeld. Das zuletzt gewählte Ziel merkt
-sich der Browser (`localStorage`).
+vorschlagen. Dazu ein freies Eingabefeld.
 
 **Dokumentart als Kontext.** In der Seitenleiste und im Prüfdialog lässt sich
 die Art des Dokuments wählen: Arbeitsanweisung, Montageanleitung,
 Prüfanweisung, Elektronik-Dokumentation, Bedienungsanleitung, Präsentation oder ohne
 Angabe. Die Gepflogenheiten dieser Dokumentart gehen als „Kontext zur Art des
 Dokuments“ mit; der Text steht im Prüfdialog und ist dort änderbar. Die Wahl
-merkt sich der Browser wie das Ziel. Die Texte stehen in `DOCUMENT_CONTEXTS`
-(`src/assistant.ts`).
+merkt sich der Browser (`localStorage`). Die Texte stehen in
+`DOCUMENT_CONTEXTS` (`src/assistant.ts`).
 
 **Dateien aus OpenCloud als Kontext.** Im Dialog „Anfrage prüfen“ öffnet
 „Datei aus OpenCloud hinzufügen …“ den Dateidialog von OpenCloud (derselbe
@@ -164,9 +165,9 @@ Tabellenzeilen `| a | b |`; Bilder und Formatierung fallen weg. Das Auslesen
 läuft im Browser ohne weitere Abhängigkeit (`src/officeText.ts`). Bilder
 (`png`, `jpg`, `gif`, `webp`) und PDF (bis 8 MB) gehen als Anhang mit. Jede
 Datei ist einzeln abwählbar; gelesen wird sie erst nach der Wahl im
-Dateidialog, gesendet erst mit „Senden“. PDF versteht nicht jedes Ziel (der
-Dialog weist bei Mistral und Lokal darauf hin, das Gateway meldet es dann als
-abgelehnte Anfrage). Ältere Office-Formate (`doc`) sowie Tabellen und
+Dateidialog, gesendet erst mit „Senden“. Ob ein PDF als Anhang gelesen wird,
+hängt vom Modell ab; der Dialog weist darauf hin und nennt „Text auslesen“
+als sicheren Weg. Ältere Office-Formate (`doc`) sowie Tabellen und
 Präsentationen (`xlsx`, `pptx`, `ods`, `odp`) kann der Editor nicht lesen:
 vorher als PDF speichern.
 
@@ -179,79 +180,71 @@ Sprache überarbeitet, nach den Gepflogenheiten der Dokumentart), „Nur Text“
 ist im Dialog änderbar (`FILE_MODES` in `src/assistant.ts`). „Datei nach Typst
 umwandeln …“ beginnt mit „Formatierung erhalten“.
 
-Das Gateway reicht Bilder an Mistral und das lokale Ziel als `image_url`
-weiter, PDF als `file`-Teil im Format von OpenAI. Bilder verstehen damit alle
-Modelle mit Bildeingabe; ob ein Anbieter den `file`-Teil annimmt, hängt von
-ihm ab. Claude bekommt beides unverändert.
+Bilder gehen als `image_url` mit, PDF als `document_url`, beide als Data-URL
+in der Nachricht.
 
-**Text auslesen (Mistrals Dokumentendienst).** Listet das Gateway den Dienst
-`mistral-ocr` (opencloud-compose: gesetzter `LLM_MISTRAL_API_KEY`), bekommt
-jedes gewählte PDF und jedes Bild den Knopf „Text auslesen (sendet die Datei
-an Mistral)“. Der Dienst liest die Datei zu Markdown mit Überschriften, Listen
-und Tabellen; dieser Text steht danach änderbar im Dialog und geht statt der
-Datei mit. So lässt sich ein PDF mit jedem Ziel umwandeln, auch wenn dessen
-Modell keine PDF liest. Enthält die Datei Bilder, legt „Bilder nach bilder/
-legen“ sie neben das Dokument (`<Dateiname>-1.jpeg` …) und trägt die Namen in
-den Text ein; ein Vorschlag kann sie dann mit `image("bilder/…")` einbinden.
-„Wieder als Anhang senden“ verwirft den ausgelesenen Text.
+**Text auslesen (Mistrals Dokumentendienst).** Bietet der Server den Dienst
+`ocr` an, bekommt jedes gewählte PDF und jedes Bild den Knopf „Text auslesen
+(sendet die Datei an Mistral)“. Der Dienst liest die Datei zu Markdown mit
+Überschriften, Listen und Tabellen; dieser Text steht danach änderbar im
+Dialog und geht statt der Datei mit. So lässt sich ein PDF umwandeln, auch
+wenn das Modell keine PDF liest. Enthält die Datei Bilder, legt „Bilder nach
+bilder/ legen“ sie neben das Dokument (`<Dateiname>-1.jpeg` …) und trägt die
+Namen in den Text ein; ein Vorschlag kann sie dann mit `image("bilder/…")`
+einbinden. „Wieder als Anhang senden“ verwirft den ausgelesenen Text.
 
-Der Aufruf nutzt Mistrals eigenes SDK (`@mistralai/mistralai`, nur die
-Funktion `ocrProcess`) und Format: `POST <aiUrl>/v1/ocr`, angemeldet wie alle
-Anfragen mit dem Token von OpenCloud. Er geht beim Klick hinaus, also vor
-„Senden“, genau einmal und steht im Protokoll der Sitzung
-(`src/documentService.ts`).
+Der Aufruf (`POST <aiUrl>/mistral/v1/ocr`, Funktion `ocrProcess` des SDK) geht
+beim Klick hinaus, also vor „Senden“, genau einmal und steht im Protokoll der
+Sitzung (`src/documentService.ts`).
 
-**Im Internet recherchieren (Mistrals Websuche).** Bietet der Server die
-Mistral-Dienste an (opencloud-compose: Container `mistral-services` im Modul
-`ai/llm-gateway.yml`, gesetzter `LLM_MISTRAL_API_KEY`), hat der Prüfdialog
-beim Ziel Mistral den Schalter „Im Internet recherchieren“. Er ist aus, außer
-bei der Schnellaktion „Im Internet recherchieren …“, die mit Mistral und
-eingeschalteter Suche beginnt. Mit dem Schalter sucht Mistral selbst mit
-Begriffen aus der Anfrage im Internet; die Seitenleiste zeigt, wonach gerade
-gesucht wird, und listet unter der Antwort die Quellen als Links. Die
-Systemvorgabe verlangt Belege im Vorschlag als Fußnote mit Link. Mistral
-berechnet die Suchen zusätzlich.
+**Im Internet recherchieren (Mistrals Websuche).** Bietet der Server den
+Dienst `web_search` an, hat der Prüfdialog den Schalter „Im Internet
+recherchieren“. Er ist aus, außer bei der Schnellaktion „Im Internet
+recherchieren …“, die mit eingeschalteter Suche beginnt. Mit dem Schalter
+sucht Mistral selbst mit Begriffen aus der Anfrage im Internet; die
+Seitenleiste zeigt, wonach gerade gesucht wird, und listet unter der Antwort
+die Quellen als Links. Die Systemvorgabe verlangt Belege im Vorschlag als
+Fußnote mit Link. Mistral berechnet die Suchen zusätzlich.
 
-So eine Anfrage kann das Gateway nicht übersetzen. Sie geht deshalb mit
-Mistrals eigenem SDK und Format an `POST <aiUrl>/mistral/v1/conversations`
-(Conversations-API mit dem Werkzeug `web_search`). Der Container
-`mistral-services` lässt nur diesen Endpunkt durch, setzt Modell, Werkzeuge
-und Denkstufe selbst, lässt bei Mistral nichts speichern (`store: false`) und
-fügt den Schlüssel hinzu. Der Prüfdialog zeigt die Anfrage in diesem Format;
-„Genau zählen“ gibt es dafür nicht. Bilder gehen als `image_url` mit, PDF als
-`document_url` (`src/webSearch.ts`).
+So eine Anfrage geht an `POST <aiUrl>/mistral/v1/conversations`
+(Conversations-API mit dem Werkzeug `web_search`, Funktion
+`betaConversationsStartStream` des SDK) statt an die Chat-Schnittstelle.
+`mistral-services` setzt Modell, Werkzeuge und Denkstufe selbst und lässt bei
+Mistral nichts speichern (`store: false`). Der Prüfdialog zeigt die Anfrage
+in diesem Format (`src/webSearch.ts`).
 
 **Datenfluss.**
 
-1. Beim Öffnen des Editors fragt er einmal `GET <aiUrl>/v1/models` nach den
-   Zielen und dem Dokumentendienst und, wenn Mistral dabei ist, einmal
-   `GET <aiUrl>/mistral/v1/services` nach der Websuche. Das sind die
-   einzigen Abrufe ohne Klick; sie enthalten nichts aus dem Dokument.
-2. Jede Aktion öffnet zuerst den Dialog „Anfrage prüfen“. Er zeigt das Ziel
-   und wohin die Daten gehen (Mistral: EU, Claude: USA, Lokal: im Haus), die
-   Anweisung, die Dokumentart mit ihrem Kontext und den Ausschnitt des
-   Dokuments (alle änderbar; Auswahl,
-   Abschnitt, ganzes Dokument oder nichts), die Meldungen des Compilers und
-   die Bilder des Ausschnitts (einzeln wählbar; Bilder gehen nur angekreuzt
-   mit), die im Dateidialog von OpenCloud gewählten Dateien, die feste Systemvorgabe, die Anfrage im Wortlaut, den Umfang und
+1. Beim Öffnen des Editors fragt er einmal `GET <aiUrl>/mistral/v1/services`,
+   welche Dienste der Server anbietet (`chat`, `ocr`, `web_search`) und wie
+   das Modell heißt. Das ist der einzige Abruf ohne Klick; er enthält nichts
+   aus dem Dokument.
+2. Jede Aktion öffnet zuerst den Dialog „Anfrage prüfen“. Er zeigt, wohin die
+   Daten gehen (Mistral, EU, mit dem Namen des Modells), die Anweisung, die
+   Dokumentart mit ihrem Kontext und den Ausschnitt des Dokuments (alle
+   änderbar; Auswahl, Abschnitt, ganzes Dokument oder nichts), die Meldungen
+   des Compilers und die Bilder des Ausschnitts (einzeln wählbar; Bilder
+   gehen nur angekreuzt mit), die im Dateidialog von OpenCloud gewählten
+   Dateien, die feste Systemvorgabe, die Anfrage im Wortlaut, den Umfang und
    Hinweise auf mitgehende Bilder und Dateien und auf sehr große Anfragen.
    Kontaktdaten lösen keinen Hinweis aus: Der Editor ist für geschultes
    Personal und Dokumente, die zur Veröffentlichung gedacht sind.
-3. Erst „Senden“ schickt die Anfrage: `POST <aiUrl>/v1/messages` im
-   Messages-Format von Anthropic mit Streaming, über das offizielle SDK
-   `@anthropic-ai/sdk`, an den eigenen Server. Gesendet wird genau, was der
-   Dialog zeigt; das Gateway fügt keinen Text hinzu. „Abbrechen“ sendet
-   nichts. „Genau zählen“ im Dialog schickt denselben Inhalt an
-   `<aiUrl>/v1/messages/count_tokens`; ohne diesen Klick wird der Umfang nur
-   im Browser geschätzt. Geschätzt wird nur der Text; Bilder und PDF nennt
-   der Dialog mit Anzahl und Größe, weil ein Ziel sie nach Bildgröße und
-   Seitenzahl zählt und nicht nach der Dateigröße.
+3. Erst „Senden“ schickt die Anfrage:
+   `POST <aiUrl>/mistral/v1/chat/completions` im Format von Mistral mit
+   Streaming (Funktion `chatStream` des SDK), an den eigenen Server. Gesendet
+   wird genau, was der Dialog zeigt; der Server setzt das Modell und fügt
+   keinen Text hinzu. „Abbrechen“ sendet nichts. Der Umfang wird im Browser
+   geschätzt, eine Zählung auf dem Server gibt es nicht. Geschätzt wird nur
+   der Text; Bilder und PDF nennt der Dialog mit Anzahl und Größe, weil ein
+   Modell sie nach Bildgröße und Seitenzahl zählt und nicht nach der
+   Dateigröße.
 4. Angemeldet wird mit dem Zugriffstoken von OpenCloud
    (`Authorization: Bearer …`). Der OpenCloud-Proxy prüft den Benutzer und
-   setzt den Schlüssel des Gateways ein; das Gateway reicht die Anfrage an
-   den Anbieter des Ziels weiter. Im Browser liegt kein API-Schlüssel.
-5. Die Antwort erscheint fortlaufend. „Abbrechen“ trennt die Verbindung; das
-   Gateway beendet damit auch die Anfrage beim Anbieter.
+   ersetzt das Token durch den Schlüssel des Dienstes; `mistral-services`
+   fügt den Schlüssel für Mistral hinzu und reicht die Anfrage weiter. Im
+   Browser liegt kein API-Schlüssel.
+5. Die Antwort erscheint fortlaufend. „Abbrechen“ trennt die Verbindung;
+   `mistral-services` beendet damit auch die Anfrage bei Mistral.
 6. Ein Vorschlag für das Dokument wird im Browser probeweise kompiliert und
    als Vorher-Nachher-Ansicht gezeigt, bei Kompilierfehlern mit Warnung.
    „Übernehmen“ setzt ihn als einen Bearbeitungsschritt ein (ein
@@ -261,23 +254,26 @@ fügt den Schlüssel hinzu. Der Prüfdialog zeigt die Anfrage in diesem Format;
    (vorbelegt mit der Compiler-Meldung). Nichts wird von selbst nachgesendet,
    auch nicht nach einem Fehler.
 7. Das „Protokoll dieser Sitzung“ in der Seitenleiste führt jede gesendete
-   Anfrage mit Zeit, Ziel und Wortlaut. Es liegt nur im Arbeitsspeicher des
+   Anfrage mit Zeit, Art und Wortlaut. Es liegt nur im Arbeitsspeicher des
    Browsers und endet mit dem Schließen des Editors.
 
 Es gibt keine Übertragung im Hintergrund und keine Vervollständigung beim
-Tippen. Was der Anbieter mit den Daten macht (Speicherdauer, Training),
-regelt der Vertrag mit dem Anbieter, nicht der Editor.
+Tippen. Was Mistral mit den Daten macht (Speicherdauer, Training), regelt der
+Vertrag mit Mistral, nicht der Editor.
 
-Meldungen des Gateways: 401 Sitzung abgelaufen, 400 Anfrage abgelehnt
-(unbekanntes Ziel), 429 Anfragelimit erreicht, 5xx Anbieter nicht erreichbar.
-Abgeschnittene Antworten und Ablehnungen des Modells (`stop_reason`) werden
-am Vorschlag gemeldet.
+Fehlermeldungen: 401 Sitzung abgelaufen, 404 Dienst auf diesem Server nicht
+eingerichtet, 413 Anfrage oder Datei zu groß, 429 Anfragelimit erreicht, 5xx
+Mistral nicht erreichbar, jeder andere Status „Mistral lehnt die Anfrage ab“
+mit dem Wortlaut der Antwort. Abgeschnittene Antworten (`finish_reason`
+`length` oder `model_length`) und jedes andere unerwartete Ende werden am
+Vorschlag gemeldet.
 
-Der Code liegt in `src/assistant.ts` (Systemvorgabe, Aktionen, Dokumentarten,
-Aufbau der Anfrage, Aufrufe), `src/AssistantPanel.vue` (Seitenleiste,
-Prüfdialog), `src/officeText.ts` (Text aus Word- und OpenDocument-Dateien),
-`src/documentService.ts` (Mistrals Dokumentendienst) und `src/webSearch.ts`
-(Anfragen mit Mistrals Websuche).
+Der Code liegt in `src/mistral.ts` (Adresse und Token, Client des SDK, Abruf
+der Dienste, Fehlermeldungen), `src/assistant.ts` (Systemvorgabe, Aktionen,
+Dokumentarten, Aufbau der Anfrage, Senden), `src/AssistantPanel.vue`
+(Seitenleiste, Prüfdialog), `src/officeText.ts` (Text aus Word- und
+OpenDocument-Dateien), `src/documentService.ts` (Mistrals Dokumentendienst)
+und `src/webSearch.ts` (Anfragen mit Mistrals Websuche).
 
 ## Entwicklung
 
@@ -325,30 +321,31 @@ schließt mit Escape, die Farben folgen den Theme-Variablen von OpenCloud
 Breite bedienbar. Mit `HARNESS_SCREENSHOTS=test/harness/screenshots` legt er
 Bildschirmfotos beider Modi ab.
 
-Zum Assistenten prüft er gegen ein nachgebildetes Gateway, das der
-Vite-Server unter `/llm` selbst beantwortet (`test/harness/mock-gateway.ts`,
-kein echter Aufruf; `test/harness/assistant-checks.mjs`): ohne `aiUrl` kein
-Knopf und kein Abruf; Ziele vom Gateway, mit Token und ohne API-Schlüssel;
-nach „Abbrechen“ im Prüfdialog ist nichts gesendet; der gesendete Request
-stimmt mit dem Text des Dialogs überein, auch nach dem Bearbeiten; Ablauf mit
-`claude` und `mistral`; Übernehmen und vollständiges Rückgängig; Verwerfen;
-Abbrechen während der Antwort (das Gateway sieht die getrennte Verbindung);
-Warnung und „Nachbessern“ bei einem Vorschlag, der nicht kompiliert; die
-Meldungen zu 401, 400, 429 und 503; abgeschnittene und abgelehnte Antworten;
-„Fehler beheben“ mit abwählbaren Compiler-Meldungen; Bilder nur angekreuzt;
-Dateien aus dem (nachgebildeten) Dateidialog von OpenCloud als Text, Bild und
-PDF, abwählbar und im Request wie im Dialog gezeigt; eine Word-Datei mit ihrem
-Text und die Dokumentart mit änderbarem Kontext; der Umgang mit den Dateien
-(Vorgabe in der Anfrage, änderbar, nur mit Datei); ein PDF zählt nicht als
-Text und löst keine Warnung zum Umfang aus; „Text auslesen“ gegen den
-nachgebildeten Dokumentendienst (ein Aufruf beim Klick, im Format von Mistral
+Zum Assistenten prüft er gegen nachgebildete Mistral-Dienste, die der
+Vite-Server unter `/llm/mistral` selbst beantwortet
+(`test/harness/mock-gateway.ts`, kein echter Aufruf;
+`test/harness/assistant-checks.mjs`): ohne `aiUrl` kein Knopf und kein Abruf;
+beim Öffnen genau ein Abruf der Dienste, mit Token und ohne Inhalt; die Zeile
+zum Ort der Daten mit dem Namen des Modells; nach „Abbrechen“ im Prüfdialog
+ist nichts gesendet; der gesendete Request stimmt mit dem Text des Dialogs
+überein, auch nach dem Bearbeiten; Übernehmen und vollständiges Rückgängig;
+Verwerfen; Abbrechen während der Antwort (der Server sieht die getrennte
+Verbindung); Warnung und „Nachbessern“ bei einem Vorschlag, der nicht
+kompiliert; die Meldungen zu 401, 422, 400, 429 und 503; abgeschnittene und
+unerwartet beendete Antworten; „Fehler beheben“ mit abwählbaren
+Compiler-Meldungen; Bilder nur angekreuzt; Dateien aus dem (nachgebildeten)
+Dateidialog von OpenCloud als Text, Bild und PDF, abwählbar und im Request
+wie im Dialog gezeigt; eine Word-Datei mit ihrem Text und die Dokumentart mit
+änderbarem Kontext; der Umgang mit den Dateien (Vorgabe in der Anfrage,
+änderbar, nur mit Datei); ein PDF zählt nicht als Text und löst keine Warnung
+zum Umfang aus; „Text auslesen“ (ein Aufruf beim Klick, im Format von Mistral
 und mit Token; danach geht der Text mit statt der Datei; Bilder nach
-`bilder/`; ein Scan als Bild; ohne den Dienst kein Knopf); die Websuche gegen
-die nachgebildeten Mistral-Dienste (nur bei Mistral und nur eingeschaltet, die
-Anfrage im Format von Mistral wie im Dialog gezeigt, Suchbegriff während der
-Antwort, Quellen als Links, Abbrechen, Fehlermeldung, ohne die Dienste kein
-Schalter); das Protokoll, das gemerkte
-Ziel und die gemerkte Dokumentart.
+`bilder/`; ein Scan als Bild; ohne den Dienst `ocr` kein Knopf); die Websuche
+(nur eingeschaltet, die Anfrage im Format von Mistral wie im Dialog gezeigt,
+Suchbegriff während der Antwort, Quellen als Links, Abbrechen, Fehlermeldung,
+ohne den Dienst `web_search` kein Schalter und keine Schnellaktion); das
+Protokoll, die gemerkte Dokumentart und kein Assistent ohne den Dienst
+`chat`.
 
 Die Beispiele aus `../examples` (Arbeitsanweisungen mit Fotos, Petition) prüft
 ein zweiter Lauf gegen denselben Server: kein Kompilierfehler, erwartete

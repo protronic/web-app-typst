@@ -2,28 +2,31 @@ import type {IncomingMessage, ServerResponse} from 'node:http';
 import type {Plugin} from 'vite';
 
 /**
- * Stands for the LLM gateway (ai/llm-gateway.yml in opencloud-compose) on the
- * address of the harness page: `/llm/v1/models`, `/llm/v1/messages` (Messages
- * format with streaming), `/llm/v1/messages/count_tokens` and `/llm/v1/ocr`
- * (Mistral's document service, in Mistral's format). Below `/llm/mistral` it
- * stands for the Mistral services of that module: `/v1/services` and
- * `/v1/conversations` (Mistral's conversations API with web search, as
- * server-sent events). No real model is called.
+ * Stands for the Mistral services of the server (container `mistral-services`
+ * of ai/llm-gateway.yml in opencloud-compose) on the address of the harness
+ * page. Everything is below `/llm/mistral`, in Mistral's own format:
+ * `GET /v1/services` (what is offered and the name of the chat model),
+ * `POST /v1/chat/completions` (streamed as server-sent events),
+ * `POST /v1/ocr` (the document service) and `POST /v1/conversations` (the
+ * conversations API with web search, as server-sent events). No real model
+ * is called.
  *
  * The test steers it through `/llm/__mock`: POST sets how the next requests
  * are answered, GET returns what arrived (headers, body, whether the client
  * cut the connection), DELETE resets both.
  */
 type Behaviour = {
-  models: string[];
-  /** What the Mistral services offer (`web_search`). */
+  /** What the server offers: `chat`, `ocr`, `web_search`. */
   services: string[];
+  /** The chat model the server uses, whatever a request names. */
+  model: string;
   /** Answer text, streamed in pieces. */
   text: string;
-  stopReason: string;
+  /** `finish_reason` of a chat completion. */
+  finishReason: string;
   /** Milliseconds between two pieces. */
   delay: number;
-  /** Answer /v1/messages with this error status instead. */
+  /** Answer chat completions and conversations with this error status instead. */
   status: number;
 };
 
@@ -40,11 +43,10 @@ type Entry = {
 
 const TOKEN = 'harness-token';
 const defaults = (): Behaviour => ({
-  // Three targets and Mistral's document service, as ai/llm-gateway.yml lists them.
-  models: ['mistral', 'claude', 'lokal', 'mistral-ocr'],
-  services: ['web_search'],
-  text: 'Antwort des nachgebildeten Gateways.',
-  stopReason: 'end_turn',
+  services: ['chat', 'ocr', 'web_search'],
+  model: 'mistral-large-latest',
+  text: 'Antwort der nachgebildeten Mistral-Dienste.',
+  finishReason: 'stop',
   delay: 15,
   status: 0,
 });
@@ -67,12 +69,6 @@ const OCR_PAGES = [
   },
 ];
 
-const ERROR_TYPES: Record<number, string> = {
-  400: 'invalid_request_error',
-  401: 'authentication_error',
-  429: 'rate_limit_error',
-};
-
 function readBody(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve) => {
     let data = '';
@@ -93,8 +89,10 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
+/** An error in the shape of Mistral's API; a validation error (422) lists what is wrong. */
 function fail(res: ServerResponse, status: number, message: string): void {
-  json(res, status, {type: 'error', error: {type: ERROR_TYPES[status] ?? 'api_error', message}});
+  if (status === 422) return json(res, status, {detail: [{loc: ['body'], msg: message, type: 'value_error'}]});
+  json(res, status, {object: 'error', message, type: 'mistral_services_error', code: status});
 }
 
 export function mockGateway(base = '/llm'): Plugin {
@@ -125,78 +123,106 @@ export function mockGateway(base = '/llm'): Plugin {
       completed: false,
     };
     log.push(entry);
+    /** An answer in one piece. */
+    const answer = (status: number, body: unknown): void => {
+      entry.completed = true;
+      json(res, status, body);
+    };
+    const refuse = (status: number, message: string): void => {
+      entry.completed = true;
+      fail(res, status, message);
+    };
     // Like the OpenCloud proxy: only a logged-in user gets through.
-    if (entry.authorization !== `Bearer ${TOKEN}`) return fail(res, 401, 'unauthorized');
+    if (entry.authorization !== `Bearer ${TOKEN}`) return refuse(401, 'unauthorized');
 
-    if (req.method === 'GET' && path === '/v1/models') {
-      entry.completed = true;
-      return json(res, 200, {data: behaviour.models.map((id) => ({id}))});
+    const route = `${req.method} ${path}`;
+    if (route === 'GET /mistral/v1/services') {
+      return answer(200, {services: behaviour.services, model: behaviour.model});
     }
-    const body = (entry.body ?? {}) as {model?: string; stream?: boolean};
-    if (req.method === 'GET' && path === '/mistral/v1/services') {
-      entry.completed = true;
-      return json(res, 200, {services: behaviour.services, model: 'mistral-large-latest'});
-    }
-    if (req.method === 'POST' && path === '/mistral/v1/conversations') {
-      if (!behaviour.services.includes('web_search')) {
-        entry.completed = true;
-        return json(res, 404, {object: 'error', message: 'web_search is not offered', type: 'mistral_services_error', code: 404});
-      }
-      if (behaviour.status) {
-        entry.completed = true;
-        return json(res, behaviour.status, {detail: [{loc: ['body'], msg: `mock status ${behaviour.status}`, type: 'value_error'}]});
-      }
-      return converse(res, entry);
-    }
-    if (req.method === 'POST' && path === '/v1/messages/count_tokens') {
-      entry.completed = true;
-      return json(res, 200, {input_tokens: Math.ceil(JSON.stringify(body).length / 4)});
-    }
-    if (req.method === 'POST' && path === '/v1/ocr') {
-      entry.completed = true;
-      if (!behaviour.models.includes(body.model ?? '')) return fail(res, 400, `unknown model: ${body.model}`);
-      return json(res, 200, {
+    const offered = (service: string): boolean => behaviour.services.includes(service);
+    if (route === 'POST /mistral/v1/ocr') {
+      if (!offered('ocr')) return refuse(404, 'ocr is not offered');
+      return answer(200, {
         pages: OCR_PAGES,
         model: 'mistral-ocr-latest',
         document_annotation: null,
         usage_info: {pages_processed: OCR_PAGES.length, doc_size_bytes: 1},
       });
     }
-    if (req.method !== 'POST' || path !== '/v1/messages') return fail(res, 404, 'not found');
-    if (behaviour.status) {
-      entry.completed = true;
-      return fail(res, behaviour.status, `mock status ${behaviour.status}`);
+    if (route === 'POST /mistral/v1/chat/completions') {
+      if (!offered('chat')) return refuse(404, 'chat is not offered');
+      if (behaviour.status) return refuse(behaviour.status, `mock status ${behaviour.status}`);
+      if (!Array.isArray((entry.body as {messages?: unknown} | null)?.messages)) return refuse(400, 'messages must be a list');
+      return complete(res, entry);
     }
-    if (!behaviour.models.includes(body.model ?? '')) {
-      entry.completed = true;
-      return fail(res, 400, `unknown model: ${body.model}`);
+    if (route === 'POST /mistral/v1/conversations') {
+      if (!offered('web_search')) return refuse(404, 'web_search is not offered');
+      if (behaviour.status) return refuse(behaviour.status, `mock status ${behaviour.status}`);
+      return converse(res, entry);
     }
-
-    return messages(res, entry, body.model);
+    return refuse(404, 'not found');
   }
 
-  /** Mistral's conversations API: one web search, the answer in pieces, one source, the usage. */
-  async function converse(res: ServerResponse, entry: Entry): Promise<void> {
-    const {text, delay} = behaviour;
+  /** Starts a stream of server-sent events; `closed()` tells whether the client cut the connection. */
+  function stream(res: ServerResponse, entry: Entry): () => boolean {
     res.statusCode = 200;
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
-    const event = (type: string, data: object): void => {
-      res.write(`event: ${type}\ndata: ${JSON.stringify({type, created_at: new Date().toISOString(), ...data})}\n\n`);
-    };
     let closed = false;
     res.on('close', () => {
       closed = true;
       if (!entry.completed) entry.aborted = true;
     });
-    const message = {output_index: 1, id: 'msg_mock', role: 'assistant', model: 'mistral-large-latest'};
+    return () => closed;
+  }
+
+  const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, behaviour.delay));
+  const pieces = (): string[] => behaviour.text.match(/[\s\S]{1,12}/g) ?? [];
+
+  /**
+   * Mistral's chat completions as a stream: data-only events with one chunk
+   * each, the last one with the reason and the usage, then `data: [DONE]`.
+   */
+  async function complete(res: ServerResponse, entry: Entry): Promise<void> {
+    const {finishReason, model} = behaviour;
+    const closed = stream(res, entry);
+    const chunk = (delta: object, finish: string | null = null, usage?: object): void => {
+      const data = {
+        id: `cmpl_mock_${log.length}`,
+        object: 'chat.completion.chunk',
+        created: Math.floor(Date.now() / 1000),
+        model,
+        choices: [{index: 0, delta, finish_reason: finish}],
+        ...(usage ? {usage} : {}),
+      };
+      res.write(`data: ${JSON.stringify(data)}\n\n`);
+    };
+    chunk({role: 'assistant', content: ''});
+    for (const piece of pieces()) {
+      await pause();
+      if (closed()) return;
+      chunk({content: piece});
+    }
+    chunk({content: ''}, finishReason, {prompt_tokens: 100, completion_tokens: 20, total_tokens: 120});
+    res.write('data: [DONE]\n\n');
+    entry.completed = true;
+    res.end();
+  }
+
+  /** Mistral's conversations API: one web search, the answer in pieces, one source, the usage. */
+  async function converse(res: ServerResponse, entry: Entry): Promise<void> {
+    const closed = stream(res, entry);
+    const event = (type: string, data: object): void => {
+      res.write(`event: ${type}\ndata: ${JSON.stringify({type, created_at: new Date().toISOString(), ...data})}\n\n`);
+    };
+    const message = {output_index: 1, id: 'msg_mock', role: 'assistant', model: behaviour.model};
     event('conversation.response.started', {conversation_id: `conv_mock_${log.length}`});
     event('tool.execution.started', {output_index: 0, id: 'tool_mock', name: 'web_search', arguments: '{"query":"Anzugsdrehmoment M4"}'});
-    await new Promise((resolve) => setTimeout(resolve, delay));
+    await pause();
     event('tool.execution.done', {output_index: 0, id: 'tool_mock', name: 'web_search'});
-    for (const piece of text.match(/[\s\S]{1,12}/g) ?? []) {
-      await new Promise((resolve) => setTimeout(resolve, delay));
-      if (closed) return;
+    for (const piece of pieces()) {
+      await pause();
+      if (closed()) return;
       event('message.output.delta', {...message, content_index: 0, content: piece});
     }
     event('message.output.delta', {
@@ -211,46 +237,8 @@ export function mockGateway(base = '/llm'): Plugin {
     res.end();
   }
 
-  async function messages(res: ServerResponse, entry: Entry, model: string | undefined): Promise<void> {
-    const {text, stopReason, delay} = behaviour;
-    res.statusCode = 200;
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    const event = (type: string, data: object): void => {
-      res.write(`event: ${type}\ndata: ${JSON.stringify({type, ...data})}\n\n`);
-    };
-    let closed = false;
-    res.on('close', () => {
-      closed = true;
-      if (!entry.completed) entry.aborted = true;
-    });
-    event('message_start', {
-      message: {
-        id: `msg_mock_${log.length}`,
-        type: 'message',
-        role: 'assistant',
-        model,
-        content: [],
-        stop_reason: null,
-        stop_sequence: null,
-        usage: {input_tokens: 1, output_tokens: 0},
-      },
-    });
-    event('content_block_start', {index: 0, content_block: {type: 'text', text: ''}});
-    for (const piece of text.match(/[\s\S]{1,12}/g) ?? []) {
-      await new Promise((resolve) => setTimeout(resolve, delay));
-      if (closed) return;
-      event('content_block_delta', {index: 0, delta: {type: 'text_delta', text: piece}});
-    }
-    event('content_block_stop', {index: 0});
-    event('message_delta', {delta: {stop_reason: stopReason, stop_sequence: null}, usage: {output_tokens: 1}});
-    event('message_stop', {});
-    entry.completed = true;
-    res.end();
-  }
-
   return {
-    name: 'harness-mock-llm-gateway',
+    name: 'harness-mock-mistral-services',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const path = (req.url ?? '').split('?')[0]!;
