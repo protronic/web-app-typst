@@ -525,6 +525,11 @@ export async function checkAssistant(browser, check) {
     },
     {docx: zipBase64('word/document.xml', DOCX_XML), odt: zipBase64('content.xml', ODT_XML)},
   );
+  const kinds = await page.$$eval(`${ai('kind')} option`, (options) => options.map((option) => option.value));
+  check(
+    ['arbeitsanweisung', 'pruefanweisung', 'praesentation'].every((kind) => kinds.includes(kind)),
+    `the kinds of document should include instructions and presentations, got ${kinds}`,
+  );
   await page.selectOption(ai('kind'), 'pruefanweisung');
   await page.fill(ai('prompt'), 'Prüfschritt Drehmoment');
   await page.click('.cm-content');

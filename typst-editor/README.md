@@ -144,7 +144,7 @@ sich der Browser (`localStorage`).
 
 **Dokumentart als Kontext.** In der Seitenleiste und im Prüfdialog lässt sich
 die Art des Dokuments wählen: Arbeitsanweisung, Montageanleitung,
-Prüfanweisung, Elektronik-Dokumentation, Bedienungsanleitung oder ohne
+Prüfanweisung, Elektronik-Dokumentation, Bedienungsanleitung, Präsentation oder ohne
 Angabe. Die Gepflogenheiten dieser Dokumentart gehen als „Kontext zur Art des
 Dokuments“ mit; der Text steht im Prüfdialog und ist dort änderbar. Die Wahl
 merkt sich der Browser wie das Ziel. Die Texte stehen in `DOCUMENT_CONTEXTS`
