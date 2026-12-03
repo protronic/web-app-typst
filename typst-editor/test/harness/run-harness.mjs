@@ -716,120 +716,6 @@ try {
     'the template should be written once only',
   );
 
-  // 6j. New from template, kind "Präsentation": no document number, the
-  // presentation template is written next to the other one, the document has
-  // a title slide and one content slide, and the insert menu and the short
-  // help offer the kinds of slides.
-  const SLIDES = '/vorlagen/praesentation.typ';
-  const shot = async (name) => {
-    if (process.env.HARNESS_SCREENSHOTS) {
-      await page.screenshot({path: `${process.env.HARNESS_SCREENSHOTS}/${name}.png`});
-    }
-  };
-  check(
-    (await page.locator('.insert-menu [data-block="folie"]').count()) === 0 &&
-      !(await page.evaluate((path) => window.__files.has(path), SLIDES)),
-    'an instruction should neither offer slides nor create the presentation template',
-  );
-  await page.click('button:has-text("Neu aus Vorlage")');
-  check(
-    (await page.locator('.new-dialog select[name="art"] option').allTextContents()).includes('Präsentation'),
-    'the dialog should offer the kind "Präsentation"',
-  );
-  await page.selectOption('.new-dialog select[name="art"]', 'Präsentation');
-  check(
-    (await page.locator('.new-dialog input[name="nummer"]').count()) === 0,
-    'a presentation should not ask for a document number',
-  );
-  await page.fill('.new-dialog input[name="titel"]', 'Nullserie KS-24');
-  const slidesPath = '/nullserie-ks-24/nullserie-ks-24.typ';
-  check(
-    ((await page.textContent('.new-dialog-path')) ?? '').includes(slidesPath),
-    `the dialog should show where the presentation is created, got "${await page.textContent('.new-dialog-path')}"`,
-  );
-  await shot('neu-aus-vorlage-praesentation');
-  await page.click('.new-dialog button:has-text("Anlegen")');
-  await page.waitForFunction((path) => window.__harness.wikiNav.at(-1)?.to === path, slidesPath, {timeout: 10000});
-  await page.waitForFunction(() => !document.querySelector('.new-dialog'), null, {timeout: 10000});
-  const slidesSource = await page.evaluate((path) => {
-    const content = window.__files.get(path);
-    return content === undefined ? '' : new TextDecoder().decode(content);
-  }, slidesPath);
-  check(
-    slidesSource.includes(`#import "${SLIDES}": *`) &&
-      slidesSource.includes('#show: praesentation.with(') &&
-      slidesSource.includes('titel: "Nullserie KS-24"') &&
-      slidesSource.includes('autor: "M. Muster"') &&
-      /datum: "\d\d\.\d\d\.\d{4}"/.test(slidesSource) &&
-      slidesSource.includes('#folie['),
-    `the new presentation should have a title slide and a content slide, got "${slidesSource.slice(0, 300)}"`,
-  );
-  check(
-    await page.evaluate((path) => window.__files.has(path), SLIDES),
-    'the presentation template should be written to the space',
-  );
-  const slideCount = () =>
-    page.evaluate(() => document.querySelector('.typst-preview')?.shadowRoot?.querySelectorAll('.typst-page').length ?? 0);
-  await page.waitForFunction(
-    () => document.querySelector('.typst-preview')?.shadowRoot?.textContent?.includes('Folientitel'),
-    null,
-    {timeout: 60000},
-  );
-  await previewIdle();
-  check(
-    (await page.locator('.error-banner').count()) === 0,
-    `the new presentation should compile: ${await page.locator('.error-banner').allTextContents()}`,
-  );
-  check((await slideCount()) === 2, `the new presentation should have two slides, got ${await slideCount()}`);
-  const slideSize = await page.evaluate(() => {
-    const svg = document.querySelector('.typst-preview')?.shadowRoot?.querySelector('.typst-page');
-    return {width: Number(svg?.getAttribute('data-page-width')), height: Number(svg?.getAttribute('data-page-height'))};
-  });
-  check(
-    Math.abs(slideSize.width / slideSize.height - 16 / 9) < 0.01,
-    `slides should be 16:9, got ${JSON.stringify(slideSize)}`,
-  );
-  // The kinds of slides come first in the menu, the other blocks stay.
-  await page.click('.cm-content');
-  await page.keyboard.press('Control+End');
-  await page.click('.insert-toggle');
-  const menuBlocks = await page.locator('.insert-menu [data-block]').evaluateAll((items) =>
-    items.map((item) => item.getAttribute('data-block')),
-  );
-  check(
-    ['folie', 'abschnitt', 'fotofolie', 'vollbild', 'abschluss', 'schritt'].every((id) => menuBlocks.includes(id)),
-    `a presentation should offer the kinds of slides, got ${JSON.stringify(menuBlocks)}`,
-  );
-  await page.click('.insert-menu [data-block="abschnitt"]');
-  await page.keyboard.type('Erfahrungen');
-  await insertBlock('folie');
-  await insertBlock('abschluss');
-  check(
-    !(await sourceText()).includes('arbeitsanweisung.typ'),
-    'a block in a presentation must not add the import of the other template',
-  );
-  await page.waitForFunction(
-    () => (document.querySelector('.typst-preview')?.shadowRoot?.querySelectorAll('.typst-page').length ?? 0) === 5,
-    null,
-    {timeout: 60000},
-  ).catch(() => undefined);
-  await previewIdle();
-  check(
-    (await page.locator('.error-banner').count()) === 0,
-    `the inserted slides should compile: ${await page.locator('.error-banner').allTextContents()}`,
-  );
-  check((await slideCount()) === 5, `every slide block should add one slide, got ${await slideCount()} of 5`);
-  await shot('praesentation');
-  await page.click('.help-toggle');
-  const slideHelp = (await page.textContent('.help-dialog')) ?? '';
-  check(
-    ['Bausteine für Präsentationen', 'Abschnittsfolie', '#fotofolie(', 'Deckblatt', SLIDES, 'Hinweis'].every((word) =>
-      slideHelp.includes(word),
-    ),
-    'the short help of a presentation should explain the kinds of slides',
-  );
-  await page.click('.help-dialog button:has-text("Schließen")');
-
   // 7. Remounting (second open) must not throw on the shared singleton;
   // the fresh instance starts in reading mode again and must not reuse files
   // loaded by the previous instance (they could belong to another space).
@@ -974,7 +860,7 @@ if (problems.length) {
   console.error(`✗ typst-editor harness\n  ${problems.join('\n  ')}`);
   console.error(consoleLines.slice(-30).join('\n'));
 } else {
-  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant');
+  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant');
 }
 
 await browser.close();

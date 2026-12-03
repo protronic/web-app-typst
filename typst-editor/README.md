@@ -55,18 +55,6 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
     Abhaken, Felder, Unterschriften. Der Platzhalter ist markiert und wird
     überschrieben. Fehlt dem Dokument der Import der Vorlage, kommt er mit.
   - „?“ öffnet die Kurzhilfe zu den Bausteinen.
-- Präsentationen (Folien 16:9) aus der Vorlage `/vorlagen/praesentation.typ`:
-  - „Neu aus Vorlage“ mit der Art „Präsentation“ fragt Titel und Autor ab
-    (keine Dokument-Nr.) und legt ein Dokument mit Deckblatt und einer
-    Inhaltsfolie an.
-  - Die Vorlage übernimmt Farben, Schrift und `foto()` aus
-    `arbeitsanweisung.typ`; der Editor legt beide Dateien im Space an, wenn
-    sie fehlen. Eine Präsentation braucht beide.
-  - Bindet das Dokument die Präsentationsvorlage ein, stehen im Menü
-    „Baustein“ zuerst die Folienarten (Folie, Abschnittsfolie, Text neben
-    Foto, Foto im Vollbild, Abschlussfolie), und die Kurzhilfe erklärt sie.
-    Bei den beiden Foto-Folien ist der Dateiname markiert; dort den Namen
-    eines Bildes aus `bilder/` eintragen.
 - Typst-Pakete aus [Typst Universe](https://typst.app/universe)
   (`#import "@preview/cetz:0.3.4"`): Der Editor sucht vor dem Kompilieren die
   Paket-Importe im Dokument, in den eingebundenen Dateien und in den Paketen
@@ -256,11 +244,6 @@ Import der Vorlage und Anlegen der fehlenden Vorlage im Space), die Kurzhilfe,
 „Neu aus Vorlage“ (Ordner, Dokument mit Kopf, `bilder/`), drei Schritte mit
 Fotos ohne getippten Typst-Code und dass eine geänderte Akzentfarbe der Vorlage
 im Dokument ankommt.
-
-Zu den Präsentationen prüft er: „Neu aus Vorlage“ mit der Art „Präsentation“
-(kein Feld für die Dokument-Nr., Vorlage im Space angelegt, Deckblatt und eine
-Inhaltsfolie im Format 16:9), die Folienarten im Einfügen-Menü (je Baustein
-eine Folie) und die Kurzhilfe.
 
 Zur Oberfläche prüft er: Jeder Knopf hat ein eingebettetes Symbol und eine
 Beschriftung für Screenreader und ist mit Tab erreichbar, das Baustein-Menü

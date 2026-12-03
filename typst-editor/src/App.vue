@@ -142,7 +142,7 @@
             <div class="menu-backdrop" @pointerdown="insertMenuOpen = false" />
             <div class="insert-menu" role="menu" aria-label="Bausteine">
               <button
-                v-for="block in insertBlocks"
+                v-for="block in BLOCKS"
                 :key="block.id"
                 type="button"
                 role="menuitem"
@@ -209,7 +209,7 @@
           v-if="canCreateDocument"
           type="button"
           class="tb-btn-text"
-          title="Neue Arbeitsanweisung, Prüfanleitung oder Präsentation aus der Vorlage anlegen"
+          title="Neue Arbeitsanweisung oder Prüfanleitung aus der Vorlage anlegen"
           aria-label="Neu aus Vorlage"
           @click="openNewDocument"
         >
@@ -428,14 +428,14 @@
       </div>
       <div v-if="helpOpen" class="about-backdrop" @pointerdown.self="helpOpen = false">
         <div class="about-dialog help-dialog" role="dialog" aria-label="Kurzhilfe zu den Bausteinen">
-          <h2>{{ helpTitle }}</h2>
+          <h2>Bausteine für Arbeitsanweisungen</h2>
           <p>
             Über „Baustein“ kommt ein Baustein unter den Absatz, in dem die Schreibmarke steht. Der
             markierte Platzhalter wird direkt überschrieben; Text steht immer zwischen eckigen
             Klammern.
           </p>
           <dl class="help-list">
-            <template v-for="entry in helpEntries" :key="entry.name">
+            <template v-for="entry in BLOCK_HELP" :key="entry.name">
               <dt>{{ entry.name }}</dt>
               <dd>
                 {{ entry.purpose }}
@@ -446,10 +446,6 @@
           <p>
             Logo, Farben und Kopf aller Dokumente legt die Vorlage im Space fest:
             <code>{{ TEMPLATE_PATH }}</code>
-            <template v-if="presentationActive">
-              , Deckblatt und Folien der Präsentationen:
-              <code>{{ PRESENTATION_PATH }}</code>
-            </template>
           </p>
           <div class="about-actions">
             <button type="button" @click="helpOpen = false">Schließen</button>
@@ -470,7 +466,7 @@
               <option v-for="kind in DOCUMENT_KINDS" :key="kind.art">{{ kind.art }}</option>
             </select>
           </label>
-          <label v-if="!newDocIsPresentation">
+          <label>
             Dokument-Nr.
             <input v-model="newDoc.nummer" name="nummer" type="text" />
           </label>
@@ -479,7 +475,7 @@
             <input v-model="newDoc.titel" name="titel" type="text" required />
           </label>
           <label>
-            {{ newDocIsPresentation ? 'Autor' : 'Erstellt von' }}
+            Erstellt von
             <input v-model="newDoc.erstellt" name="erstellt" type="text" />
           </label>
           <label>
@@ -561,17 +557,11 @@ import {
   blockSnippet,
   DOCUMENT_KINDS,
   folderSlug,
-  importsPresentation,
-  isPresentationKind,
   missingImport,
   newDocumentSource,
   PHOTO_STEP,
-  PRESENTATION_PATH,
-  SLIDE_BLOCKS,
-  SLIDE_HELP,
-  type Template,
   TEMPLATE_PATH,
-  TEMPLATES,
+  TEMPLATE_STARTER,
 } from './template';
 import {computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch} from 'vue';
 
@@ -635,7 +625,7 @@ let dividerPointer: number | null = null;
 let projectFiles: ProjectFiles | undefined;
 let filesDocPath = '';
 let lastFocusRefresh = 0;
-const templatesTried = new Set<string>();
+let templateTried = false;
 // Loading a referenced file can reveal further references (an included
 // chapter with its own images), and the compiler stops at the first file it
 // cannot read: a document with 20 new photos needs 20 rounds. Every round
@@ -932,7 +922,7 @@ async function resetProjectFiles(docPath: string): Promise<void> {
   await projectFiles.clear();
   fontLibrary().retry();
   packageStore()?.retry();
-  templatesTried.clear();
+  templateTried = false;
   if (filesDocPath) {
     // Wiki navigation: drop the previous document of this instance.
     await $typst.unmapShadow(filesDocPath).catch((): void => undefined);
@@ -1592,47 +1582,31 @@ const photoInput = ref<HTMLInputElement>();
 const canUploadImages = computed(() => !props.isReadOnly && !!props.space && !!ocContext.uploadFile);
 
 /**
- * Writes the starting version of a template to its fixed place in the
+ * Writes the starting version of the template to its fixed place in the
  * space. An existing template is never overwritten (the upload fails then).
  */
-async function ensureTemplate(template: Template): Promise<boolean> {
+async function ensureTemplate(): Promise<boolean> {
   const space = props.space;
   if (props.isReadOnly || !space || !ocContext.uploadFile) return false;
-  const data = new TextEncoder().encode(template.starter);
+  const data = new TextEncoder().encode(TEMPLATE_STARTER);
   try {
-    const folder = template.path.replace(/\/[^/]*$/, '');
+    const folder = TEMPLATE_PATH.replace(/\/[^/]*$/, '');
     await ocContext.createFolder?.(space, folder).catch((): void => undefined);
-    await ocContext.uploadFile(space, template.path, data.buffer as ArrayBuffer);
+    await ocContext.uploadFile(space, TEMPLATE_PATH, data.buffer as ArrayBuffer);
   } catch {
     return false;
   }
-  await projectFiles?.provide(template.path, data);
-  showNotice(`Vorlage angelegt: ${template.path}`);
+  await projectFiles?.provide(TEMPLATE_PATH, data);
+  showNotice(`Vorlage angelegt: ${TEMPLATE_PATH}`);
   return true;
 }
 
-/** The open document needs a template and the space has none: create it, once per document. */
+/** The open document needs the template and the space has none: create it, once per document. */
 async function restoreTemplate(): Promise<boolean> {
-  let restored = false;
-  for (const template of TEMPLATES) {
-    if (templatesTried.has(template.path) || !projectFiles?.isMissing(template.path)) continue;
-    templatesTried.add(template.path);
-    if (await ensureTemplate(template)) restored = true;
-  }
-  return restored;
+  if (templateTried || !projectFiles?.isMissing(TEMPLATE_PATH)) return false;
+  templateTried = true;
+  return ensureTemplate();
 }
-
-// A presentation (the document imports the presentation template) gets the
-// kinds of slides in the insert menu and in the short help.
-const presentationActive = computed(() => {
-  void sourceRevision.value;
-  return importsPresentation(editorView?.state.doc.toString() ?? contentToString(props.currentContent));
-});
-const insertBlocks = computed(() => (presentationActive.value ? [...SLIDE_BLOCKS, ...BLOCKS] : BLOCKS));
-const helpTitle = computed(() =>
-  presentationActive.value ? 'Bausteine für Präsentationen' : 'Bausteine für Arbeitsanweisungen',
-);
-const helpEntries = computed(() => (presentationActive.value ? [...SLIDE_HELP, ...BLOCK_HELP] : BLOCK_HELP));
 
 function onInsertBlock(block: Block): void {
   insertMenuOpen.value = false;
@@ -1676,12 +1650,8 @@ const canCreateDocument = computed(
 );
 
 /** Space path of the document the dialog would create ("" while incomplete). */
-const newDocIsPresentation = computed(() => isPresentationKind(newDoc.art));
-
 const newDocPath = computed(() => {
-  // A presentation has no document number.
-  const nummer = newDocIsPresentation.value ? '' : newDoc.nummer;
-  const slug = newDoc.titel.trim() ? folderSlug({nummer, titel: newDoc.titel}) : '';
+  const slug = newDoc.titel.trim() ? folderSlug(newDoc) : '';
   const parts = newDoc.ordner.split('/').filter((part) => part.trim());
   if (!slug || parts.some((part) => part === '..' || part === '.')) return '';
   return `/${[...parts, slug, `${slug}.typ`].join('/')}`;
@@ -1720,14 +1690,10 @@ async function createFromTemplate(): Promise<void> {
   newDoc.busy = true;
   newDoc.error = '';
   try {
-    // A presentation needs both templates: its own builds on the other.
-    for (const template of TEMPLATES) {
-      if (template.path === PRESENTATION_PATH && !newDocIsPresentation.value) continue;
-      try {
-        await ocContext.readFile!(space, template.path);
-      } catch {
-        await ensureTemplate(template);
-      }
+    try {
+      await ocContext.readFile!(space, TEMPLATE_PATH);
+    } catch {
+      await ensureTemplate();
     }
     // Fails when the folder exists already; the upload decides.
     await ocContext.createFolder!(space, folder).catch((): void => undefined);

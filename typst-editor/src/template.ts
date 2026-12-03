@@ -1,13 +1,11 @@
 /**
- * Work instructions, test instructions and presentations from the shared
- * templates: where the templates live in the space, the source of a new
- * document, the building blocks the insert menu offers and the short help
- * for them.
+ * Work instructions and test instructions from the shared template: where the
+ * template lives in the space, the source of a new document, the building
+ * blocks the insert menu offers and the short help for them.
  */
 // The starting version of the template; the examples compile against the
 // same file.
 import starterTemplate from '../../examples/vorlagen/arbeitsanweisung.typ?raw';
-import presentationTemplate from '../../examples/vorlagen/praesentation.typ?raw';
 
 /**
  * Fixed place of the template in every space. Logo, colours and document
@@ -15,35 +13,14 @@ import presentationTemplate from '../../examples/vorlagen/praesentation.typ?raw'
  */
 export const TEMPLATE_PATH = '/vorlagen/arbeitsanweisung.typ';
 
-/**
- * The template for presentations (slides, 16:9) next to it. It takes
- * colours, fonts and `foto()` from the template above and hands all of its
- * building blocks on, so a presentation needs both files in the space.
- */
-export const PRESENTATION_PATH = '/vorlagen/praesentation.typ';
-
-export type Template = {path: string; starter: string};
-
-/** Every template the editor writes to the space when it is missing there. */
-export const TEMPLATES: Template[] = [
-  {path: TEMPLATE_PATH, starter: starterTemplate},
-  {path: PRESENTATION_PATH, starter: presentationTemplate},
-];
+/** Written to TEMPLATE_PATH when the space has no template yet. */
+export const TEMPLATE_STARTER: string = starterTemplate;
 
 const TEMPLATE_IMPORT = `#import "${TEMPLATE_PATH}": *`;
-const PRESENTATION_IMPORT = `#import "${PRESENTATION_PATH}": *`;
 
-/** The document imports the presentation template (by any path). */
-export function importsPresentation(source: string): boolean {
-  return /#import\s+"[^"]*praesentation\.typ"/.test(source);
-}
-
-/**
- * The document imports the template (by any path). The presentation
- * template counts as well: it hands the building blocks on.
- */
+/** The document imports the template (by any path). */
 export function importsTemplate(source: string): boolean {
-  return /#import\s+"[^"]*arbeitsanweisung\.typ"/.test(source) || importsPresentation(source);
+  return /#import\s+"[^"]*arbeitsanweisung\.typ"/.test(source);
 }
 
 /** Import line to put at the start of a document that lacks it ("" otherwise). */
@@ -51,18 +28,12 @@ export function missingImport(source: string): string {
   return importsTemplate(source) ? '' : `${TEMPLATE_IMPORT}\n\n`;
 }
 
-/** `presentation`: slides instead of an instruction, no document number. */
-export type DocumentKind = {art: string; prefix: string; steps: string; presentation?: boolean};
+export type DocumentKind = {art: string; prefix: string; steps: string};
 
 export const DOCUMENT_KINDS: DocumentKind[] = [
   {art: 'Arbeitsanweisung', prefix: 'AA-', steps: 'Arbeitsschritte'},
   {art: 'Prüfanleitung', prefix: 'PA-', steps: 'Prüfschritte'},
-  {art: 'Präsentation', prefix: '', steps: '', presentation: true},
 ];
-
-export function isPresentationKind(art: string): boolean {
-  return !!DOCUMENT_KINDS.find((kind) => kind.art === art)?.presentation;
-}
 
 export type NewDocument = {
   art: string;
@@ -81,10 +52,7 @@ export function germanDate(date: Date): string {
   return `${two(date.getDate())}.${two(date.getMonth() + 1)}.${date.getFullYear()}`;
 }
 
-/**
- * Folder and file name of a new document: `AA-001 Gehäuse prüfen` ->
- * `aa-001-gehaeuse-pruefen`. A presentation has no number.
- */
+/** Folder and file name of a new instruction: `AA-001 Gehäuse prüfen` -> `aa-001-gehaeuse-pruefen`. */
 export function folderSlug(doc: Pick<NewDocument, 'nummer' | 'titel'>): string {
   const replacements: Record<string, string> = {ä: 'ae', ö: 'oe', ü: 'ue', ß: 'ss'};
   return `${doc.nummer} ${doc.titel}`
@@ -101,28 +69,6 @@ export function folderSlug(doc: Pick<NewDocument, 'nummer' | 'titel'>): string {
 /** Source of a new document with the head filled in. */
 export function newDocumentSource(doc: NewDocument, date: Date): string {
   const kind = DOCUMENT_KINDS.find((entry) => entry.art === doc.art) ?? DOCUMENT_KINDS[0]!;
-  if (kind.presentation) {
-    // Title slide (from the head) and one content slide.
-    return [
-      `// ${kind.art}: ${doc.titel.trim().replace(/\s+/g, ' ')}`,
-      '// Die Fotos liegen im Ordner bilder/ neben diesem Dokument.',
-      PRESENTATION_IMPORT,
-      '',
-      '#show: praesentation.with(',
-      `  titel: ${typstString(doc.titel)},`,
-      '  untertitel: "",',
-      `  autor: ${typstString(doc.erstellt)},`,
-      `  datum: "${germanDate(date)}",`,
-      '  anlass: "",',
-      ')',
-      '',
-      '#folie[Folientitel][',
-      '  - Erster Punkt',
-      '  - Zweiter Punkt',
-      ']',
-      '',
-    ].join('\n');
-  }
   return [
     `// ${kind.art}: ${doc.titel.trim().replace(/\s+/g, ' ')}`,
     '// Die Fotos liegen im Ordner bilder/ neben diesem Dokument.',
@@ -202,30 +148,6 @@ export const BLOCKS: Block[] = [
   },
 ];
 
-/** The kinds of slides; the insert menu offers them in a presentation. */
-export const SLIDE_BLOCKS: Block[] = [
-  {id: 'folie', label: 'Folie', text: '#folie[Folientitel][\n  - Punkt\n]', select: 'Folientitel'},
-  {id: 'abschnitt', label: 'Abschnittsfolie', text: '#abschnitt[Abschnitt]', select: 'Abschnitt'},
-  {
-    id: 'fotofolie',
-    label: 'Folie: Text neben Foto',
-    text: '#fotofolie(image("bilder/foto.jpg"), marken: ((50%, 50%),))[Folientitel][\n  - Punkt #marke(1)\n]',
-    select: 'bilder/foto.jpg',
-  },
-  {
-    id: 'vollbild',
-    label: 'Folie: Foto im Vollbild',
-    text: '#vollbild(image("bilder/foto.jpg"))[Beschriftung]',
-    select: 'bilder/foto.jpg',
-  },
-  {
-    id: 'abschluss',
-    label: 'Abschlussfolie',
-    text: '#abschluss[Vielen Dank][\n  Name \\\n  Abteilung\n]',
-    select: 'Vielen Dank',
-  },
-];
-
 /** A block as insertable snippet (same shape as imageSnippet in images.ts). */
 export function blockSnippet(block: Block): {text: string; selectFrom: number; selectTo: number} {
   const selectFrom = Math.max(0, block.text.indexOf(block.select));
@@ -292,43 +214,5 @@ export const BLOCK_HELP: Array<{name: string; purpose: string; example: string}>
       'Steht am Anfang des Dokuments: Art, Dokument-Nr., Titel, Version, Stand und Freigabe. ' +
       'Die Werte zwischen den Anführungszeichen ändern.',
     example: '#show: anweisung.with(nummer: "AA-001", titel: "Titel", version: "1.0")',
-  },
-];
-
-/** The same for the kinds of slides, shown in a presentation. */
-export const SLIDE_HELP: typeof BLOCK_HELP = [
-  {
-    name: 'Folie',
-    purpose: 'Inhaltsfolie: Titel in der Kopfzeile, darunter Aufzählung oder Text. Jeder Baustein ist eine Folie.',
-    example: '#folie[Folientitel][- Punkt]',
-  },
-  {
-    name: 'Abschnittsfolie',
-    purpose: 'Kapiteltrenner mit großer Nummer, die von selbst weiterzählt.',
-    example: '#abschnitt[Abschnitt]',
-  },
-  {
-    name: 'Folie: Text neben Foto',
-    purpose:
-      'Text links, Foto rechts. Den Dateinamen aus dem Ordner bilder/ eintragen. ' +
-      'Marken sind Punkte auf dem Foto: x und y in Prozent, gemessen von links oben.',
-    example: '#fotofolie(image("bilder/01.jpg"), marken: ((50%, 30%),))[Folientitel][- Punkt #marke(1)]',
-  },
-  {
-    name: 'Folie: Foto im Vollbild',
-    purpose: 'Das Foto füllt die Folie, darunter eine kurze Beschriftung.',
-    example: '#vollbild(image("bilder/01.jpg"))[Beschriftung]',
-  },
-  {
-    name: 'Abschlussfolie',
-    purpose: 'Letzte Folie mit Dank und Kontakt.',
-    example: '#abschluss[Vielen Dank][Name \\ Abteilung]',
-  },
-  {
-    name: 'Deckblatt',
-    purpose:
-      'Steht am Anfang des Dokuments und erzeugt die erste Folie: Titel, Untertitel, Autor, Datum und Anlass. ' +
-      'Die Werte zwischen den Anführungszeichen ändern; leere Angaben entfallen.',
-    example: '#show: praesentation.with(titel: "Titel", autor: "Name", datum: "01.12.2026")',
   },
 ];

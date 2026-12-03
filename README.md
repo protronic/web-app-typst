@@ -37,7 +37,7 @@ node test/harness/run-harness.mjs
 [`examples/`](examples/README.md) enthält Dokumente, gegen die der Typst-Editor
 getestet wird: zwei Arbeitsanweisungen mit Fotos im Ordner `bilder/` (Montage
 einer Steuerung mit Klemmarbeiten, Prüfanleitung mit Prüfprotokoll), die
-gemeinsame Vorlage dazu, eine Präsentation aus der Folienvorlage und eine Petition als Fließtext-Dokument. Der Test
+gemeinsame Vorlage dazu und eine Petition als Fließtext-Dokument. Der Test
 dazu läuft im `typst-editor`:
 
 ```sh
