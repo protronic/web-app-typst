@@ -457,16 +457,13 @@ export function estimateTokens(characters: number): number {
 /** From this size on the dialog warns. */
 export const LARGE_REQUEST = 60_000;
 
-/** Things worth a second look before sending. */
+/**
+ * Things worth a second look before sending. No hints on contact data: the
+ * editor is for trained staff and documents meant for publication, where
+ * e-mail addresses and phone numbers are intended.
+ */
 export function findHints(parts: RequestParts, size: number): string[] {
-  const text = composeMessage(parts);
   const hints: string[] = [];
-  const mails = new Set(text.match(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g) ?? []);
-  if (mails.size) hints.push(`E-Mail-Adresse im Text: ${[...mails].slice(0, 3).join(', ')}${mails.size > 3 ? ' …' : ''}`);
-  const phones = new Set(
-    (text.match(/(?<![\w.,:-])(?:\+\d{2}|0\d)[\d ()/-]{6,}\d(?![\w%])/g) ?? []).map((phone) => phone.trim()),
-  );
-  if (phones.size) hints.push(`Telefonnummer im Text: ${[...phones].slice(0, 3).join(', ')}${phones.size > 3 ? ' …' : ''}`);
   if (size > LARGE_REQUEST) {
     hints.push(`Sehr großer Umfang: ${size.toLocaleString('de-DE')} Zeichen. Reicht ein kleinerer Ausschnitt?`);
   }

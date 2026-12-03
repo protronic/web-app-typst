@@ -170,7 +170,9 @@ vorher als PDF speichern.
    Abschnitt, ganzes Dokument oder nichts), die Meldungen des Compilers und
    die Bilder des Ausschnitts (einzeln wählbar; Bilder gehen nur angekreuzt
    mit), die im Dateidialog von OpenCloud gewählten Dateien, die feste Systemvorgabe, die Anfrage im Wortlaut, den Umfang und
-   Hinweise auf E-Mail-Adressen, Telefonnummern und sehr große Anfragen.
+   Hinweise auf mitgehende Bilder und Dateien und auf sehr große Anfragen.
+   Kontaktdaten lösen keinen Hinweis aus: Der Editor ist für geschultes
+   Personal und Dokumente, die zur Veröffentlichung gedacht sind.
 3. Erst „Senden“ schickt die Anfrage: `POST <aiUrl>/v1/messages` im
    Messages-Format von Anthropic mit Streaming, über das offizielle SDK
    `@anthropic-ai/sdk`, an den eigenen Server. Gesendet wird genau, was der

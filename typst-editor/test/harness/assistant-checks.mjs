@@ -169,8 +169,9 @@ export async function checkAssistant(browser, check) {
   await page.fill(ai('excerpt'), excerpt);
   await page.selectOption(ai('review-target'), 'claude');
   check((await page.textContent(ai('review-place'))).includes('Claude (USA)'), 'claude should be named as US provider');
-  const hints = await page.textContent(ai('hints'));
-  check(hints.includes('max@example.org') && hints.includes('0221 1234567'), `hints should name mail and phone, got "${hints}"`);
+  // Contact data is no reason for a hint (documents meant for publication).
+  const hints = (await page.locator(ai('hints')).count()) ? await page.textContent(ai('hints')) : '';
+  check(!hints.includes('max@example.org') && !hints.includes('0221 1234567'), `no hints on mail and phone, got "${hints}"`);
   await page.click(ai('count'));
   await page.waitForFunction(
     (selector) => document.querySelector(selector)?.textContent.includes('vom Gateway gezählt'),
@@ -449,7 +450,6 @@ export async function checkAssistant(browser, check) {
   check((await page.inputValue(ai('file-text'))).startsWith('# Montage'), 'the content of the chosen file should be shown');
   check((await page.textContent(ai('hints'))).includes('anleitung.md'), 'the hints should name the file that goes along');
   await page.fill(ai('file-text'), '# Montage\n\n1. Deckel aufsetzen, Kontakt: lager@example.org\n');
-  check((await page.textContent(ai('hints'))).includes('lager@example.org'), 'hints should cover the content of files');
   await page.uncheck(`${ai('file')} input`);
   check(!(await page.textContent(ai('request'))).includes('lager@example.org'), 'a file left out should not be sent');
   await page.check(`${ai('file')} input`);
