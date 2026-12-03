@@ -1,0 +1,236 @@
+// Vorlage für Präsentationen (Folien 16:9)
+//
+//   #import "/vorlagen/praesentation.typ": *
+//   #show: praesentation.with(titel: "Titel", autor: "Name", datum: "02.12.2026")
+//
+//   #folie[Folientitel][
+//     - Erster Punkt
+//   ]
+//
+// Eine Seite ist eine Folie; jeder Baustein unten erzeugt genau eine Folie.
+// Die Vorlage bindet `arbeitsanweisung.typ` aus demselben Ordner ein und
+// übernimmt daraus Farben, Schrift, `foto()` und `marke()`. Alle Bausteine
+// der Arbeitsanweisung stehen im Dokument ebenfalls zur Verfügung.
+//
+// Fotos liegen im Ordner `bilder/` neben dem Dokument und werden im Dokument
+// selbst geladen: `#fotofolie(image("bilder/01.jpg"))[Titel][Text]`.
+
+#import "arbeitsanweisung.typ": *
+
+// ── Gestaltung ──────────────────────────────────────────────────────────
+
+// Format: 25,4 cm × 14,29 cm (16:9). Kopf höchstens 10 % der Höhe, Fuß
+// höchstens 5 %; der Rest gehört dem Inhalt.
+#let folie-breite = 25.4cm
+#let folie-hoehe = 14.29cm
+#let rand-x = 1.4cm
+#let kopf-hoehe = 1.43cm
+#let fuss-hoehe = 0.71cm
+
+// Logo: Datei nach /vorlagen/ legen und hier eintragen, etwa
+//   #let logo-bild = image("logo.svg")
+// `logo-deckblatt` steht auf der Farbfläche des Deckblatts (helle Fassung).
+// Solange nichts eingetragen ist, steht ein Platzhalter da.
+#let logo-bild = none
+#let logo-deckblatt = none
+
+#let logo(hoehe, farbe: akzent) = {
+  let bild = if farbe == white and logo-deckblatt != none { logo-deckblatt } else { logo-bild }
+  if bild != none {
+    box(height: hoehe, {
+      set image(height: hoehe)
+      bild
+    })
+  } else {
+    box(
+      height: hoehe,
+      inset: (x: 0.35em),
+      radius: 2pt,
+      stroke: (paint: farbe, thickness: 0.8pt, dash: "dashed"),
+      align(horizon, text(font: sans, size: hoehe * 0.55, weight: 700, tracking: 0.06em, fill: farbe, "LOGO")),
+    )
+  }
+}
+
+// Leere Angaben ("", none, []) entfallen.
+#let _leer(wert) = wert == none or wert == "" or wert == []
+
+// Titel, Kurztitel und Autor für die Fußzeile, gesetzt von `praesentation`.
+#let _angaben = state("praesentation-angaben", (kurztitel: [], autor: []))
+
+// Schmale Kopfzeile: Folientitel links, kleines Logo rechts, darunter eine
+// dünne Linie in der Akzentfarbe über die ganze Breite (nicht auf Abschnitts-
+// und Abschlussfolien).
+#let _kopf(titel, linie: true) = {
+  set text(font: sans)
+  block(width: 100%, height: kopf-hoehe, {
+    place(left + horizon, dy: 0.05cm, text(size: 24pt, weight: 700, fill: black.lighten(15%), titel))
+    place(right + horizon, dy: 0.05cm, logo(0.55cm))
+    if linie { place(bottom + left, dx: -rand-x, line(length: folie-breite, stroke: 1.2pt + akzent)) }
+  })
+}
+
+// Dünne Fußzeile: Kurztitel und Autor links, Foliennummer rechts.
+#let _fuss = context {
+  set text(font: sans, size: 8pt, fill: grau)
+  let angaben = _angaben.get()
+  let links = (angaben.kurztitel, angaben.autor).filter(wert => not _leer(wert))
+  block(width: 100%, height: fuss-hoehe, {
+    place(top + left, dx: -rand-x, line(length: folie-breite, stroke: 0.5pt + linie))
+    place(left + horizon, links.join[ #sym.dot.c ])
+    place(right + horizon, counter(page).display())
+  })
+}
+
+// Inhalt einer Folie: große Schrift für den Beamer, Aufzählung in der
+// Akzentfarbe.
+#let _inhalt(body) = {
+  set text(size: 18pt)
+  set par(leading: 0.55em, spacing: 0.9em)
+  set list(marker: text(fill: akzent, sym.bullet), indent: 0.1em, body-indent: 0.5em, spacing: 0.75em)
+  set enum(indent: 0.1em, body-indent: 0.5em, spacing: 0.75em)
+  body
+}
+
+// ── Folienarten ─────────────────────────────────────────────────────────
+
+// Inhaltsfolie: Titel in der Kopfzeile, darunter Aufzählung oder Text.
+#let folie(titel, body) = page(header: _kopf(titel))[
+  #v(0.45cm)
+  #_inhalt(body)
+]
+
+// Abschnittsfolie: große Nummer, die von selbst weiterzählt, und Titel.
+#let abschnitt-nummer = counter("praesentation-abschnitt")
+#let abschnitt(titel) = page(header: _kopf([], linie: false))[
+  #abschnitt-nummer.step()
+  #set text(font: sans)
+  #align(horizon, pad(left: 1.4cm, stack(
+    text(
+      size: 80pt,
+      weight: 400,
+      fill: akzent-hell,
+      stroke: 1.4pt + akzent,
+      top-edge: "cap-height",
+      bottom-edge: "baseline",
+      context {
+        let n = abschnitt-nummer.get().first()
+        if n < 10 { "0" + str(n) } else { str(n) }
+      },
+    ),
+    v(0.35cm),
+    box(width: 2.4cm, height: 0.12cm, fill: akzent),
+    v(0.6cm),
+    text(size: 34pt, weight: 700, fill: black.lighten(15%), titel),
+  )))
+]
+
+// Text links, Foto mit nummerierten Marken rechts. Ein hohes Foto wird so
+// weit verkleinert, dass es auf die Folie passt.
+#let fotofolie(bild, titel, body, marken: (), bildbreite: 52%) = page(header: _kopf(titel))[
+  #v(0.45cm)
+  #grid(
+    columns: (1fr, bildbreite),
+    column-gutter: 1cm,
+    _inhalt(body),
+    layout(platz => {
+      let probe = {
+        set image(width: platz.width)
+        bild
+      }
+      let hoehe = measure(probe).height
+      let frei = folie-hoehe - kopf-hoehe - fuss-hoehe - 0.9cm
+      let breite = if hoehe > frei { platz.width * (frei / hoehe) } else { platz.width }
+      align(right, box(width: breite, foto(bild, marken: marken)))
+    }),
+  )
+]
+
+// Foto über die ganze Folie, darunter eine kurze Beschriftung.
+#let vollbild(bild, beschriftung) = page(margin: 0pt, header: none, footer: none)[
+  #let leiste = 1.25cm
+  #stack(
+    block(width: 100%, height: folie-hoehe - leiste, clip: true, {
+      set image(width: 100%, height: 100%, fit: "cover")
+      bild
+    }),
+    block(width: 100%, height: leiste, inset: (x: rand-x), {
+      set text(font: sans)
+      place(left + horizon, text(size: 18pt, beschriftung))
+      place(right + horizon, text(size: 8pt, fill: grau, context counter(page).display()))
+    }),
+  )
+]
+
+// Abschlussfolie mit Dank und Kontakt.
+#let abschluss(titel, body) = page(header: _kopf([], linie: false))[
+  #set text(font: sans)
+  #align(horizon, pad(left: 1.4cm, stack(
+    text(size: 34pt, weight: 700, fill: akzent, top-edge: "cap-height", bottom-edge: "baseline", titel),
+    v(0.45cm),
+    box(width: 2.4cm, height: 0.12cm, fill: akzent),
+    v(0.7cm),
+    _inhalt(body),
+  )))
+]
+
+// ── Dokumentrahmen und Deckblatt ────────────────────────────────────────
+#let praesentation(
+  titel: [],
+  untertitel: "",
+  autor: "",
+  datum: "",
+  anlass: "",
+  // Kurzer Titel für die Fußzeile; ohne Angabe der Titel.
+  kurztitel: none,
+  body,
+) = {
+  set document(title: titel)
+  set page(
+    width: folie-breite,
+    height: folie-hoehe,
+    margin: (x: rand-x, top: kopf-hoehe, bottom: fuss-hoehe),
+    header-ascent: 0pt,
+    footer-descent: 0pt,
+    footer: _fuss,
+  )
+  set text(font: sans, size: 18pt, lang: "de", region: "DE")
+  _angaben.update((kurztitel: if _leer(kurztitel) { titel } else { kurztitel }, autor: autor))
+
+  // Deckblatt: die einzige Folie mit Farbfläche.
+  page(margin: 0pt, header: none, footer: none, fill: akzent, {
+    set text(fill: white)
+    grid(
+      columns: (35%, 1fr),
+      rows: 100%,
+      block(
+        width: 100%,
+        height: 100%,
+        inset: 1.1cm,
+        fill: gradient.linear(akzent.lighten(12%), akzent.darken(35%), angle: 90deg),
+        logo(1cm, farbe: white),
+      ),
+      block(width: 100%, height: 100%, inset: (left: 1.4cm, right: 1.2cm, y: 1.6cm), align(horizon, {
+        set par(leading: 0.35em, spacing: 0pt)
+        text(size: 11pt, tracking: 0.25em, fill: white.darken(15%), "PRÄSENTATION")
+        v(0.5cm)
+        text(size: 36pt, weight: 700, titel)
+        if not _leer(untertitel) {
+          v(0.7cm)
+          text(size: 18pt, fill: white.darken(8%), untertitel)
+        }
+        let angaben = (("Autor", autor), ("Datum", datum), ("Anlass", anlass)).filter(paar => not _leer(paar.at(1)))
+        if angaben.len() > 0 {
+          v(1.2cm)
+          grid(
+            columns: (2.6cm, 1fr),
+            row-gutter: 0.35cm,
+            ..angaben.map(paar => (text(size: 13pt, fill: white.darken(20%), paar.at(0)), text(size: 13pt, paar.at(1)))).flatten(),
+          )
+        }
+      })),
+    )
+  })
+
+  body
+}

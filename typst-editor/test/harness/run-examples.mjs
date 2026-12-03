@@ -81,6 +81,20 @@ const EXAMPLES = [
     reference: 'editor',
   },
   {
+    // Slides 16:9 from the presentation template, which imports the template
+    // for work instructions: one slide of each kind, photos from bilder/.
+    doc: '/praesentation/praesentation.typ',
+    pages: 7,
+    reads: [
+      '/praesentation/bilder/04-klemmen.jpg',
+      '/praesentation/bilder/05-fertig.jpg',
+      '/vorlagen/arbeitsanweisung.typ',
+      '/vorlagen/praesentation.typ',
+    ],
+    fontWarning: ['inter', 'arial', 'liberation sans'],
+    reference: 'editor',
+  },
+  {
     // A package from Typst Universe, served by the local package source.
     doc: '/paket/paket.typ',
     pages: 1,
