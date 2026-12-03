@@ -406,9 +406,8 @@
         :get-context="assistantContext"
         :check-source="checkSource"
         :apply-change="applyAssistantChange"
-        :read-file="readAssistantFile"
-        :list-folder="assistantListFolder"
-        :folder="assistantFolder"
+        :read-image="readAssistantImage"
+        :pick-file="pickAssistantFile"
         @close="assistantOpen = false"
       />
       <div v-if="aboutOpen" class="about-backdrop" @pointerdown.self="aboutOpen = false">
@@ -521,7 +520,7 @@ import AssistantPanel, {type AssistantContext, type AssistantDiagnostic} from '.
 import ToolbarIcon from './ToolbarIcon.vue';
 import {assistantConfigured, loadTargets} from './assistant';
 import {FontLibrary, SPACE_FONT_FOLDER, STARTUP_FONTS, unknownFontFamilies} from './fonts';
-import {type FolderEntry, ocContext} from './ocContext';
+import {type FolderEntry, ocContext, type PickedFile} from './ocContext';
 import {
   downscaleImage,
   IMAGE_FOLDER,
@@ -1789,15 +1788,14 @@ function applyAssistantChange(from: number, to: number, expected: string, insert
   return true;
 }
 
-// Files of the space can go along with a request (picked in the review dialog).
-const assistantFolder = computed(() => documentPath(props.resource?.path).replace(/\/[^/]*$/, ''));
-const assistantListFolder = computed(() => {
-  const space = props.space;
-  return space && ocContext.listFolder ? (path: string) => ocContext.listFolder!(space, path) : undefined;
-});
+/** OpenCloud's file dialog, for a file that goes along with a request (only inside OpenCloud). */
+const pickAssistantFile = ocContext.pickFile
+  ? (fileTypes: string[], onPicked: (file: PickedFile) => void): void =>
+      ocContext.pickFile?.(props.resource, fileTypes, onPicked)
+  : undefined;
 
-/** A file by its path as written in the document (or from the root of the space), for a request that takes it along. */
-async function readAssistantFile(path: string): Promise<ArrayBuffer> {
+/** An image by its path as written in the document, for a request that takes it along. */
+async function readAssistantImage(path: string): Promise<ArrayBuffer> {
   if (!ocContext.readFile || !props.space) throw new Error('kein Zugriff auf den Space');
   const base = documentPath(props.resource?.path).replace(/[^/]*$/, '');
   const parts: string[] = [];

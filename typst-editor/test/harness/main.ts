@@ -14,6 +14,7 @@ type HarnessState = {
   uploads: Array<{path: string; size: number}>;
   foldersCreated: string[];
   thumbnails: string[];
+  picks: string[][];
   errors: string[];
 };
 
@@ -24,6 +25,7 @@ declare global {
     __files: Map<string, string | ArrayBuffer>;
     __folders: Set<string>;
     __mtimes: Map<string, number>;
+    __pick?: string;
   }
 }
 
@@ -37,6 +39,7 @@ window.__harness = {
   uploads: [],
   foldersCreated: [],
   thumbnails: [],
+  picks: [],
   errors: [],
 };
 
@@ -69,28 +72,19 @@ ocContext.readFile = async (_space, path) => {
 // file or was created; __mtimes gives files a modification time.
 window.__folders = new Set();
 window.__mtimes = new Map();
-ocContext.listFolder = async (_space, requested) => {
-  window.__harness.lists.push(requested);
-  // "/" is the root of the space.
-  const path = requested.replace(/\/+$/, '');
-  const below = [...window.__files.keys(), ...[...window.__folders].map((folder) => `${folder}/`)].filter((file) =>
-    file.startsWith(`${path}/`),
+ocContext.listFolder = async (_space, path) => {
+  window.__harness.lists.push(path);
+  const children = [...window.__files.keys()].filter(
+    (file) => file.startsWith(`${path}/`) && !file.slice(path.length + 1).includes('/'),
   );
-  const children = below.filter((file) => !file.slice(path.length + 1).includes('/') && window.__files.has(file));
-  const folders = new Set(
-    below.filter((file) => file.slice(path.length + 1).includes('/')).map((file) => file.slice(path.length + 1).split('/')[0]!),
-  );
-  if (!below.length && !window.__folders.has(path)) throw new Error(`404 ${requested}`);
-  return [
-    ...[...folders].map((name) => ({name, path: `${path}/${name}`, size: 0, modified: 0, isFolder: true})),
-    ...children.map((file) => ({
-      name: file.slice(path.length + 1),
-      path: file,
-      size: fileBytes(window.__files.get(file)!).byteLength,
-      modified: window.__mtimes.get(file) ?? 0,
-      isFolder: false,
-    })),
-  ];
+  if (!children.length && !window.__folders.has(path)) throw new Error(`404 ${path}`);
+  return children.map((file) => ({
+    name: file.slice(path.length + 1),
+    path: file,
+    size: fileBytes(window.__files.get(file)!).byteLength,
+    modified: window.__mtimes.get(file) ?? 0,
+    isFolder: false,
+  }));
 };
 ocContext.createFolder = async (_space, path) => {
   window.__harness.foldersCreated.push(path);
@@ -115,6 +109,25 @@ ocContext.loadThumbnail = async (_space, entry) => {
       '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><rect width="32" height="24" fill="#789"/></svg>',
     )
   );
+};
+
+// Mocks OpenCloud's file dialog for the assistant: the test names the file
+// that gets "chosen" in window.__pick; without it the dialog was closed.
+ocContext.pickFile = (_resource, fileTypes, onPicked) => {
+  window.__harness.picks.push(fileTypes);
+  const path = window.__pick;
+  if (!path) return;
+  const content = window.__files.get(path);
+  onPicked({
+    name: path.split('/').pop() ?? path,
+    path,
+    size: content === undefined ? 0 : fileBytes(content).byteLength,
+    read: async () => {
+      window.__harness.reads.push(path);
+      if (content === undefined) throw new Error(`404 ${path}`);
+      return fileBytes(content);
+    },
+  });
 };
 
 // Mocks the logged-in user: "Neu aus Vorlage" takes the author from it.

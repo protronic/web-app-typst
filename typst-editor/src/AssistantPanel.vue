@@ -15,8 +15,13 @@
     <p class="ai-muted" data-ai="place">{{ targetInfo(target).place }}</p>
     <label class="ai-target">
       Dokumentart
-      <select v-model="documentKind" data-ai="kind" :disabled="busy" title="Gibt die Gepflogenheiten dieser Dokumentart als Kontext mit">
-        <option v-for="entry in DOCUMENT_KINDS" :key="entry.id" :value="entry.id">{{ entry.label }}</option>
+      <select
+        v-model="documentKind"
+        data-ai="kind"
+        :disabled="busy"
+        title="Gibt die Gepflogenheiten dieser Dokumentart als Kontext mit"
+      >
+        <option v-for="entry in DOCUMENT_CONTEXTS" :key="entry.id" :value="entry.id">{{ entry.label }}</option>
       </select>
     </label>
 
@@ -32,7 +37,7 @@
       Anfrage prüfen …
     </button>
 
-    <div v-for="group in ACTION_GROUPS" :key="group.title" class="ai-group" role="group" :aria-label="group.title">
+    <div v-for="group in actionGroups" :key="group.title" class="ai-group" role="group" :aria-label="group.title">
       <h3>{{ group.title }}</h3>
       <button
         v-for="action in group.actions"
@@ -48,9 +53,8 @@
       </button>
     </div>
     <p class="ai-muted">
-      Die Aktionen gelten für die Auswahl, sonst für den Abschnitt an der Schreibmarke. Dateien aus OpenCloud lassen
-      sich im Prüfdialog jeder Anfrage mitgeben. Jede Anfrage wird vor dem Senden gezeigt; ohne „Senden“ verlässt
-      nichts den Browser.
+      Die Aktionen gelten für die Auswahl, sonst für den Abschnitt an der Schreibmarke. Jede Anfrage wird vor dem
+      Senden gezeigt; ohne „Senden“ verlässt nichts den Browser.
     </p>
 
     <section v-if="run" class="ai-answer" data-ai="running" aria-label="Antwort">
@@ -147,11 +151,11 @@
 
         <label>
           Dokumentart (Kontext, der mitgeht)
-          <select :value="draft.kind" data-ai="review-kind" @change="setKind(($event.target as HTMLSelectElement).value)">
-            <option v-for="entry in DOCUMENT_KINDS" :key="entry.id" :value="entry.id">{{ entry.label }}</option>
+          <select :value="draft.documentKind" data-ai="review-kind" @change="setKind(($event.target as HTMLSelectElement).value)">
+            <option v-for="entry in DOCUMENT_CONTEXTS" :key="entry.id" :value="entry.id">{{ entry.label }}</option>
           </select>
           <textarea
-            v-if="draft.kind"
+            v-if="draft.documentKind"
             v-model="draft.context"
             class="ai-field"
             data-ai="context"
@@ -217,73 +221,32 @@
           <p class="ai-muted">Bilder gehen nur mit, wenn sie hier angekreuzt sind.</p>
         </fieldset>
 
-        <fieldset v-if="listFolder && readFile" data-ai="files">
-          <legend>Dateien aus OpenCloud</legend>
-          <div v-for="file in draft.files" :key="file.path" class="ai-file">
+        <fieldset v-if="pickFile" data-ai="files">
+          <legend>Dateien aus OpenCloud als Kontext</legend>
+          <div v-for="(file, index) in draft.files" :key="index" class="ai-file" data-ai="file">
             <label class="ai-check">
-              <input v-model="file.include" type="checkbox" :disabled="file.loading || !file.loaded" />
+              <input v-model="file.include" type="checkbox" :disabled="file.loading || !!file.error" />
               <span>
-                {{ file.path }}
+                {{ file.path || file.name }}
                 <template v-if="file.loading"> (wird gelesen …)</template>
                 <template v-else-if="file.error"> ({{ file.error }})</template>
-                <template v-else-if="file.loaded">
-                  ({{ FILE_KIND_LABELS[file.kind] }}, {{ fileSize(file.loaded) }})
-                </template>
+                <template v-else-if="file.loaded"> ({{ FILE_KINDS[file.kind] }}, {{ Math.max(1, Math.round(file.loaded.bytes / 1024)) }} kB)</template>
               </span>
             </label>
-            <details v-if="file.loaded && file.loaded.text !== undefined && file.include">
-              <summary>Text der Datei, wie er mitgeht (änderbar)</summary>
-              <textarea
-                v-model="file.loaded.text"
-                class="ai-field mono"
-                data-ai="file-text"
-                :aria-label="`Text von ${file.path}`"
-                rows="8"
-              />
-            </details>
+            <textarea
+              v-if="(file.kind === 'text' || file.kind === 'office') && file.include && !file.loading && !file.error"
+              v-model="file.text"
+              class="ai-field mono"
+              data-ai="file-text"
+              :aria-label="`Inhalt von ${file.name}`"
+              rows="6"
+            />
           </div>
-          <button type="button" class="ai-btn" data-ai="add-file" @click="togglePicker">
-            {{ picker ? 'Dateiliste schließen' : 'Datei hinzufügen …' }}
-          </button>
-          <div v-if="picker" class="ai-picker" data-ai="picker">
-            <strong data-ai="picker-path">{{ picker.path || '/' }}</strong>
-            <span v-if="picker.loading" class="ai-muted">wird gelesen …</span>
-            <span v-if="picker.error" class="ai-muted">{{ picker.error }}</span>
-            <ul>
-              <li v-if="picker.path">
-                <button type="button" class="ai-link" data-ai="picker-up" @click="openPicker(parentFolder(picker.path))">
-                  .. (eine Ebene höher)
-                </button>
-              </li>
-              <li v-for="entry in picker.entries" :key="entry.path">
-                <button
-                  v-if="entry.isFolder"
-                  type="button"
-                  class="ai-link"
-                  :data-folder="entry.path"
-                  @click="openPicker(entry.path)"
-                >
-                  {{ entry.name }}/
-                </button>
-                <button
-                  v-else
-                  type="button"
-                  class="ai-link"
-                  :data-file="entry.path"
-                  :disabled="!fileKind(entry.name) || draft.files.some((file) => file.path === entry.path)"
-                  :title="fileKind(entry.name) ? '' : 'Dieser Dateityp kann nicht mitgegeben werden'"
-                  @click="addFile(entry)"
-                >
-                  {{ entry.name }}
-                </button>
-                <span v-if="!entry.isFolder" class="ai-muted"> {{ Math.max(1, Math.round(entry.size / 1024)) }} kB</span>
-              </li>
-            </ul>
-          </div>
+          <button type="button" class="ai-btn" data-ai="add-file" @click="addFile">Datei aus OpenCloud hinzufügen …</button>
           <p class="ai-muted">
-            Mitgeben lassen sich Textdateien (txt, md, csv, typ, tex, html …), Word- und OpenDocument-Dateien (docx,
-            odt: nur der Text), PDF und Bilder. Eine Datei wird erst gelesen, wenn sie hier gewählt ist, und geht nur
-            angekreuzt mit.
+            Öffnet den Dateidialog von OpenCloud. Die gewählte Datei wird in den Browser gelesen und geht nur angekreuzt
+            und erst mit „Senden“ mit: Text im Wortlaut (änderbar), Word- und OpenDocument-Dateien (docx, odt) mit ihrem
+            Text ohne Bilder und Formatierung, Bilder und PDF als Anhang. PDF versteht nicht jedes Ziel.
           </p>
         </fieldset>
 
@@ -331,15 +294,17 @@ import {computed, nextTick, onBeforeUnmount, reactive, ref, watch} from 'vue';
 import ToolbarIcon from './ToolbarIcon.vue';
 import {
   ACTION_GROUPS,
-  type AssistantFile,
   type AssistantImage,
+  CONTEXT_FILE_TYPES,
+  contextFileKind,
+  decodeText,
   type AssistantRequest,
   buildRequest,
   countTokens,
   describeError,
   describeStop,
   diffLines,
-  DOCUMENT_KINDS,
+  DOCUMENT_CONTEXTS,
   estimateTokens,
   extractProposal,
   findHints,
@@ -359,9 +324,9 @@ import {
   targetInfo,
   toBase64,
 } from './assistant';
-import {FILE_BINARY_LIMIT, FILE_KIND_LABELS, FILE_TEXT_LIMIT, type FileKind, fileKind, officeText} from './assistantFiles';
 import {downscaleImage} from './images';
-import type {FolderEntry} from './ocContext';
+import type {PickedFile} from './ocContext';
+import {officeText} from './officeText';
 
 export type AssistantDiagnostic = {text: string; error: boolean; offset?: number};
 /** The document as the assistant sees it at one moment. */
@@ -380,12 +345,10 @@ const props = defineProps<{
   checkSource: (source: string) => Promise<string[]>;
   /** Replaces a part of the document as one undoable edit; false when the part has changed. */
   applyChange: (from: number, to: number, expected: string, insert: string) => boolean;
-  /** Reads a file of the space by its path as written in the document (relative to it, or from the root). */
-  readFile?: (path: string) => Promise<ArrayBuffer>;
-  /** Lists a folder of the space, for the files that can go along. */
-  listFolder?: (path: string) => Promise<FolderEntry[]>;
-  /** The folder of the document; the file list starts there. */
-  folder?: string;
+  /** Reads an image by its path as written in the document. */
+  readImage?: (path: string) => Promise<ArrayBuffer>;
+  /** Opens OpenCloud's file dialog; `onPicked` gets the chosen file. Without it no files are offered. */
+  pickFile?: (fileTypes: string[], onPicked: (file: PickedFile) => void) => void;
 }>();
 
 const emit = defineEmits<{(event: 'close'): void}>();
@@ -396,26 +359,27 @@ const SCOPES: Scope[] = ['selection', 'section', 'document', 'none'];
 // Long side the models work with; larger photos only cost tokens.
 const IMAGE_SIDE = 1568;
 const IMAGE_LIMIT = 3_500_000;
+// Characters of text; bytes of a PDF or of a Word or ODF file.
+const TEXT_FILE_LIMIT = 1_000_000;
+const PDF_LIMIT = 8_000_000;
+const OFFICE_LIMIT = 8_000_000;
+const FILE_KINDS = {text: 'Text', office: 'nur der Text, ohne Bilder und Formatierung', image: 'Bild', pdf: 'PDF'};
 
-function remembered(setting: string): string | null {
-  try {
-    return window.localStorage.getItem(setting);
-  } catch {
-    // Without storage the choice lasts for this session.
-    return null;
-  }
-}
-
-function remember(setting: string, value: string): void {
-  try {
-    window.localStorage.setItem(setting, value);
-  } catch {
-    // See remembered.
-  }
-}
+// Actions that start with a file need OpenCloud's file dialog.
+const actionGroups = computed(() =>
+  ACTION_GROUPS.map((group) => ({
+    ...group,
+    actions: group.actions.filter((action) => !action.needsFile || !!props.pickFile),
+  })),
+);
 
 function rememberedTarget(): string {
-  const stored = remembered(TARGET_SETTING);
+  let stored: string | null = null;
+  try {
+    stored = window.localStorage.getItem(TARGET_SETTING);
+  } catch {
+    // Without storage the choice lasts for this session.
+  }
   return stored && props.targets.includes(stored) ? stored : (props.targets[0] ?? '');
 }
 
@@ -423,17 +387,37 @@ const target = ref(rememberedTarget());
 
 function rememberTarget(id: string): void {
   target.value = id;
-  remember(TARGET_SETTING, id);
+  try {
+    window.localStorage.setItem(TARGET_SETTING, id);
+  } catch {
+    // See rememberedTarget.
+  }
 }
 
 watch(target, rememberTarget);
 
-const kindContext = (id: string): string => DOCUMENT_KINDS.find((entry) => entry.id === id)?.context ?? '';
-const storedKind = remembered(KIND_SETTING) ?? '';
-/** The kind of document whose conventions go along as context; remembered like the target. */
-const documentKind = ref(DOCUMENT_KINDS.some((entry) => entry.id === storedKind) ? storedKind : '');
+const kindContext = (id: string): string => DOCUMENT_CONTEXTS.find((entry) => entry.id === id)?.context ?? '';
 
-watch(documentKind, (id) => remember(KIND_SETTING, id));
+function rememberedKind(): string {
+  let stored: string | null = null;
+  try {
+    stored = window.localStorage.getItem(KIND_SETTING);
+  } catch {
+    // See rememberedTarget.
+  }
+  return DOCUMENT_CONTEXTS.some((entry) => entry.id === stored) ? stored! : '';
+}
+
+/** The kind of document whose conventions go along as context; remembered like the target. */
+const documentKind = ref(rememberedKind());
+
+watch(documentKind, (id) => {
+  try {
+    window.localStorage.setItem(KIND_SETTING, id);
+  } catch {
+    // See rememberedTarget.
+  }
+});
 
 const prompt = ref('');
 const notice = ref('');
@@ -447,22 +431,26 @@ function say(text: string, isError = false): void {
 // --- The review dialog -----------------------------------------------------------
 
 type DraftImage = {path: string; include: boolean; loading: boolean; error: string; loaded?: AssistantImage};
+/** A file picked in OpenCloud's file dialog. */
 type DraftFile = {
+  name: string;
   path: string;
-  kind: FileKind;
+  kind: 'text' | 'office' | 'image' | 'pdf';
   include: boolean;
   loading: boolean;
   error: string;
-  loaded?: AssistantFile;
+  /** Content of a text file or text of a Word or ODF file, editable in the dialog. */
+  text: string;
+  /** Image or PDF as it is sent; for text only the size. */
+  loaded?: AssistantImage;
 };
 type Range = {from: number; to: number};
 type Draft = {
   target: string;
   instruction: string;
-  /** Kind of document and its context text (editable). */
-  kind: string;
+  /** Kind of document (DOCUMENT_CONTEXTS) and its context text, editable. */
+  documentKind: string;
   context: string;
-  files: DraftFile[];
   scope: Scope;
   excerpt: string;
   /** The part of the document the suggestion replaces, and its text. */
@@ -473,6 +461,7 @@ type Draft = {
   anchor: number;
   diagnostics: Array<{text: string; include: boolean}>;
   images: DraftImage[];
+  files: DraftFile[];
   previous?: string;
   error: string;
 };
@@ -490,7 +479,7 @@ function scopeRange(scope: Scope, source: string, selection: Range, anchor: numb
 }
 
 function draftImages(excerpt: string, previous: DraftImage[] = []): DraftImage[] {
-  if (!props.readFile) return [];
+  if (!props.readImage) return [];
   return imagesIn(excerpt).map(
     (path) => previous.find((image) => image.path === path) ?? {path, include: false, loading: false, error: ''},
   );
@@ -512,9 +501,8 @@ function prepare(action?: QuickAction): void {
   draft.value = {
     target: target.value,
     instruction: [action?.instruction, extra].filter(Boolean).join(kind === 'create' ? ' ' : '\n'),
-    kind: documentKind.value,
+    documentKind: documentKind.value,
     context: kindContext(documentKind.value),
-    files: [],
     scope,
     excerpt,
     range,
@@ -523,18 +511,18 @@ function prepare(action?: QuickAction): void {
     anchor,
     diagnostics: context.diagnostics.map((entry) => ({text: entry.text, include: entry.error || kind === 'fix'})),
     images: draftImages(excerpt),
+    files: [],
     error: '',
   };
   say('');
-  picker.value = null;
-  if (action?.pickFile && props.listFolder && props.readFile) void openPicker();
   void nextTick(() => instructionField.value?.focus());
+  if (action?.needsFile) addFile();
 }
 
 function setKind(id: string): void {
   const current = draft.value;
   if (!current) return;
-  current.kind = id;
+  current.documentKind = id;
   current.context = kindContext(id);
 }
 
@@ -549,26 +537,21 @@ function setScope(scope: Scope): void {
   current.images = draftImages(current.excerpt, current.images);
 }
 
-/** An image as it goes along: scaled down to the side the models work with. */
-async function readImage(path: string): Promise<AssistantImage> {
-  const original = await props.readFile!(path);
-  const small = await downscaleImage(original, IMAGE_SIDE);
-  const data = small ?? original;
-  if (data.byteLength > IMAGE_LIMIT) throw new Error('zu groß');
-  return {
-    name: path,
-    mediaType: small ? 'image/jpeg' : imageMediaType(path),
-    data: toBase64(data),
-    bytes: data.byteLength,
-  };
-}
-
 async function loadImage(image: DraftImage): Promise<void> {
-  if (!image.include || image.loaded || !props.readFile) return;
+  if (!image.include || image.loaded || !props.readImage) return;
   image.loading = true;
   image.error = '';
   try {
-    image.loaded = await readImage(image.path);
+    const original = await props.readImage(image.path);
+    const small = await downscaleImage(original, IMAGE_SIDE);
+    const data = small ?? original;
+    if (data.byteLength > IMAGE_LIMIT) throw new Error('zu groß');
+    image.loaded = {
+      name: image.path,
+      mediaType: small ? 'image/jpeg' : imageMediaType(image.path),
+      data: toBase64(data),
+      bytes: data.byteLength,
+    };
   } catch (err) {
     image.include = false;
     image.error = `nicht lesbar: ${err instanceof Error ? err.message : String(err)}`;
@@ -577,75 +560,56 @@ async function loadImage(image: DraftImage): Promise<void> {
   }
 }
 
-// --- Files of the space that go along ---------------------------------------------
-
-type Picker = {path: string; entries: FolderEntry[]; loading: boolean; error: string};
-const picker = ref<Picker | null>(null);
-let pickerRun = 0;
-
-const parentFolder = (path: string): string => path.replace(/\/[^/]*$/, '');
-
-/** Lists a folder of the space ("" is the root); starts in the folder of the document. */
-async function openPicker(path = (props.folder ?? '').replace(/\/+$/, '')): Promise<void> {
-  if (!props.listFolder) return;
-  const run = ++pickerRun;
-  const state: Picker = reactive({path, entries: picker.value?.entries ?? [], loading: true, error: ''});
-  picker.value = state;
-  try {
-    const entries = await props.listFolder(path || '/');
-    if (run !== pickerRun) return;
-    state.entries = entries
-      .filter((entry) => !entry.name.startsWith('.'))
-      .sort((a, b) => Number(b.isFolder) - Number(a.isFolder) || a.name.localeCompare(b.name, 'de'));
-  } catch {
-    if (run !== pickerRun) return;
-    state.entries = [];
-    state.error = 'Der Ordner ist nicht lesbar.';
-  } finally {
-    state.loading = false;
-  }
+/** Opens OpenCloud's file dialog; the chosen file joins the open review dialog. */
+function addFile(): void {
+  props.pickFile?.(CONTEXT_FILE_TYPES, (picked) => {
+    const current = draft.value;
+    if (!current) return;
+    const kind = contextFileKind(picked.name);
+    current.files.push({
+      name: picked.name,
+      path: picked.path,
+      kind: kind ?? 'text',
+      include: !!kind,
+      loading: !!kind,
+      error: kind ? '' : 'dieses Format kann nicht mitgesendet werden',
+      text: '',
+    });
+    // The reactive entry, so the loaded content shows.
+    if (kind) void loadFile(current.files.at(-1)!, picked);
+  });
 }
 
-function togglePicker(): void {
-  if (picker.value) picker.value = null;
-  else void openPicker();
-}
-
-/** Reads a picked file and adds it, ticked, to the files of the request. */
-async function addFile(entry: FolderEntry): Promise<void> {
-  const current = draft.value;
-  const fileType = fileKind(entry.name);
-  if (!current || !fileType || !props.readFile || current.files.some((file) => file.path === entry.path)) return;
-  current.files.push({path: entry.path, kind: fileType, include: false, loading: true, error: ''});
-  // The reactive entry, so the progress shows.
-  const file = current.files.at(-1)!;
+async function loadFile(file: DraftFile, picked: PickedFile): Promise<void> {
   try {
-    if (fileType === 'image') {
-      file.loaded = await readImage(entry.path);
-    } else {
-      const data = await props.readFile(entry.path);
-      if (fileType === 'pdf') {
-        if (data.byteLength > FILE_BINARY_LIMIT) throw new Error('zu groß');
-        file.loaded = {name: entry.path, bytes: data.byteLength, mediaType: 'application/pdf', data: toBase64(data)};
-      } else {
-        const text = fileType === 'office' ? await officeText(data, entry.name) : new TextDecoder().decode(data);
-        if (text.length > FILE_TEXT_LIMIT) throw new Error('zu groß');
-        if (!text.trim()) throw new Error('kein Text enthalten');
-        file.loaded = {name: entry.path, bytes: data.byteLength, text};
-      }
+    const limits = {text: TEXT_FILE_LIMIT, office: OFFICE_LIMIT, pdf: PDF_LIMIT, image: Infinity};
+    const limit = limits[file.kind];
+    if (picked.size > limit) throw new Error('zu groß');
+    const original = await picked.read();
+    if (original.byteLength > limit) throw new Error('zu groß');
+    if (file.kind === 'text' || file.kind === 'office') {
+      const text = file.kind === 'office' ? await officeText(original, file.name) : decodeText(original);
+      if (text.length > TEXT_FILE_LIMIT) throw new Error('zu groß');
+      if (file.kind === 'office' && !text.trim()) throw new Error('kein Text enthalten');
+      file.text = text;
+      file.loaded = {name: file.name, mediaType: 'text/plain', data: '', bytes: original.byteLength};
+      return;
     }
-    file.include = true;
+    const small = file.kind === 'image' ? await downscaleImage(original, IMAGE_SIDE) : undefined;
+    const data = small ?? original;
+    if (data.byteLength > IMAGE_LIMIT && file.kind === 'image') throw new Error('zu groß');
+    file.loaded = {
+      name: file.name,
+      mediaType: file.kind === 'pdf' ? 'application/pdf' : small ? 'image/jpeg' : imageMediaType(file.name),
+      data: toBase64(data),
+      bytes: data.byteLength,
+    };
   } catch (err) {
+    file.include = false;
     file.error = `nicht lesbar: ${err instanceof Error ? err.message : String(err)}`;
   } finally {
     file.loading = false;
   }
-}
-
-function fileSize(file: AssistantFile): string {
-  return file.text !== undefined
-    ? `${file.text.length.toLocaleString('de-DE')} Zeichen`
-    : `${Math.max(1, Math.round(file.bytes / 1024)).toLocaleString('de-DE')} kB`;
 }
 
 /** What the dialog shows, as the parts of the request. */
@@ -659,11 +623,18 @@ const draftParts = computed((): RequestParts | null => {
     excerpt: current.excerpt,
     diagnostics: current.diagnostics.filter((entry) => entry.include).map((entry) => entry.text),
     previous: current.previous,
-    images: current.images.flatMap((image) => (image.include && image.loaded ? [image.loaded] : [])),
-    context: current.kind ? current.context : '',
-    files: current.files.flatMap((file) => (file.include && file.loaded ? [file.loaded] : [])),
+    images: [
+      ...current.images.flatMap((image) => (image.include && image.loaded ? [image.loaded] : [])),
+      ...sentFiles(current, 'image').map((file) => file.loaded!),
+    ],
+    files: sentFiles(current, 'text', 'office').map((file) => ({name: file.name, text: file.text})),
+    documents: sentFiles(current, 'pdf').map((file) => file.loaded!),
+    context: current.documentKind ? current.context : '',
   };
 });
+function sentFiles(current: Draft, ...kinds: Array<DraftFile['kind']>): DraftFile[] {
+  return current.files.filter((file) => kinds.includes(file.kind) && file.include && !!file.loaded);
+}
 const draftRequest = computed(() => (draftParts.value ? buildRequest(draftParts.value) : null));
 /** The body of the request to /v1/messages. */
 const sentBody = (request: AssistantRequest): object => ({...request, stream: true});
@@ -699,7 +670,6 @@ watch(draftText, () => {
 
 function cancelDraft(): void {
   draft.value = null;
-  picker.value = null;
 }
 
 // --- The log of this session --------------------------------------------------------
@@ -767,10 +737,9 @@ async function send(): Promise<void> {
   const request = draftRequest.value;
   if (!current || !request || !canSend.value || run.value) return;
   draft.value = null;
-  picker.value = null;
   result.value = null;
   rememberTarget(current.target);
-  documentKind.value = current.kind;
+  documentKind.value = current.documentKind;
   const entry = record('Anfrage', current.target, sentBody(request));
   const running: Run = reactive({target: current.target, text: '', aborted: false});
   run.value = running;
@@ -870,8 +839,6 @@ function refine(): void {
   if (!current || current.proposal === undefined) return;
   draft.value = {
     ...current.draft,
-    // Attachments do not go along a second time unasked; texts stay, they are part of the task.
-    files: current.draft.files.map((file) => ({...file, include: file.include && file.loaded?.text !== undefined})),
     target: target.value,
     instruction: current.compileErrors.length
       ? `Der Vorschlag kompiliert nicht. Behebe diese Meldungen des Typst-Compilers:\n${current.compileErrors.map((line) => `- ${line}`).join('\n')}`
@@ -1239,29 +1206,11 @@ ul.ai-warning,
   gap: 4px;
 }
 
-.ai-file,
-.ai-picker {
+.ai-file {
+  display: flex;
   flex: 0 0 100%;
-  min-width: 0;
-}
-
-.ai-picker {
-  padding: 4px 6px;
-  border: 1px solid var(--te-border);
-  border-radius: var(--te-radius);
-  background: var(--te-field-bg);
-}
-
-.ai-picker ul {
-  max-height: 180px;
-  margin: 4px 0 0;
-  padding: 0;
-  overflow-y: auto;
-  list-style: none;
-}
-
-.ai-dialog > label > .ai-field {
-  margin-top: 4px;
+  flex-direction: column;
+  gap: 2px;
 }
 
 fieldset[data-ai='diagnostics'] .ai-check,
@@ -1270,5 +1219,10 @@ fieldset[data-ai='images'] .ai-check {
   flex: 0 0 100%;
   font-family: 'DejaVu Sans Mono', ui-monospace, monospace;
   font-size: 12px;
+}
+
+/* In the column of a file the line takes its own height, not that of the column. */
+fieldset[data-ai='files'] .ai-file > .ai-check {
+  flex: none;
 }
 </style>

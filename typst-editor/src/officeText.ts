@@ -1,39 +1,9 @@
 /**
- * Files of the OpenCloud space that go along with a request of the assistant
- * (existing documentation that is to be read or converted to Typst). Text
- * files go as text, Word and OpenDocument files as the text they contain,
- * PDFs and images as attachments. Everything is read in the browser, and only
- * for a file the user picked in the review dialog.
+ * The text of Word (.docx) and OpenDocument (.odt) files, for the assistant:
+ * existing documentation that goes along with a request, mostly to be
+ * converted to Typst. Both formats are ZIP archives with one XML file that
+ * holds the text; it is read in the browser, without a dependency.
  */
-
-/** How a file goes along; undefined: not supported. */
-export type FileKind = 'text' | 'office' | 'pdf' | 'image';
-
-const TEXT = /\.(?:txt|md|markdown|csv|tsv|typ|tex|bib|html?|xml|json|ya?ml|rst|adoc|log|ini)$/i;
-const OFFICE = /\.(?:docx|odt)$/i;
-const IMAGE = /\.(?:png|jpe?g|gif|webp)$/i;
-
-export function fileKind(name: string): FileKind | undefined {
-  if (TEXT.test(name)) return 'text';
-  if (OFFICE.test(name)) return 'office';
-  if (/\.pdf$/i.test(name)) return 'pdf';
-  if (IMAGE.test(name)) return 'image';
-  return undefined;
-}
-
-export const FILE_KIND_LABELS: Record<FileKind, string> = {
-  text: 'Text',
-  office: 'nur der Text, ohne Bilder und Formatierung',
-  pdf: 'PDF als Anhang',
-  image: 'Bild als Anhang',
-};
-
-/** Limits per file: characters of text, bytes of an attachment. */
-export const FILE_TEXT_LIMIT = 300_000;
-export const FILE_BINARY_LIMIT = 8_000_000;
-
-// --- Word (.docx) and OpenDocument (.odt) ----------------------------------------
-// Both are ZIP archives with one XML file that holds the text.
 
 function entities(text: string): string {
   return text.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (whole, name: string) => {
@@ -135,10 +105,13 @@ function docxText(xml: string): string {
 function odtText(xml: string): string {
   const out = new Lines();
   const pattern =
-    /<text:(h|p)(\s[^>]*)?>([\s\S]*?)<\/text:\1>|<text:(?:h|p)(?:\s[^>]*)?\/>|<table:table-cell[\s>]|<\/table:table-cell>|<\/table:table-row>/g;
+    /<text:(h|p)(\s[^>]*)?>([\s\S]*?)<\/text:\1>|<text:(?:h|p)(?:\s[^>]*)?\/>|<text:list-item[\s>]|<table:table-cell[\s>]|<\/table:table-cell>|<\/table:table-row>/g;
+  // The first paragraph of a list item gets the list marker.
+  let listItem = false;
   for (const token of xml.matchAll(pattern)) {
     const part = token[0];
-    if (part.startsWith('<table:table-cell')) out.openCell();
+    if (part.startsWith('<text:list-item')) listItem = true;
+    else if (part.startsWith('<table:table-cell')) out.openCell();
     else if (part === '</table:table-cell>') out.closeCell();
     else if (part === '</table:table-row>') out.closeRow();
     else {
@@ -151,6 +124,8 @@ function odtText(xml: string): string {
       );
       const level = /text:outline-level="(\d)"/.exec(token[2] ?? '')?.[1];
       if (token[1] === 'h' && text.trim()) text = `${'#'.repeat(Number(level ?? 1))} ${text.trim()}`;
+      else if (listItem && text.trim()) text = `- ${text.trim()}`;
+      if (text.trim()) listItem = false;
       out.add(text);
     }
   }
