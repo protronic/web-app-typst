@@ -11,6 +11,7 @@ import {
   useGetMatchingSpace,
   useModals,
   useRouter,
+  useSpacesStore,
   useUserStore,
 } from '@opencloud-eu/web-pkg';
 import type {Resource} from '@opencloud-eu/web-client';
@@ -20,6 +21,7 @@ import App from './App.vue';
 import {configureAssistant} from './mistral';
 import {ocContext} from './ocContext';
 import {configurePackageSource} from './packages';
+import {configuredTemplateSpace, findTemplateSpace, routeTemplateSpace} from './templateSpace';
 
 const appId = 'typst-editor';
 
@@ -183,6 +185,20 @@ export default defineWebApplication({
       };
     } catch {
       ocContext.openTyp = undefined;
+    }
+
+    try {
+      // Shared templates: /vorlagen is read from the space named in apps.yaml
+      // (`typst-editor: config: templateSpace: Vorlagen`, name or id) or at
+      // build time (TYPST_TEMPLATE_SPACE), in every space the user works in.
+      // Looked up on every read: the host loads the spaces after this setup.
+      const wanted = configuredTemplateSpace(applicationConfig?.templateSpace);
+      if (wanted) {
+        const spacesStore = useSpacesStore();
+        routeTemplateSpace(ocContext, () => findTemplateSpace(spacesStore.spaces, wanted));
+      }
+    } catch {
+      // Without the spaces of the user every space keeps its own /vorlagen.
     }
 
     try {

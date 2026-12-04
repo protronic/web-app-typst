@@ -34,5 +34,8 @@ export function buildInfoDefine(): Record<string, string> {
     __APP_VERSION__: JSON.stringify(pkg.version),
     __APP_COMMIT__: JSON.stringify(resolveCommit()),
     __APP_BUILD_TIME__: JSON.stringify(new Date().toISOString()),
+    // Space with the shared templates, unless apps.yaml names one
+    // (src/templateSpace.ts); empty: every space keeps its own /vorlagen.
+    __TEMPLATE_SPACE__: JSON.stringify(process.env.TYPST_TEMPLATE_SPACE?.trim() ?? ''),
   };
 }

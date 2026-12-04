@@ -89,6 +89,17 @@ Neben jeder Quelle liegt ein PDF als Referenz:
 - `petition.pdf` stammt aus der Typst-Kommandozeile (Typst 0.15, Schriften
   Inter und Libertinus Serif) und bleibt unverändert.
 
+## Vorlagen-Space
+
+Mit der Einstellung `templateSpace` (siehe `typst-editor/README.md`) liegt
+der Ordner `vorlagen/` in einem eigenen Space und gilt für alle Spaces. Der
+Test stellt das nach: Mit `examples.html?templateSpace=Vorlagen` hat der
+Space des Dokuments keinen Ordner `vorlagen/`, er liegt in einem zweiten
+Space „Vorlagen“. Geprüft wird an drei Beispielen, dass Vorlage und
+Schriften von dort kommen, die Fotos aus dem Space des Dokuments, und dass
+eine Vorlage, die nur der Space des Dokuments hat (`&own=/vorlagen/…`),
+dort gefunden wird.
+
 ## Schriften
 
 Der Editor liefert die Schriften der Typst-Kommandozeile mit (Libertinus

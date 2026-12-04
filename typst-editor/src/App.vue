@@ -424,6 +424,10 @@
             <dd class="mono">{{ aboutInfo.commit }}</dd>
             <dt>Build</dt>
             <dd>{{ aboutInfo.buildTime }}</dd>
+            <template v-if="sharedTemplates()">
+              <dt>Vorlagen</dt>
+              <dd>Space „{{ sharedTemplates() }}“</dd>
+            </template>
           </dl>
           <div class="about-actions">
             <button type="button" @click="aboutOpen = false">Schließen</button>
@@ -448,7 +452,9 @@
             </template>
           </dl>
           <p>
-            Logo, Farben und Kopf aller Dokumente legt die Vorlage im Space fest:
+            Logo, Farben und Kopf aller Dokumente legt die Vorlage im Space
+            <template v-if="sharedTemplates()">„{{ sharedTemplates() }}“</template>
+            fest:
             <code>{{ TEMPLATE_PATH }}</code>
             <template v-if="presentationActive">
               , Deckblatt und Folien der Präsentationen:
@@ -1594,6 +1600,12 @@ const helpOpen = ref(false);
 const photoInput = ref<HTMLInputElement>();
 
 const canUploadImages = computed(() => !props.isReadOnly && !!props.space && !!ocContext.uploadFile);
+
+/** Name of the space the shared templates come from ("" for the document's own space). */
+function sharedTemplates(): string {
+  const shared = ocContext.templateSpace?.();
+  return shared && shared.id !== props.space?.id ? shared.name : '';
+}
 
 /**
  * Writes the starting version of a template to its fixed place in the

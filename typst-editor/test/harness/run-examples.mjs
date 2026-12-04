@@ -104,6 +104,52 @@ const EXAMPLES = [
   },
 ];
 
+// The app option templateSpace (examples.html?templateSpace=Vorlagen): the
+// folder /vorlagen lies in a space of its own, the space of the document has
+// none. `own` lists what the space of the document holds itself; `reads`
+// names a file of the template space as `Vorlagen:/path`, `missing` the
+// lookups that found nothing.
+const TEMPLATE_SPACE = [
+  {
+    // Template and photos come from two spaces.
+    doc: '/montage-steuerung/montage-steuerung.typ',
+    pages: 4,
+    reads: [
+      '/montage-steuerung/bilder/01-gehaeuse.jpg',
+      '/montage-steuerung/bilder/02-hutschiene.jpg',
+      '/montage-steuerung/bilder/03-leitungen.jpg',
+      '/montage-steuerung/bilder/04-klemmen.jpg',
+      '/montage-steuerung/bilder/05-fertig.jpg',
+      'Vorlagen:/vorlagen/arbeitsanweisung.typ',
+    ],
+    missing: [],
+  },
+  {
+    // The house fonts are listed and read in the template space.
+    doc: '/hausschrift/hausschrift.typ',
+    pages: 1,
+    reads: [
+      'Vorlagen:/vorlagen/schriften/AtkinsonHyperlegible-Bold.ttf',
+      'Vorlagen:/vorlagen/schriften/AtkinsonHyperlegible-Regular.ttf',
+    ],
+    missing: [],
+  },
+  {
+    // A template only the space of the document has is found there; the one
+    // it imports comes from the template space again.
+    doc: '/praesentation/praesentation.typ',
+    own: ['/vorlagen/praesentation.typ'],
+    pages: 7,
+    reads: [
+      '/praesentation/bilder/04-klemmen.jpg',
+      '/praesentation/bilder/05-fertig.jpg',
+      '/vorlagen/praesentation.typ',
+      'Vorlagen:/vorlagen/arbeitsanweisung.typ',
+    ],
+    missing: ['Vorlagen:/vorlagen/praesentation.typ'],
+  },
+];
+
 const args = process.argv.slice(2);
 const outDir = args.includes('--out') ? resolve(args[args.indexOf('--out') + 1]) : '';
 const update = args.includes('--update');
@@ -362,6 +408,43 @@ try {
           `${result.reads.length} files, pdf ${pdf ? `${Math.round(pdf.length / 1024)} kB` : '-'}` +
           (result.warnings.length ? `\n    warnings: ${[...new Set(result.warnings)].join(' | ')}` : ''),
       );
+    } catch (err) {
+      fail(String(err));
+    } finally {
+      await page.close();
+    }
+  }
+
+  for (const example of TEMPLATE_SPACE) {
+    if (only.length && !only.some((name) => example.doc.endsWith(name))) continue;
+    const page = await browser.newPage({viewport: {width: 1280, height: 900}});
+    const fail = (message) => problems.push(`${example.doc} (templateSpace): ${message}`);
+    try {
+      const query = new URLSearchParams({doc: example.doc, templateSpace: 'Vorlagen'});
+      if (example.own) query.set('own', example.own.join(','));
+      await page.goto(`http://localhost:5301/examples.html?${query}`);
+      await waitForCompile(page);
+      const result = await page.evaluate(() => ({
+        error: document.querySelector('.error-banner')?.textContent ?? '',
+        pages: document.querySelector('.typst-preview')?.shadowRoot?.querySelectorAll('.typst-page').length ?? 0,
+        reads: [...new Set(window.__examples.reads)].sort(),
+        missing: [...new Set(window.__examples.missing)].sort(),
+        errors: window.__examples.errors,
+      }));
+      if (result.error) fail(`compile error: ${result.error}`);
+      if (result.errors.length) fail(`page errors: ${result.errors.join(' | ')}`);
+      if (result.pages !== example.pages) fail(`expected ${example.pages} pages, got ${result.pages}`);
+      if (JSON.stringify(result.reads) !== JSON.stringify([...example.reads].sort())) {
+        fail(`unexpected files read: ${JSON.stringify(result.reads)}`);
+      }
+      if (JSON.stringify(result.missing) !== JSON.stringify([...example.missing].sort())) {
+        fail(`unexpected lookups without result: ${JSON.stringify(result.missing)}`);
+      }
+      // The about dialog names the space, so a deployment can be checked.
+      await page.click('button[aria-label="Über Typst Editor"]');
+      const about = (await page.locator('.about-dialog').textContent()) ?? '';
+      if (!about.includes('Space „Vorlagen“')) fail(`the about dialog should name the template space, got "${about}"`);
+      report.push(`${example.doc} (templateSpace): ${result.pages} pages, ${result.reads.length} files`);
     } catch (err) {
       fail(String(err));
     } finally {
