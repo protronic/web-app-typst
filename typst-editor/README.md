@@ -105,6 +105,27 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
   `font: "Fira Sans"`. Geladen werden nur die Dateien der verlangten Schrift
 - Fehlt eine verlangte Schrift, steht „Schrift fehlt: …“ in der Werkzeugleiste
   und die Stelle ist im Quelltext markiert
+- Gemeinsame Vorlagen aus einem eigenen Space (`src/templateSpace.ts`): Ohne
+  Einstellung hat jeder Space seinen Ordner `/vorlagen/`. Mit einem
+  Vorlagen-Space liest der Editor alles unter `/vorlagen/` (Vorlagen, Logo,
+  Schriften) zuerst von dort, in welchem Space das Dokument auch liegt. Die
+  Pfade bleiben gleich: `/vorlagen/arbeitsanweisung.typ` im Dokument ist
+  `/vorlagen/arbeitsanweisung.typ` im Vorlagen-Space. Eingestellt wird er
+  beim Start in `apps.yaml`, mit dem Namen oder der ID des Space:
+
+  ```yaml
+  typst-editor:
+    config:
+      templateSpace: Vorlagen
+  ```
+
+  oder beim Bau über die Umgebungsvariable `TYPST_TEMPLATE_SPACE` (in
+  opencloud-compose in `.env`); `apps.yaml` hat Vorrang. Was im
+  Vorlagen-Space fehlt, kommt aus dem Space des Dokuments. Dasselbe gilt für
+  alles, wenn der Benutzer den Vorlagen-Space nicht sieht (kein Mitglied,
+  öffentlicher Link). Namen von Spaces sind nicht eindeutig: Bei mehreren
+  gleichen Namens gewinnt der erste, die ID ist eindeutig. Der Über-Dialog
+  nennt den Vorlagen-Space, wenn er gefunden wurde
 - Vorschau und Leseansicht zeigen jede Seite als eigenes Blatt mit Abstand
 - Über-Dialog mit Git-Commit des Builds (`TYPST_GIT_COMMIT` beim
   Docker-Build, siehe `build-web-extensions.sh` in

@@ -62,6 +62,12 @@ type PickFileFn = (
   onPicked: (file: PickedFile) => void,
 ) => void;
 
+/**
+ * templateSpace is the space the shared templates come from (see
+ * templateSpace.ts); undefined when none is set or the user cannot see it.
+ */
+type TemplateSpaceFn = () => SpaceResource | undefined;
+
 export const ocContext: {
   savePdf?: SavePdfFn;
   openTyp?: OpenTypFn;
@@ -73,4 +79,5 @@ export const ocContext: {
   onFilesChanged?: OnFilesChangedFn;
   userName?: UserNameFn;
   pickFile?: PickFileFn;
+  templateSpace?: TemplateSpaceFn;
 } = {};
