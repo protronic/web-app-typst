@@ -329,7 +329,9 @@
             und {{ draftAttachments }}</template>,
           etwa {{ estimateTokens(draftSize).toLocaleString('de-DE') }} Tokens
           {{ draftAttachments ? 'für den Text (geschätzt, ohne die Anhänge: Bilder zählt das Modell nach Größe, PDF nach Seiten)' : '(geschätzt)' }}.
-          Die Antwort ist auf {{ MAX_TOKENS.toLocaleString('de-DE') }} Tokens begrenzt.
+          <template v-if="maxTokens">
+            Der Server begrenzt die Antwort auf {{ maxTokens.toLocaleString('de-DE') }} Tokens.
+          </template>
         </p>
         <ul v-if="draftHints.length" class="ai-warning" data-ai="hints">
           <li v-for="hint in draftHints" :key="hint">{{ hint }}</li>
@@ -364,7 +366,6 @@ import {
   findHints,
   imageMediaType,
   imagesIn,
-  MAX_TOKENS,
   placeInfo,
   type QuickAction,
   type RequestParts,
@@ -400,6 +401,8 @@ export type AssistantContext = {
 const props = defineProps<{
   /** Name of the model as the server reports it, for the line that says where the data goes. */
   model?: string;
+  /** Limit the server sets for the length of an answer, in tokens; 0 or missing when it sets none. */
+  maxTokens?: number;
   getContext: () => AssistantContext;
   /** Compiles the document with this source; returns the errors. */
   checkSource: (source: string) => Promise<string[]>;

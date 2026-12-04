@@ -20,6 +20,8 @@ type Behaviour = {
   services: string[];
   /** The chat model the server uses, whatever a request names. */
   model: string;
+  /** Limit the server reports for the length of an answer (`max_tokens`); 0: none. */
+  maxTokens: number;
   /** Answer text, streamed in pieces. */
   text: string;
   /** `finish_reason` of a chat completion. */
@@ -45,6 +47,7 @@ const TOKEN = 'harness-token';
 const defaults = (): Behaviour => ({
   services: ['chat', 'ocr', 'web_search'],
   model: 'mistral-large-latest',
+  maxTokens: 0,
   text: 'Antwort der nachgebildeten Mistral-Dienste.',
   finishReason: 'stop',
   delay: 15,
@@ -137,7 +140,11 @@ export function mockGateway(base = '/llm'): Plugin {
 
     const route = `${req.method} ${path}`;
     if (route === 'GET /mistral/v1/services') {
-      return answer(200, {services: behaviour.services, model: behaviour.model});
+      return answer(200, {
+        services: behaviour.services,
+        model: behaviour.model,
+        ...(behaviour.maxTokens ? {max_tokens: behaviour.maxTokens} : {}),
+      });
     }
     const offered = (service: string): boolean => behaviour.services.includes(service);
     if (route === 'POST /mistral/v1/ocr') {

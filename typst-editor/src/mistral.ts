@@ -63,9 +63,14 @@ export function mistralClient(): MistralCore {
 
 export type MistralService = 'chat' | 'ocr' | 'web_search';
 /** The services the server offers, and the name of its chat model (for display, may be empty). */
-export type ServicesOffered = {services: string[]; model: string};
+export type ServicesOffered = {
+  services: string[];
+  model: string;
+  /** Limit the server sets for the length of an answer, in tokens; 0 when it sets none. */
+  maxTokens: number;
+};
 
-const NOTHING: ServicesOffered = {services: [], model: ''};
+const NOTHING: ServicesOffered = {services: [], model: '', maxTokens: 0};
 
 async function fetchServices({base, accessToken}: Config): Promise<ServicesOffered> {
   try {
@@ -75,12 +80,13 @@ async function fetchServices({base, accessToken}: Config): Promise<ServicesOffer
       headers: token ? {Authorization: `Bearer ${token}`} : {},
     });
     if (!response.ok) return NOTHING;
-    const body = (await response.json()) as {services?: unknown; model?: unknown} | null;
+    const body = (await response.json()) as {services?: unknown; model?: unknown; max_tokens?: unknown} | null;
     return {
       services: Array.isArray(body?.services)
         ? body.services.filter((entry): entry is string => typeof entry === 'string')
         : [],
       model: typeof body?.model === 'string' ? body.model : '',
+      maxTokens: typeof body?.max_tokens === 'number' && body.max_tokens > 0 ? body.max_tokens : 0,
     };
   } catch {
     // Not reachable, or no Mistral services at this address.

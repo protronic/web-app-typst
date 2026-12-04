@@ -13,7 +13,6 @@ import {
   ConversationStreamRequest$outboundSchema,
 } from '@mistralai/mistralai/models/components/conversationstreamrequest.js';
 import {
-  MAX_TOKENS,
   messageContent,
   type RequestParts,
   type RunningRequest,
@@ -32,7 +31,6 @@ export function buildSearchRequest(parts: RequestParts): ConversationStreamReque
     instructions: SYSTEM_PROMPT,
     inputs: [{role: 'user', content: messageContent(parts)}],
     tools: [{type: 'web_search'}],
-    completionArgs: {maxTokens: MAX_TOKENS},
     store: false,
   };
 }

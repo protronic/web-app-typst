@@ -23,8 +23,10 @@ export function placeInfo(model: string): string {
 
 // --- What is sent --------------------------------------------------------------
 
-/** Upper limit for the answer, part of every request. */
-export const MAX_TOKENS = 8192;
+// A request sets no limit for the length of the answer. With a fixed limit
+// long conversions were cut off, the more so as the model's reasoning counts
+// against it. A limit is the server's to set (mistral-services reports one it
+// applies, see loadServices).
 
 /**
  * The same for every request. Language models confuse Typst with LaTeX or
@@ -347,7 +349,6 @@ export type MessageChunk =
 /** A chat request to Mistral, as far as the assistant uses that format. */
 export type AssistantRequest = {
   model: string;
-  maxTokens: number;
   messages: Array<{role: 'system'; content: string} | {role: 'user'; content: string | MessageChunk[]}>;
 };
 
@@ -402,7 +403,6 @@ export function messageContent(parts: RequestParts): string | MessageChunk[] {
 export function buildRequest(parts: RequestParts): AssistantRequest {
   return {
     model: MODEL,
-    maxTokens: MAX_TOKENS,
     messages: [
       {role: 'system', content: SYSTEM_PROMPT},
       {role: 'user', content: messageContent(parts)},
@@ -581,7 +581,7 @@ export function describeStop(reason: string | null | undefined): string | undefi
     case 'stop':
       return undefined;
     case 'length':
-      return 'Die Antwort wurde abgeschnitten, weil sie die Längengrenze erreicht hat. Der Vorschlag ist unvollständig: einen kleineren Ausschnitt wählen.';
+      return 'Die Antwort wurde abgeschnitten, weil sie die Längengrenze des Servers oder des Modells erreicht hat. Der Vorschlag ist unvollständig: einen kleineren Ausschnitt wählen oder abschnittsweise arbeiten.';
     case 'model_length':
       return 'Die Anfrage war für das Modell zu groß, die Antwort ist abgeschnitten. Einen kleineren Ausschnitt wählen.';
     default:

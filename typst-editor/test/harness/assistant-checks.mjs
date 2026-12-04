@@ -159,6 +159,7 @@ export async function checkAssistant(browser, check) {
     'the system prompt should be read-only',
   );
   check(/\d Zeichen Text,\s+etwa [\d.]+ Tokens\s+\(geschätzt\)/.test(await page.textContent(ai('size'))), 'the dialog should show the size in characters and tokens');
+  check(!(await page.textContent(ai('size'))).includes('begrenzt'), 'without a limit of the server the dialog should name none');
   await page.click(ai('cancel'));
   await page.waitForSelector(ai('review'), {state: 'detached'});
   await page.waitForTimeout(300);
@@ -198,8 +199,8 @@ export async function checkAssistant(browser, check) {
     `the request should be what the dialog showed:\n${shown.request}\n${JSON.stringify(request?.body)}`,
   );
   check(
-    request?.body.model === 'mistral' && request?.body.stream === true && request?.body.max_tokens === 8192,
-    'the request should be a streamed chat completion with the limit for the answer',
+    request?.body.model === 'mistral' && request?.body.stream === true && request?.body.max_tokens === undefined,
+    'the request should be a streamed chat completion and set no limit for the answer itself',
   );
   const [system, message] = request?.body.messages ?? [];
   check(system?.role === 'system' && system.content === shown.system, 'the system prompt should be sent as shown');
@@ -778,7 +779,7 @@ export async function checkAssistant(browser, check) {
       shownSearch.instructions.includes('Typst-Kurzreferenz') &&
       shownSearch.inputs[0].role === 'user' &&
       shownSearch.inputs[0].content.includes('Anzugsdrehmoment für Schrauben M4') &&
-      shownSearch.completion_args.max_tokens === 8192 &&
+      shownSearch.completion_args === undefined &&
       shownSearch.messages === undefined,
     `the dialog should show the request in Mistral's format, got ${JSON.stringify(shownSearch).slice(0, 400)}`,
   );
@@ -859,7 +860,7 @@ export async function checkAssistant(browser, check) {
   // A14. Loaded again, the editor asks the server once again; the place line
   // names the model the server reports. The log does not outlive the session.
   await mock('DELETE');
-  await mock('POST', {model: 'mistral-medium-latest'});
+  await mock('POST', {model: 'mistral-medium-latest', maxTokens: 4096});
   await openEditor('?aiUrl=/llm');
   await page.click('button[aria-label="Assistent"]');
   await page.waitForTimeout(300);
@@ -872,6 +873,14 @@ export async function checkAssistant(browser, check) {
     (await page.textContent(ai('place'))).includes('Modell: mistral-medium-latest'),
     'the place line should name the model the server reports',
   );
+  await page.click('.cm-content');
+  await page.click('[data-action="korrigieren"]');
+  await page.waitForSelector(ai('review'));
+  check(
+    (await page.textContent(ai('size'))).replace(/\s+/g, ' ').includes('Der Server begrenzt die Antwort auf 4.096 Tokens.'),
+    `a limit of the server should be named in the dialog, got "${(await page.textContent(ai('size'))).replace(/\s+/g, ' ')}"`,
+  );
+  await page.click(ai('cancel'));
   check((await page.locator(ai('log-entry')).count()) === 0, 'the log should not outlive the session');
 
   // A14a. Without `ocr` in the services there is no "Text auslesen" and a

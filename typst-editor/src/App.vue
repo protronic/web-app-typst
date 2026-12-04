@@ -403,6 +403,7 @@
       <AssistantPanel
         v-if="assistantOpen && assistantOffered && !isReadOnly && !viewMode"
         :model="assistantModel"
+        :max-tokens="assistantMaxTokens"
         :get-context="assistantContext"
         :check-source="checkSource"
         :apply-change="applyAssistantChange"
@@ -1762,6 +1763,7 @@ async function createFromTemplate(): Promise<void> {
 const assistantServices = ref<string[]>([]);
 /** Name of the chat model as the server reports it, for display. */
 const assistantModel = ref('');
+const assistantMaxTokens = ref(0);
 const assistantOffered = computed(() => assistantServices.value.includes('chat'));
 const assistantOpen = ref(false);
 // Diagnostics of the last compile, as they go along with a request.
@@ -2091,10 +2093,11 @@ onMounted(() => {
   // What the server offers is all that is asked without a click, once per
   // opening of the editor; the request carries no content of the document.
   if (!props.isReadOnly && assistantConfigured()) {
-    void loadServices().then(({services, model}) => {
+    void loadServices().then(({services, model, maxTokens}) => {
       if (destroyed) return;
       assistantServices.value = services;
       assistantModel.value = model;
+      assistantMaxTokens.value = maxTokens;
     });
   }
 });

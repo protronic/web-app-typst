@@ -266,7 +266,10 @@ eingerichtet, 413 Anfrage oder Datei zu groß, 429 Anfragelimit erreicht, 5xx
 Mistral nicht erreichbar, jeder andere Status „Mistral lehnt die Anfrage ab“
 mit dem Wortlaut der Antwort. Abgeschnittene Antworten (`finish_reason`
 `length` oder `model_length`) und jedes andere unerwartete Ende werden am
-Vorschlag gemeldet.
+Vorschlag gemeldet. Der Editor setzt selbst keine Grenze für die Länge der
+Antwort: Eine feste Grenze schnitt lange Umwandlungen ab, zumal das
+Nachdenken des Modells mitzählt. Setzt der Server eine (`LLM_MISTRAL_MAX_TOKENS`
+in opencloud-compose), nennt der Prüfdialog sie.
 
 Der Code liegt in `src/mistral.ts` (Adresse und Token, Client des SDK, Abruf
 der Dienste, Fehlermeldungen), `src/assistant.ts` (Systemvorgabe, Aktionen,
