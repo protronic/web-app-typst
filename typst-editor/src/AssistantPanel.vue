@@ -7,6 +7,17 @@
       </button>
     </div>
     <p class="ai-muted" data-ai="place">{{ place }}</p>
+    <label v-if="models && models.length > 1" class="ai-kind">
+      Modell
+      <select
+        v-model="modelId"
+        data-ai="model"
+        :disabled="busy"
+        title="Das Modell bei Mistral, das die Anfragen beantwortet; der Denkaufwand ist auf dem Server eingestellt"
+      >
+        <option v-for="entry in models" :key="entry.id" :value="entry.id">{{ modelLabel(entry) }}</option>
+      </select>
+    </label>
     <label class="ai-kind">
       Dokumentart
       <select
@@ -143,7 +154,7 @@
     <div v-if="draft" class="ai-backdrop" @pointerdown.self="cancelDraft" @keydown.esc="cancelDraft">
       <form class="ai-dialog" role="dialog" aria-label="Anfrage prüfen" data-ai="review" @submit.prevent="send">
         <h2>Anfrage prüfen</h2>
-        <p class="ai-place" data-ai="review-place">{{ place }}</p>
+        <p class="ai-place" data-ai="review-place">{{ reviewPlace }}</p>
         <label v-if="webSearch" class="ai-check ai-search">
           <input v-model="draft.search" type="checkbox" data-ai="search" />
           <span>
@@ -383,7 +394,7 @@ import {
   toBase64,
 } from './assistant';
 import {type DocumentImage, documentRequest, readDocument} from './documentService';
-import {describeMistralError} from './mistral';
+import {describeMistralError, type OfferedModel} from './mistral';
 import {buildSearchRequest, searchRequestBody, sendSearchRequest} from './webSearch';
 import {downscaleImage, safeFileName} from './images';
 import type {PickedFile} from './ocContext';
@@ -403,6 +414,10 @@ export type AssistantStart = {action: string; file: PickedFile};
 const props = defineProps<{
   /** Name of the model as the server reports it, for the line that says where the data goes. */
   model?: string;
+  /** The models the server lets a request pick, the default first; a choice is shown for two or more. */
+  models?: OfferedModel[];
+  /** The model that researches on the web whatever was picked; empty when it is the picked one. */
+  searchModel?: string;
   /** Limit the server sets for the length of an answer, in tokens; 0 or missing when it sets none. */
   maxTokens?: number;
   getContext: () => AssistantContext;
@@ -427,6 +442,7 @@ const props = defineProps<{
 const emit = defineEmits<{(event: 'close'): void; (event: 'started'): void}>();
 
 const KIND_SETTING = 'typst-editor.aiDocumentKind';
+const MODEL_SETTING = 'typst-editor.aiModel';
 const SCOPES: Scope[] = ['selection', 'section', 'document', 'none'];
 // Long side the models work with; larger photos only cost tokens.
 const IMAGE_SIDE = 1568;
@@ -437,8 +453,46 @@ const PDF_LIMIT = 8_000_000;
 const OFFICE_LIMIT = 8_000_000;
 const FILE_KINDS = {text: 'Text', office: 'nur der Text, ohne Bilder und Formatierung', image: 'Bild', pdf: 'PDF'};
 
+function modelLabel(model: OfferedModel): string {
+  return model.effort ? `${model.id} (Denkaufwand ${model.effort})` : model.id;
+}
+
+function rememberedModel(): string {
+  try {
+    return window.localStorage.getItem(MODEL_SETTING) ?? '';
+  } catch {
+    // Without storage the choice lasts for this session.
+    return '';
+  }
+}
+
+const storedModel = ref(rememberedModel());
+/**
+ * The picked model: the one remembered in the browser while the server still
+ * lists it, else the server's default. Empty when the server offers no choice.
+ */
+const modelId = computed({
+  get: () => {
+    const models = props.models ?? [];
+    return (models.find((entry) => entry.id === storedModel.value) ?? models[0])?.id ?? '';
+  },
+  set: (id: string) => {
+    storedModel.value = id;
+    try {
+      window.localStorage.setItem(MODEL_SETTING, id);
+    } catch {
+      // See rememberedModel.
+    }
+  },
+});
+const pickedModel = computed(() => props.models?.find((entry) => entry.id === modelId.value));
+
 /** Where the data goes; shown in the side panel and in the review dialog. */
-const place = computed(() => placeInfo(props.model ?? ''));
+const place = computed(() => placeInfo(pickedModel.value ? modelLabel(pickedModel.value) : (props.model ?? '')));
+/** In the review dialog: with web search a fixed search model of the server answers. */
+const reviewPlace = computed(() =>
+  draft.value?.search && props.webSearch && props.searchModel ? placeInfo(props.searchModel) : place.value,
+);
 
 // Actions that start with a file need OpenCloud's file dialog, those that research the web search.
 const actionGroups = computed(() =>
@@ -800,10 +854,14 @@ const draftParts = computed((): RequestParts | null => {
 function sentFiles(current: Draft, ...kinds: Array<DraftFile['kind']>): DraftFile[] {
   return current.files.filter((file) => kinds.includes(file.kind) && file.include && !!file.loaded);
 }
-const draftRequest = computed(() => (draftParts.value ? buildRequest(draftParts.value) : null));
+const draftRequest = computed(() =>
+  draftParts.value ? buildRequest(draftParts.value, modelId.value || undefined) : null,
+);
 /** With web search the request goes to Mistral's conversations API instead of chat completions. */
 const draftSearchRequest = computed(() =>
-  draft.value?.search && props.webSearch && draftParts.value ? buildSearchRequest(draftParts.value) : null,
+  draft.value?.search && props.webSearch && draftParts.value
+    ? buildSearchRequest(draftParts.value, modelId.value || undefined)
+    : null,
 );
 /** The request as it goes over the wire. */
 const draftText = computed(() => {

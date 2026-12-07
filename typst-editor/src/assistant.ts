@@ -418,9 +418,10 @@ export function messageContent(parts: RequestParts): string | MessageChunk[] {
   return attachments.length ? [...attachments, {type: 'text', text}] : text;
 }
 
-export function buildRequest(parts: RequestParts): AssistantRequest {
+/** `model`: one the server lists (loadServices); without one the server takes its default. */
+export function buildRequest(parts: RequestParts, model = MODEL): AssistantRequest {
   return {
-    model: MODEL,
+    model,
     messages: [
       {role: 'system', content: SYSTEM_PROMPT},
       {role: 'user', content: messageContent(parts)},

@@ -405,6 +405,8 @@
         v-if="assistantOpen && assistantOffered && !isReadOnly && !viewMode"
         :key="resource?.id ?? resource?.path"
         :model="assistantModel"
+        :models="assistantModels"
+        :search-model="assistantSearchModel"
         :max-tokens="assistantMaxTokens"
         :get-context="assistantContext"
         :check-source="checkSource"
@@ -576,7 +578,7 @@ import AssistantPanel, {
 import ToolbarIcon from './ToolbarIcon.vue';
 import {CONTEXT_FILE_TYPES, TRANSFER_ACTION} from './assistant';
 import {type Handover, handOver, takeHandover, withdrawHandover} from './handover';
-import {assistantConfigured, loadServices} from './mistral';
+import {assistantConfigured, loadServices, type OfferedModel} from './mistral';
 import {FontLibrary, SPACE_FONT_FOLDER, STARTUP_FONTS, unknownFontFamilies} from './fonts';
 import {type FolderEntry, ocContext, type PickedFile} from './ocContext';
 import {
@@ -1912,6 +1914,8 @@ async function createFromTemplate(): Promise<void> {
 const assistantServices = ref<string[]>([]);
 /** Name of the chat model as the server reports it, for display. */
 const assistantModel = ref('');
+const assistantModels = ref<OfferedModel[]>([]);
+const assistantSearchModel = ref('');
 const assistantMaxTokens = ref(0);
 const assistantOffered = computed(() => assistantServices.value.includes('chat'));
 const assistantOpen = ref(false);
@@ -2275,10 +2279,12 @@ onMounted(() => {
   // What the server offers is all that is asked without a click, once per
   // opening of the editor; the request carries no content of the document.
   if (!props.isReadOnly && assistantConfigured()) {
-    void loadServices().then(({services, model, maxTokens}) => {
+    void loadServices().then(({services, model, models, searchModel, maxTokens}) => {
       if (destroyed) return;
       assistantServices.value = services;
       assistantModel.value = model;
+      assistantModels.value = models;
+      assistantSearchModel.value = searchModel;
       assistantMaxTokens.value = maxTokens;
       // No assistant after all: the document that came with a file just stays open.
       if (!services.includes('chat')) assistantStart.value = undefined;

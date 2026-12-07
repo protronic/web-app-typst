@@ -20,6 +20,10 @@ type Behaviour = {
   services: string[];
   /** The chat model the server uses, whatever a request names. */
   model: string;
+  /** The models a request may pick (`models` of the services answer); empty: no choice. */
+  models: Array<{id: string; effort: string}>;
+  /** A fixed model for web search (`search_model`); empty: none. */
+  searchModel: string;
   /** Limit the server reports for the length of an answer (`max_tokens`); 0: none. */
   maxTokens: number;
   /** Answer text, streamed in pieces. */
@@ -47,6 +51,8 @@ const TOKEN = 'harness-token';
 const defaults = (): Behaviour => ({
   services: ['chat', 'ocr', 'web_search'],
   model: 'mistral-large-latest',
+  models: [],
+  searchModel: '',
   maxTokens: 0,
   text: 'Antwort der nachgebildeten Mistral-Dienste.',
   finishReason: 'stop',
@@ -143,6 +149,8 @@ export function mockGateway(base = '/llm'): Plugin {
       return answer(200, {
         services: behaviour.services,
         model: behaviour.model,
+        ...(behaviour.models.length ? {models: behaviour.models} : {}),
+        ...(behaviour.searchModel ? {search_model: behaviour.searchModel} : {}),
         ...(behaviour.maxTokens ? {max_tokens: behaviour.maxTokens} : {}),
       });
     }

@@ -158,8 +158,19 @@ Schreib- und Typst-Hilfe in der Seitenleiste „Assistent“ (Knopf in der
 Werkzeugleiste, nur im Bearbeiten-Modus) mit einem Modell von Mistral
 (Anbieter in der EU). Alle Anfragen gehen an einen Dienst des eigenen Servers,
 `mistral-services` (opencloud-compose: Modul `ai/llm-gateway.yml`), im Format
-von Mistral und mit Mistrals SDK (`@mistralai/mistralai`). Der Dienst bestimmt
-das Modell und fügt den Schlüssel für Mistral hinzu.
+von Mistral und mit Mistrals SDK (`@mistralai/mistralai`). Der Dienst bestimmt,
+welche Modelle es gibt und mit welchem Denkaufwand sie arbeiten, und fügt den
+Schlüssel für Mistral hinzu.
+
+**Modellauswahl.** Nennt der Server mehrere Modelle (opencloud-compose:
+`LLM_MISTRAL_MODELS` in `.env`, z. B. `zai-glm-5-4:max,mistral-large-latest:high`),
+zeigt die Seitenleiste ein Feld „Modell“ mit dem Denkaufwand jedes Modells. Das
+erste Modell des Servers ist vorgewählt, die Wahl merkt sich der Browser. Ein
+gemerktes Modell, das der Server nicht mehr anbietet, weicht seinem ersten.
+Die Anfrage nennt das gewählte Modell (`model`); der Server nimmt es nur aus
+seiner Liste und setzt den Denkaufwand selbst. Mit einem festen Modell für die
+Websuche (`LLM_MISTRAL_SEARCH_MODEL`) nennt der Prüfdialog bei eingeschalteter
+Suche dieses. Mit nur einem Modell gibt es kein Feld.
 
 **Einschalten und abschalten.** Der Assistent ist aus, solange `apps.yaml`
 die Adresse des Dienstes nicht nennt:
@@ -256,15 +267,17 @@ Fußnote mit Link. Mistral berechnet die Suchen zusätzlich.
 So eine Anfrage geht an `POST <aiUrl>/mistral/v1/conversations`
 (Conversations-API mit dem Werkzeug `web_search`, Funktion
 `betaConversationsStartStream` des SDK) statt an die Chat-Schnittstelle.
-`mistral-services` setzt Modell, Werkzeuge und Denkstufe selbst und lässt bei
+`mistral-services` setzt Werkzeuge und Denkstufe selbst, nimmt das gewählte
+Modell nur aus seiner Liste und lässt bei
 Mistral nichts speichern (`store: false`). Der Prüfdialog zeigt die Anfrage
 in diesem Format (`src/webSearch.ts`).
 
 **Datenfluss.**
 
 1. Beim Öffnen des Editors fragt er einmal `GET <aiUrl>/mistral/v1/services`,
-   welche Dienste der Server anbietet (`chat`, `ocr`, `web_search`) und wie
-   das Modell heißt. Das ist der einzige Abruf ohne Klick; er enthält nichts
+   welche Dienste der Server anbietet (`chat`, `ocr`, `web_search`) und
+   welche Modelle (`model`, `models`, `search_model`). Das ist der einzige
+   Abruf ohne Klick; er enthält nichts
    aus dem Dokument.
 2. Jede Aktion öffnet zuerst den Dialog „Anfrage prüfen“. Er zeigt, wohin die
    Daten gehen (Mistral, EU, mit dem Namen des Modells), die Anweisung, die
@@ -279,8 +292,8 @@ in diesem Format (`src/webSearch.ts`).
 3. Erst „Senden“ schickt die Anfrage:
    `POST <aiUrl>/mistral/v1/chat/completions` im Format von Mistral mit
    Streaming (Funktion `chatStream` des SDK), an den eigenen Server. Gesendet
-   wird genau, was der Dialog zeigt; der Server setzt das Modell und fügt
-   keinen Text hinzu. „Abbrechen“ sendet nichts. Der Umfang wird im Browser
+   wird genau, was der Dialog zeigt; der Server prüft das Modell gegen seine
+   Liste, setzt den Denkaufwand und fügt keinen Text hinzu. „Abbrechen“ sendet nichts. Der Umfang wird im Browser
    geschätzt, eine Zählung auf dem Server gibt es nicht. Geschätzt wird nur
    der Text; Bilder und PDF nennt der Dialog mit Anzahl und Größe, weil ein
    Modell sie nach Bildgröße und Seitenzahl zählt und nicht nach der
@@ -403,7 +416,9 @@ und mit Token; danach geht der Text mit statt der Datei; Bilder nach
 Suchbegriff während der Antwort, Quellen als Links, Abbrechen, Fehlermeldung,
 ohne den Dienst `web_search` kein Schalter und keine Schnellaktion); das
 Protokoll, die gemerkte Dokumentart und kein Assistent ohne den Dienst
-`chat`. Zu „Neu aus Vorlage“ mit einer Datei prüft er: Die Zeile gibt es nur
+`chat`; die Modellauswahl (kein Feld ohne Liste, das erste Modell vorgewählt,
+das gewählte in Chat und Websuche, gemerkt, Rückfall bei einem nicht mehr
+angebotenen Modell, das feste Suchmodell im Prüfdialog). Zu „Neu aus Vorlage“ mit einer Datei prüft er: Die Zeile gibt es nur
 mit Assistent, die Datei lässt sich wählen und entfernen, und nach dem Anlegen
 steht der Prüfdialog mit der Aktion „Datei in dieses Dokument übertragen“, dem
 ganzen neuen Dokument und der Datei, ohne zweiten Dateidialog und ohne

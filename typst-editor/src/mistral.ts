@@ -17,8 +17,9 @@ let config: Config | undefined;
 let servicesLoading: Promise<ServicesOffered> | undefined;
 
 /**
- * Stands where Mistral's format wants a model: the server sets its own,
- * whatever a request names.
+ * Stands where Mistral's format wants a model and none was picked: the server
+ * then takes its default. A model the server does not list gets the default
+ * as well.
  */
 export const MODEL = 'mistral';
 
@@ -62,15 +63,33 @@ export function mistralClient(): MistralCore {
 }
 
 export type MistralService = 'chat' | 'ocr' | 'web_search';
+/** A chat model the server lets a request pick, with the reasoning effort it sets for it ("" for none). */
+export type OfferedModel = {id: string; effort: string};
 /** The services the server offers, and the name of its chat model (for display, may be empty). */
 export type ServicesOffered = {
   services: string[];
   model: string;
+  /** The models a request may pick, the default first; empty from a server without a choice. */
+  models: OfferedModel[];
+  /** The model that researches whatever was picked; "" when it is the picked one. */
+  searchModel: string;
   /** Limit the server sets for the length of an answer, in tokens; 0 when it sets none. */
   maxTokens: number;
 };
 
-const NOTHING: ServicesOffered = {services: [], model: '', maxTokens: 0};
+const NOTHING: ServicesOffered = {services: [], model: '', models: [], searchModel: '', maxTokens: 0};
+
+function offeredModels(list: unknown): OfferedModel[] {
+  if (!Array.isArray(list)) return [];
+  const models: OfferedModel[] = [];
+  for (const entry of list as Array<{id?: unknown; effort?: unknown} | null>) {
+    const id = typeof entry?.id === 'string' ? entry.id.trim() : '';
+    if (id && !models.some((model) => model.id === id)) {
+      models.push({id, effort: typeof entry?.effort === 'string' ? entry.effort : ''});
+    }
+  }
+  return models;
+}
 
 async function fetchServices({base, accessToken}: Config): Promise<ServicesOffered> {
   try {
@@ -80,12 +99,20 @@ async function fetchServices({base, accessToken}: Config): Promise<ServicesOffer
       headers: token ? {Authorization: `Bearer ${token}`} : {},
     });
     if (!response.ok) return NOTHING;
-    const body = (await response.json()) as {services?: unknown; model?: unknown; max_tokens?: unknown} | null;
+    const body = (await response.json()) as {
+      services?: unknown;
+      model?: unknown;
+      models?: unknown;
+      search_model?: unknown;
+      max_tokens?: unknown;
+    } | null;
     return {
       services: Array.isArray(body?.services)
         ? body.services.filter((entry): entry is string => typeof entry === 'string')
         : [],
       model: typeof body?.model === 'string' ? body.model : '',
+      models: offeredModels(body?.models),
+      searchModel: typeof body?.search_model === 'string' ? body.search_model : '',
       maxTokens: typeof body?.max_tokens === 'number' && body.max_tokens > 0 ? body.max_tokens : 0,
     };
   } catch {

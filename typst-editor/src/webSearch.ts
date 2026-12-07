@@ -25,9 +25,9 @@ import {mistralClient, MODEL} from './mistral';
  * The request for Mistral's conversations API from the parts the dialog
  * shows: the same system prompt and message as without web search.
  */
-export function buildSearchRequest(parts: RequestParts): ConversationStreamRequest {
+export function buildSearchRequest(parts: RequestParts, model = MODEL): ConversationStreamRequest {
   return {
-    model: MODEL,
+    model,
     instructions: SYSTEM_PROMPT,
     inputs: [{role: 'user', content: messageContent(parts)}],
     tools: [{type: 'web_search'}],
