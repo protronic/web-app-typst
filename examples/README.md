@@ -14,9 +14,19 @@ Ordner, Fotos und Bildschirmfotos im Unterordner `bilder/` daneben.
 | `praesentation/` | Präsentation mit sieben Folien (16:9) | Die Folienarten der Vorlage `vorlagen/praesentation.typ`: Deckblatt, Inhaltsfolie, Abschnittsfolie, Text neben Foto mit Marken, Foto im Vollbild, Abschlussfolie. Die Fotos in `bilder/` sind Kopien aus `montage-steuerung/bilder/` |
 | `vorlagen/` | `praesentation.typ` | Vorlage für Präsentationen. Sie bindet `arbeitsanweisung.typ` ein und übernimmt daraus Farben, Schrift, `foto()` und `marke()`. Auch diese Datei liefert der Editor als Startfassung mit |
 | `vorlagen/` | `arbeitsanweisung.typ` | Gemeinsame Vorlage der beiden Anweisungen; sie wird über einen Pfad außerhalb des Dokumentordners eingebunden. Der Editor liefert diese Datei als Startfassung mit und legt sie im Space unter `/vorlagen/arbeitsanweisung.typ` an, wenn dort keine liegt |
+| `vorlagen/muster/` | `Besprechungsprotokoll.typ` | Musterdokument (eigene Vorlage) mit den Platzhaltern `{{titel}}`, `{{nummer}}`, `{{autor}}` und `{{datum}}`: Kopf aus `arbeitsanweisung.typ`, Teilnehmer, Themen, Beschlüsse als Tabelle, offene Punkte zum Abhaken. Der Smoke-Test des Editors (`run-harness.mjs`) legt daraus ein Dokument an |
 
 Die Arbeitsanweisung und die Prüfanleitung sind Muster: Gerät, Werte und
 Abläufe sind frei erfunden.
+
+Eigene Vorlagen: Jede `.typ`-Datei im Ordner `/vorlagen/muster/` des Space ist
+ein vollständiges Dokument, das „Neu aus Vorlage“ im Editor neben den
+mitgelieferten Arten anbietet; beim Anlegen ersetzt der Editor die Platzhalter
+und fragt nur nach den Angaben, die das Musterdokument verwendet. Ein
+Musterdokument bindet Vorlagen mit ihrem Pfad im Space ein
+(`#import "/vorlagen/arbeitsanweisung.typ": *`), und Platzhalter stehen am
+besten zwischen Anführungszeichen (`titel: "{{titel}}"`), weil der Editor die
+Werte für eine Typst-Zeichenkette maskiert.
 
 ## Fotos im Ordner `bilder/`
 

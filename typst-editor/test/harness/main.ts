@@ -70,22 +70,33 @@ ocContext.readFile = async (_space, path) => {
 
 // Mocks the folder side of the bridge for the image strip: listing, upload,
 // folder creation and the preview service. A folder exists while it holds a
-// file or was created; __mtimes gives files a modification time.
+// file or was created; __mtimes gives files a modification time. A listing
+// names the files of a folder and the folders created in it.
 window.__folders = new Set();
 window.__mtimes = new Map();
 ocContext.listFolder = async (_space, path) => {
   window.__harness.lists.push(path);
-  const children = [...window.__files.keys()].filter(
-    (file) => file.startsWith(`${path}/`) && !file.slice(path.length + 1).includes('/'),
-  );
-  if (!children.length && !window.__folders.has(path)) throw new Error(`404 ${path}`);
-  return children.map((file) => ({
-    name: file.slice(path.length + 1),
-    path: file,
-    size: fileBytes(window.__files.get(file)!).byteLength,
-    modified: window.__mtimes.get(file) ?? 0,
-    isFolder: false,
-  }));
+  const inFolder = (child: string): boolean =>
+    child.startsWith(`${path}/`) && !child.slice(path.length + 1).includes('/');
+  const children = [...window.__files.keys()].filter(inFolder);
+  const folders = [...window.__folders].filter(inFolder);
+  if (!children.length && !folders.length && !window.__folders.has(path)) throw new Error(`404 ${path}`);
+  return [
+    ...folders.map((folder) => ({
+      name: folder.slice(path.length + 1),
+      path: folder,
+      size: 0,
+      modified: 0,
+      isFolder: true,
+    })),
+    ...children.map((file) => ({
+      name: file.slice(path.length + 1),
+      path: file,
+      size: fileBytes(window.__files.get(file)!).byteLength,
+      modified: window.__mtimes.get(file) ?? 0,
+      isFolder: false,
+    })),
+  ];
 };
 ocContext.createFolder = async (_space, path) => {
   window.__harness.foldersCreated.push(path);
@@ -178,24 +189,40 @@ const resource = ref({
 } as unknown as Resource);
 
 // Mocks the router bridge: wiki link clicks must resolve and land here. The
-// mock then simulates the AppWrapper reload after navigation - resource
-// first, content afterwards, like the real wrapper - with the file's content
-// or an empty document (the "new page" case).
+// mock then simulates the AppWrapper reload after navigation with the file's
+// content or an empty document (the "new page" case). By default the editor
+// stays and gets the resource first, the content afterwards. With
+// ?wrapper=remount the mock does what OpenCloud's AppWrapper does (web-pkg
+// 8.3.0): the editor goes away while the file loads (the wrapper shows its
+// loading spinner) and a new one is mounted for the loaded file.
+const remountOnNavigation = new URLSearchParams(location.search).get('wrapper') === 'remount';
 ocContext.openTyp = async (space, targetResourcePath) => {
   window.__harness.wikiNav.push({
     space: (space as {id?: string})?.id ?? null,
     to: targetResourcePath,
   });
-  resource.value = {
+  const target = {
     ...resource.value,
     id: `res-${targetResourcePath}`,
     name: targetResourcePath.split('/').pop() ?? targetResourcePath,
     path: targetResourcePath,
   } as unknown as Resource;
-  await Promise.resolve();
   const existing = window.__files.get(targetResourcePath);
-  currentContent.value =
+  const content =
     existing === undefined ? '' : typeof existing === 'string' ? existing : new TextDecoder().decode(existing);
+  if (remountOnNavigation) {
+    app.unmount();
+    resource.value = target;
+    currentContent.value = content;
+    window.setTimeout(() => {
+      app = createApp(Host);
+      app.mount('#host');
+    }, 50);
+    return;
+  }
+  resource.value = target;
+  await Promise.resolve();
+  currentContent.value = content;
 };
 
 // Mimics @opencloud-eu/web-pkg AppWrapper for text files: currentContent is

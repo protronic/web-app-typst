@@ -94,7 +94,15 @@ export type QuickAction = {
   search?: boolean;
   /** How the files are to be converted (id of FILE_MODES) when the action starts. */
   fileMode?: string;
+  /** The part of the document the action starts with, whatever is selected. */
+  scope?: Scope;
 };
+
+/**
+ * The action "Neu aus Vorlage" starts in a new document that is to be filled
+ * from a file picked there.
+ */
+export const TRANSFER_ACTION = 'datei-uebertragen';
 
 export const ACTION_GROUPS: Array<{title: string; actions: QuickAction[]}> = [
   {
@@ -158,6 +166,16 @@ export const ACTION_GROUPS: Array<{title: string; actions: QuickAction[]}> = [
         needsFile: true,
         fileMode: 'erhalten',
         instruction: 'Wandle die mitgesendete Datei in Typst-Quelltext um.',
+      },
+      {
+        id: TRANSFER_ACTION,
+        label: 'Datei in dieses Dokument übertragen …',
+        kind: 'text',
+        needsFile: true,
+        // The suggestion replaces the document: its head stays, the content comes from the file.
+        scope: 'document',
+        instruction:
+          'Übertrage den Inhalt der mitgesendeten Datei in dieses Dokument. Der Kopf (Import der Vorlage und die #show-Regel mit ihren Angaben) bleibt erhalten; trage dort ein, was die Datei dazu nennt. Ersetze den Beispielinhalt darunter durch den Inhalt der Datei, vollständig und in ihrer Reihenfolge, und verwende dafür die Bausteine der Vorlage, wie das Dokument sie zeigt.',
       },
       {
         id: 'recherche',

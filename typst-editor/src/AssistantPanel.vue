@@ -397,6 +397,8 @@ export type AssistantContext = {
   to: number;
   diagnostics: AssistantDiagnostic[];
 };
+/** A quick action (by its id) to start with a file that is picked already. */
+export type AssistantStart = {action: string; file: PickedFile};
 
 const props = defineProps<{
   /** Name of the model as the server reports it, for the line that says where the data goes. */
@@ -418,9 +420,11 @@ const props = defineProps<{
   saveImage?: (name: string, data: ArrayBuffer) => Promise<string>;
   /** The server offers web search: a request may let Mistral research on the web. */
   webSearch?: boolean;
+  /** Opens the review dialog for this action and file, once; answered with `started`. */
+  start?: AssistantStart;
 }>();
 
-const emit = defineEmits<{(event: 'close'): void}>();
+const emit = defineEmits<{(event: 'close'): void; (event: 'started'): void}>();
 
 const KIND_SETTING = 'typst-editor.aiDocumentKind';
 const SCOPES: Scope[] = ['selection', 'section', 'document', 'none'];
@@ -542,8 +546,11 @@ function draftImages(excerpt: string, previous: DraftImage[] = []): DraftImage[]
   );
 }
 
-/** Opens the review dialog for a quick action, or for the free instruction. */
-function prepare(action?: QuickAction): void {
+/**
+ * Opens the review dialog for a quick action, or for the free instruction.
+ * A file that is picked already joins it without the file dialog.
+ */
+function prepare(action?: QuickAction, picked?: PickedFile): void {
   if (busy.value) return;
   const context = props.getContext();
   const selection = {from: context.from, to: context.to};
@@ -551,7 +558,7 @@ function prepare(action?: QuickAction): void {
   const kind = action?.kind ?? 'text';
   const firstError = context.diagnostics.find((entry) => entry.error && entry.offset !== undefined);
   const anchor = kind === 'fix' && !hasSelection && firstError ? firstError.offset! : selection.from;
-  const scope: Scope = hasSelection ? 'selection' : kind === 'create' ? 'none' : 'section';
+  const scope: Scope = action?.scope ?? (hasSelection ? 'selection' : kind === 'create' ? 'none' : 'section');
   const range = scopeRange(scope, context.source, selection, anchor);
   const excerpt = context.source.slice(range.from, range.to);
   const extra = prompt.value.trim();
@@ -575,7 +582,8 @@ function prepare(action?: QuickAction): void {
   };
   say('');
   void nextTick(() => instructionField.value?.focus());
-  if (action?.needsFile) addFile();
+  if (picked) attachFile(picked);
+  else if (action?.needsFile) addFile();
 }
 
 function setKind(id: string): void {
@@ -630,22 +638,25 @@ async function loadImage(image: DraftImage): Promise<void> {
 
 /** Opens OpenCloud's file dialog; the chosen file joins the open review dialog. */
 function addFile(): void {
-  props.pickFile?.(CONTEXT_FILE_TYPES, (picked) => {
-    const current = draft.value;
-    if (!current) return;
-    const kind = contextFileKind(picked.name);
-    current.files.push({
-      name: picked.name,
-      path: picked.path,
-      kind: kind ?? 'text',
-      include: !!kind,
-      loading: !!kind,
-      error: kind ? '' : 'dieses Format kann nicht mitgesendet werden',
-      text: '',
-    });
-    // The reactive entry, so the loaded content shows.
-    if (kind) void loadFile(current.files.at(-1)!, picked);
+  props.pickFile?.(CONTEXT_FILE_TYPES, attachFile);
+}
+
+/** Adds a picked file to the open review dialog and reads it. */
+function attachFile(picked: PickedFile): void {
+  const current = draft.value;
+  if (!current) return;
+  const kind = contextFileKind(picked.name);
+  current.files.push({
+    name: picked.name,
+    path: picked.path,
+    kind: kind ?? 'text',
+    include: !!kind,
+    loading: !!kind,
+    error: kind ? '' : 'dieses Format kann nicht mitgesendet werden',
+    text: '',
   });
+  // The reactive entry, so the loaded content shows.
+  if (kind) void loadFile(current.files.at(-1)!, picked);
 }
 
 async function loadFile(file: DraftFile, picked: PickedFile): Promise<void> {
@@ -1000,6 +1011,20 @@ function refine(): void {
   };
   void nextTick(() => instructionField.value?.focus());
 }
+
+// An action the editor hands over with its file ("Neu aus Vorlage"): the
+// review dialog opens as after a click on the action, the file dialog stays
+// closed. Nothing is sent.
+watch(
+  () => props.start,
+  (start) => {
+    if (!start) return;
+    emit('started');
+    const action = ACTION_GROUPS.flatMap((group) => group.actions).find((entry) => entry.id === start.action);
+    if (action) prepare(action, start.file);
+  },
+  {immediate: true},
+);
 
 onBeforeUnmount(() => {
   const running = run.value;

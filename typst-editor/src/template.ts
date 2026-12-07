@@ -2,12 +2,14 @@
  * Work instructions, test instructions and presentations from the shared
  * templates: where the templates live in the space, the source of a new
  * document, the building blocks the insert menu offers and the short help
- * for them.
+ * for them. Besides the kinds that come with the editor a space can hold
+ * templates of its own ("Musterdokumente", see MUSTER_FOLDER).
  */
 // The starting version of the template; the examples compile against the
 // same file.
 import starterTemplate from '../../examples/vorlagen/arbeitsanweisung.typ?raw';
 import presentationTemplate from '../../examples/vorlagen/praesentation.typ?raw';
+import type {FolderEntry} from './ocContext';
 
 /**
  * Fixed place of the template in every space. Logo, colours and document
@@ -51,6 +53,16 @@ export function missingImport(source: string): string {
   return importsTemplate(source) ? '' : `${TEMPLATE_IMPORT}\n\n`;
 }
 
+/**
+ * The templates a document with this source needs in the space. A
+ * presentation needs both: its template builds on the other one.
+ */
+export function templatesFor(source: string): Template[] {
+  return TEMPLATES.filter((template) =>
+    template.path === PRESENTATION_PATH ? importsPresentation(source) : importsTemplate(source),
+  );
+}
+
 /** `presentation`: slides instead of an instruction, no document number. */
 export type DocumentKind = {art: string; prefix: string; steps: string; presentation?: boolean};
 
@@ -71,8 +83,13 @@ export type NewDocument = {
   erstellt: string;
 };
 
+/** A value as it stands between the quotes of a Typst string. */
+function typstEscape(value: string): string {
+  return value.trim().replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
 function typstString(value: string): string {
-  return `"${value.trim().replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  return `"${typstEscape(value)}"`;
 }
 
 /** `01.12.2026` */
@@ -146,6 +163,63 @@ export function newDocumentSource(doc: NewDocument, date: Date): string {
     '',
     '',
   ].join('\n');
+}
+
+// --- Own templates of a space ("Musterdokumente") -------------------------------
+
+/**
+ * Folder of the space's own templates. Every `.typ` file in it is a complete
+ * document that "Neu aus Vorlage" offers next to the kinds above; its
+ * placeholders are filled in when a document is created from it.
+ */
+export const MUSTER_FOLDER = '/vorlagen/muster';
+
+/** The placeholders of a Musterdokument, written `{{titel}}`. */
+export const PLACEHOLDERS = ['titel', 'nummer', 'autor', 'datum'] as const;
+export type Placeholder = (typeof PLACEHOLDERS)[number];
+
+// Blanks inside the braces are allowed, and so is `{{Titel}}`.
+const PLACEHOLDER = /\{\{\s*(\w+)\s*\}\}/g;
+
+function placeholderName(name: string): Placeholder | undefined {
+  return PLACEHOLDERS.find((known) => known === name.toLowerCase());
+}
+
+/** The placeholders a Musterdokument uses: the dialog asks only for these. */
+export function placeholdersIn(source: string): Set<Placeholder> {
+  const found = new Set<Placeholder>();
+  for (const match of source.matchAll(PLACEHOLDER)) {
+    const name = placeholderName(match[1]!);
+    if (name) found.add(name);
+  }
+  return found;
+}
+
+/**
+ * The source of a Musterdokument with its placeholders filled in. A value is
+ * escaped the way a Typst string needs it (`nummer: "{{nummer}}"`); a
+ * placeholder without a value becomes empty, an unknown one stays as it is.
+ */
+export function fillPlaceholders(source: string, values: Partial<Record<Placeholder, string>>): string {
+  return source.replace(PLACEHOLDER, (whole, name: string) => {
+    const known = placeholderName(name);
+    return known ? typstEscape(values[known] ?? '') : whole;
+  });
+}
+
+export type OwnTemplate = {
+  /** File name without extension, as the dialog shows it. */
+  name: string;
+  /** Space path of the file. */
+  path: string;
+};
+
+/** The Musterdokumente among the entries of MUSTER_FOLDER, by name. */
+export function ownTemplates(entries: Array<Pick<FolderEntry, 'name' | 'path' | 'isFolder'>>): OwnTemplate[] {
+  return entries
+    .filter((entry) => !entry.isFolder && /\.typ$/i.test(entry.name))
+    .map((entry) => ({name: entry.name.replace(/\.typ$/i, ''), path: entry.path}))
+    .sort((a, b) => a.name.localeCompare(b.name, 'de'));
 }
 
 /** Source text of a building block; `select` is the placeholder to overwrite first. */

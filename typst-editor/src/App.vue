@@ -400,8 +400,10 @@
         </div>
         <div ref="previewElement" class="typst-preview" :style="previewStyle" />
       </div>
+      <!-- One panel per document: draft and suggestion refer to its text. -->
       <AssistantPanel
         v-if="assistantOpen && assistantOffered && !isReadOnly && !viewMode"
+        :key="resource?.id ?? resource?.path"
         :model="assistantModel"
         :max-tokens="assistantMaxTokens"
         :get-context="assistantContext"
@@ -412,6 +414,8 @@
         :document-service="assistantServices.includes('ocr')"
         :save-image="canUploadImages ? storeAssistantImage : undefined"
         :web-search="assistantServices.includes('web_search')"
+        :start="assistantStart"
+        @started="assistantStart = undefined"
         @close="assistantOpen = false"
       />
       <div v-if="aboutOpen" class="about-backdrop" @pointerdown.self="aboutOpen = false">
@@ -466,7 +470,7 @@
           </div>
         </div>
       </div>
-      <div v-if="newDoc.open" class="about-backdrop" @pointerdown.self="newDoc.open = false">
+      <div v-if="newDoc.open" class="about-backdrop" @pointerdown.self="closeNewDocument">
         <form
           class="about-dialog new-dialog"
           role="dialog"
@@ -477,10 +481,25 @@
           <label>
             Art
             <select v-model="newDoc.art" name="art">
-              <option v-for="kind in DOCUMENT_KINDS" :key="kind.art">{{ kind.art }}</option>
+              <template v-if="newDocTemplates.length">
+                <optgroup label="Mitgeliefert">
+                  <option v-for="kind in DOCUMENT_KINDS" :key="kind.art">{{ kind.art }}</option>
+                </optgroup>
+                <optgroup label="Eigene Vorlagen aus dem Space">
+                  <option v-for="entry in newDocTemplates" :key="entry.path" :value="entry.path">{{ entry.name }}</option>
+                </optgroup>
+              </template>
+              <template v-else>
+                <option v-for="kind in DOCUMENT_KINDS" :key="kind.art">{{ kind.art }}</option>
+              </template>
             </select>
           </label>
-          <label v-if="!newDocIsPresentation">
+          <!-- v-pre: the braces of the placeholders are shown as they are. -->
+          <p v-pre class="new-dialog-hint">
+            Eigene Vorlagen: Musterdokumente im Space unter /vorlagen/muster/ erscheinen hier.
+            Platzhalter: {{titel}}, {{nummer}}, {{autor}}, {{datum}}.
+          </p>
+          <label v-if="newDocFields.nummer">
             Dokument-Nr.
             <input v-model="newDoc.nummer" name="nummer" type="text" />
           </label>
@@ -488,7 +507,7 @@
             Titel
             <input v-model="newDoc.titel" name="titel" type="text" required />
           </label>
-          <label>
+          <label v-if="newDocFields.autor">
             {{ newDocIsPresentation ? 'Autor' : 'Erstellt von' }}
             <input v-model="newDoc.erstellt" name="erstellt" type="text" />
           </label>
@@ -496,14 +515,33 @@
             Ablage (Ordner im Space)
             <input v-model="newDoc.ordner" name="ordner" type="text" placeholder="/" />
           </label>
+          <div
+            v-if="canTransferFile"
+            class="new-dialog-file"
+            role="group"
+            aria-label="Inhalt aus vorhandener Datei übernehmen (KI)"
+          >
+            <span>Inhalt aus vorhandener Datei übernehmen (KI)</span>
+            <span v-if="newDocFile" class="new-dialog-file-row">
+              <span class="new-dialog-file-name" :title="newDocFile.path">{{ newDocFile.name }}</span>
+              <button type="button" @click="newDocFile = undefined">Entfernen</button>
+            </span>
+            <span v-else class="new-dialog-file-row">
+              <button type="button" @click="pickNewDocFile">Datei wählen …</button>
+            </span>
+            <p class="new-dialog-hint">
+              Nach dem Anlegen öffnet sich der Assistent mit der Anfrage zum Prüfen. Gesendet wird erst mit
+              „Senden“.
+            </p>
+          </div>
           <p v-if="newDocPath" class="new-dialog-path">
             Wird angelegt: <code>{{ newDocPath }}</code> mit dem Ordner <code>{{ IMAGE_FOLDER }}/</code>
             daneben.
           </p>
-          <p v-if="newDoc.error" class="new-dialog-error">{{ newDoc.error }}</p>
+          <p v-if="newDocError" class="new-dialog-error">{{ newDocError }}</p>
           <div class="about-actions">
-            <button type="button" @click="newDoc.open = false">Abbrechen</button>
-            <button type="submit" :disabled="!newDocPath || newDoc.busy">Anlegen</button>
+            <button type="button" @click="closeNewDocument">Abbrechen</button>
+            <button type="submit" :disabled="!newDocPath || !newDocReady || newDoc.busy">Anlegen</button>
           </div>
         </form>
       </div>
@@ -530,8 +568,14 @@ import {
 import {type Diagnostic, linter, lintGutter} from '@codemirror/lint';
 import {typst_lezer, typstLezerLinter, TypstHighlightSytle} from 'codemirror-lang-typst/lezer';
 import type {Resource, SpaceResource} from '@opencloud-eu/web-client';
-import AssistantPanel, {type AssistantContext, type AssistantDiagnostic} from './AssistantPanel.vue';
+import AssistantPanel, {
+  type AssistantContext,
+  type AssistantDiagnostic,
+  type AssistantStart,
+} from './AssistantPanel.vue';
 import ToolbarIcon from './ToolbarIcon.vue';
+import {CONTEXT_FILE_TYPES, TRANSFER_ACTION} from './assistant';
+import {type Handover, handOver, takeHandover, withdrawHandover} from './handover';
 import {assistantConfigured, loadServices} from './mistral';
 import {FontLibrary, SPACE_FONT_FOLDER, STARTUP_FONTS, unknownFontFamilies} from './fonts';
 import {type FolderEntry, ocContext, type PickedFile} from './ocContext';
@@ -570,20 +614,27 @@ import {
   BLOCKS,
   blockSnippet,
   DOCUMENT_KINDS,
+  fillPlaceholders,
   folderSlug,
+  germanDate,
   importsPresentation,
   isPresentationKind,
   missingImport,
+  MUSTER_FOLDER,
   newDocumentSource,
+  type OwnTemplate,
+  ownTemplates,
   PHOTO_STEP,
+  placeholdersIn,
   PRESENTATION_PATH,
   SLIDE_BLOCKS,
   SLIDE_HELP,
   type Template,
   TEMPLATE_PATH,
   TEMPLATES,
+  templatesFor,
 } from './template';
-import {computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch} from 'vue';
+import {computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch} from 'vue';
 
 type ContentValue = string | ArrayBuffer | Uint8Array;
 
@@ -627,10 +678,14 @@ const aboutOpen = ref(false);
 const previewZoom = ref(1);
 const pdfNotice = ref('');
 const editorPct = ref(50);
+// What "Neu aus Vorlage" handed to the document this editor starts with:
+// OpenCloud mounts a new editor for the document it navigates to (handover.ts).
+const arrival = takeHandover(documentPath(props.resource?.path));
 // Wiki reading mode: existing documents open as rendered page, empty (new)
-// documents jump straight into the editor. Read-only always stays in view.
+// documents jump straight into the editor, and so does a document just
+// created from a template. Read-only always stays in view.
 const viewMode = ref(
-  props.isReadOnly || contentToString(props.currentContent).trim().length > 0,
+  props.isReadOnly || (!arrival && contentToString(props.currentContent).trim().length > 0),
 );
 
 let editorView: EditorView | undefined;
@@ -1673,14 +1728,21 @@ const newDoc = reactive({
   open: false,
   busy: false,
   error: '',
+  // A kind of DOCUMENT_KINDS, or the space path of an own template.
   art: DOCUMENT_KINDS[0]!.art,
   nummer: DOCUMENT_KINDS[0]!.prefix,
   titel: '',
   erstellt: '',
   ordner: '/',
 });
-// A document created from the template opens ready for writing.
-let openForEditing = false;
+
+/** An own template of the space; `source` once the file is read. */
+type Muster = OwnTemplate & {source?: string; unreadable?: boolean};
+// Listed anew every time the dialog opens.
+const newDocTemplates = ref<Muster[]>([]);
+let templateListRun = 0;
+// A file whose content the assistant is to carry over into the new document.
+const newDocFile = shallowRef<PickedFile>();
 
 const canCreateDocument = computed(
   () =>
@@ -1691,12 +1753,32 @@ const canCreateDocument = computed(
     !!ocContext.openTyp,
 );
 
-/** Space path of the document the dialog would create ("" while incomplete). */
 const newDocIsPresentation = computed(() => isPresentationKind(newDoc.art));
+/** The own template the dialog has selected (undefined for the kinds that come with the editor). */
+const newDocMuster = computed(() => newDocTemplates.value.find((entry) => entry.path === newDoc.art));
 
+// An own template asks for the fields its placeholders name; the title is always asked.
+const newDocFields = computed(() => {
+  const muster = newDocMuster.value;
+  if (!muster) return {nummer: !newDocIsPresentation.value, autor: true};
+  const used = placeholdersIn(muster.source ?? '');
+  return {nummer: used.has('nummer'), autor: used.has('autor')};
+});
+
+/** An own template has to be read before a document can be created from it. */
+const newDocReady = computed(() => !newDocMuster.value || newDocMuster.value.source !== undefined);
+
+const newDocError = computed(() => {
+  const muster = newDocMuster.value;
+  return muster?.unreadable
+    ? `Die Vorlage „${muster.name}“ (${muster.path}) ließ sich nicht lesen. Die Datei im Space prüfen oder eine andere Art wählen.`
+    : newDoc.error;
+});
+
+/** Space path of the document the dialog would create ("" while incomplete). */
 const newDocPath = computed(() => {
-  // A presentation has no document number.
-  const nummer = newDocIsPresentation.value ? '' : newDoc.nummer;
+  // A presentation has no document number, an own template only with its placeholder.
+  const nummer = newDocFields.value.nummer ? newDoc.nummer : '';
   const slug = newDoc.titel.trim() ? folderSlug({nummer, titel: newDoc.titel}) : '';
   const parts = newDoc.ordner.split('/').filter((part) => part.trim());
   if (!slug || parts.some((part) => part === '..' || part === '.')) return '';
@@ -1711,8 +1793,42 @@ watch(
     if (!newDoc.nummer.trim() || prefixes.includes(newDoc.nummer.trim())) {
       newDoc.nummer = DOCUMENT_KINDS.find((kind) => kind.art === art)?.prefix ?? '';
     }
+    newDoc.error = '';
   },
 );
+
+// An own template is read once, when it is selected.
+watch(newDocMuster, (muster) => {
+  if (muster && muster.source === undefined && !muster.unreadable) void readMuster(muster);
+});
+
+async function readMuster(muster: Muster): Promise<void> {
+  try {
+    if (!props.space || !ocContext.readFile) throw new Error('kein Zugriff auf den Space');
+    muster.source = new TextDecoder().decode(await ocContext.readFile(props.space, muster.path));
+  } catch {
+    muster.unreadable = true;
+  }
+}
+
+/** Lists the own templates of the space; a missing folder means there are none. */
+async function loadOwnTemplates(): Promise<void> {
+  const space = props.space;
+  const run = ++templateListRun;
+  let entries: FolderEntry[] = [];
+  try {
+    if (space && ocContext.listFolder) entries = await ocContext.listFolder(space, MUSTER_FOLDER);
+  } catch {
+    // No folder, no own templates.
+  }
+  const templates: Muster[] = ownTemplates(entries);
+  // The one selected the last time comes with its text, so its fields do not flicker.
+  const selected = templates.find((entry) => entry.path === newDoc.art);
+  if (selected) await readMuster(selected);
+  if (run !== templateListRun) return;
+  newDocTemplates.value = templates;
+  if (!selected && !DOCUMENT_KINDS.some((kind) => kind.art === newDoc.art)) newDoc.art = DOCUMENT_KINDS[0]!.art;
+}
 
 function openNewDocument(): void {
   // Instructions lie side by side: next to the folder of the open one,
@@ -1725,20 +1841,40 @@ function openNewDocument(): void {
   if (!newDoc.erstellt.trim()) newDoc.erstellt = ocContext.userName?.() ?? '';
   newDoc.error = '';
   newDoc.open = true;
+  void loadOwnTemplates();
+}
+
+function closeNewDocument(): void {
+  newDoc.open = false;
+  newDocFile.value = undefined;
+}
+
+/** Source of the document the dialog describes (undefined while an own template is not read). */
+function newDocSource(date: Date): string | undefined {
+  const muster = newDocMuster.value;
+  if (!muster) return newDocumentSource(newDoc, date);
+  if (muster.source === undefined) return undefined;
+  return fillPlaceholders(muster.source, {
+    titel: newDoc.titel,
+    nummer: newDoc.nummer,
+    autor: newDoc.erstellt,
+    datum: germanDate(date),
+  });
 }
 
 /** Creates the folder of the instruction with the document and `bilder/`, then opens it. */
 async function createFromTemplate(): Promise<void> {
   const space = props.space;
   const path = newDocPath.value;
-  if (!space || !path || newDoc.busy || !canCreateDocument.value) return;
+  const text = newDocSource(new Date());
+  if (!space || !path || text === undefined || newDoc.busy || !canCreateDocument.value) return;
   const folder = path.replace(/\/[^/]*$/, '');
   newDoc.busy = true;
   newDoc.error = '';
   try {
-    // A presentation needs both templates: its own builds on the other.
-    for (const template of TEMPLATES) {
-      if (template.path === PRESENTATION_PATH && !newDocIsPresentation.value) continue;
+    // The templates the document imports have to be in the space. A
+    // presentation needs both: its own builds on the other.
+    for (const template of templatesFor(text)) {
       try {
         await ocContext.readFile!(space, template.path);
       } catch {
@@ -1747,7 +1883,7 @@ async function createFromTemplate(): Promise<void> {
     }
     // Fails when the folder exists already; the upload decides.
     await ocContext.createFolder!(space, folder).catch((): void => undefined);
-    const source = new TextEncoder().encode(newDocumentSource(newDoc, new Date()));
+    const source = new TextEncoder().encode(text);
     try {
       await ocContext.uploadFile!(space, path, source.buffer as ArrayBuffer);
     } catch {
@@ -1756,12 +1892,13 @@ async function createFromTemplate(): Promise<void> {
     }
     await ocContext.createFolder!(space, `${folder}/${IMAGE_FOLDER}`).catch((): void => undefined);
     saveBeforeLeaving();
-    openForEditing = true;
+    // The new document opens ready for writing; a picked file goes to the assistant there.
+    handOver({path, file: canTransferFile.value ? newDocFile.value : undefined});
     await ocContext.openTyp!(space, path);
-    newDoc.open = false;
+    closeNewDocument();
     newDoc.titel = '';
   } catch (err) {
-    openForEditing = false;
+    withdrawHandover(path);
     newDoc.error = `Anlegen fehlgeschlagen: ${formatCompileError(err)}`;
   } finally {
     newDoc.busy = false;
@@ -1778,6 +1915,33 @@ const assistantModel = ref('');
 const assistantMaxTokens = ref(0);
 const assistantOffered = computed(() => assistantServices.value.includes('chat'));
 const assistantOpen = ref(false);
+
+// "Neu aus Vorlage" offers to fill the new document from a file, where the
+// assistant and OpenCloud's file dialog exist.
+const canTransferFile = computed(() => assistantOffered.value && !props.isReadOnly && !!ocContext.pickFile);
+
+function pickNewDocFile(): void {
+  ocContext.pickFile?.(props.resource, CONTEXT_FILE_TYPES, (file) => {
+    newDocFile.value = file;
+  });
+}
+
+/** The action the assistant starts with in a document that arrives with a file ("Neu aus Vorlage"). */
+function transferStart(handover: Handover | undefined): AssistantStart | undefined {
+  // Without an assistant the document just opens.
+  return handover?.file && assistantConfigured() ? {action: TRANSFER_ACTION, file: handover.file} : undefined;
+}
+const assistantStart = shallowRef(transferStart(arrival));
+
+// The panel opens with that action once the document is open for writing and
+// the server has told that it offers the assistant. It shows the request for
+// review; nothing is sent.
+watch(
+  () => !!assistantStart.value && assistantOffered.value && !viewMode.value,
+  (ready) => {
+    if (ready) assistantOpen.value = true;
+  },
+);
 // Diagnostics of the last compile, as they go along with a request.
 let assistantDiagnostics: AssistantDiagnostic[] = [];
 
@@ -1959,10 +2123,11 @@ function setEditorContent(text: string): void {
   });
 }
 
-// The wrapped component is reused when the wiki navigation swaps the route
-// to another .typ file: the wrapper first updates the resource, then loads
-// and passes the new content. The flag defers the mode reset to the moment
-// the new content actually arrives.
+// A wrapper that keeps the component when the route moves to another .typ
+// file first updates the resource, then loads and passes the new content.
+// The flag defers the mode reset to the moment the new content actually
+// arrives. (OpenCloud's own AppWrapper mounts a new editor for the next file
+// instead; what the new document is to get is therefore kept in handover.ts.)
 let pendingDocSwitch = false;
 
 watch(
@@ -1987,9 +2152,12 @@ watch(
       // Wiki flow: existing pages open for reading, new (empty) pages for
       // writing - as does a document just created from the template, with
       // the cursor below its last heading.
-      viewMode.value = props.isReadOnly || (text.trim().length > 0 && !openForEditing);
-      if (openForEditing) editorView?.dispatch({selection: {anchor: text.length}});
-      openForEditing = false;
+      const handover = takeHandover(documentPath(props.resource?.path));
+      viewMode.value = props.isReadOnly || (text.trim().length > 0 && !handover);
+      if (handover) editorView?.dispatch({selection: {anchor: text.length}});
+      // The messages of the compiler belong to the document that was open.
+      assistantDiagnostics = [];
+      assistantStart.value = transferStart(handover);
       scheduleCompile();
       return;
     }
@@ -2031,6 +2199,8 @@ onMounted(() => {
     parent: editorElement.value!,
     state: EditorState.create({
       doc: initial,
+      // A document just created from a template: the cursor below its last heading.
+      selection: arrival ? {anchor: initial.length} : undefined,
       extensions: [
         basicSetup,
         keymap.of([indentWithTab]),
@@ -2110,6 +2280,8 @@ onMounted(() => {
       assistantServices.value = services;
       assistantModel.value = model;
       assistantMaxTokens.value = maxTokens;
+      // No assistant after all: the document that came with a file just stays open.
+      if (!services.includes('chat')) assistantStart.value = undefined;
     });
   }
 });
@@ -2752,7 +2924,39 @@ onBeforeUnmount(() => {
   color: var(--te-error);
 }
 
-.about-actions button {
+.new-dialog-hint {
+  color: var(--te-muted);
+}
+
+.new-dialog-file {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+  color: var(--te-muted);
+  font-size: 12px;
+}
+
+.new-dialog-file .new-dialog-hint {
+  margin: 0;
+}
+
+.new-dialog-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.new-dialog-file-name {
+  overflow: hidden;
+  color: var(--te-text);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.about-actions button,
+.new-dialog-file button {
   padding: 4px 12px;
   border: 1px solid var(--te-field-border);
   border-radius: var(--te-radius);
@@ -2762,7 +2966,8 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-.about-actions button:hover {
+.about-actions button:hover,
+.new-dialog-file button:hover {
   background: var(--te-hover);
 }
 </style>

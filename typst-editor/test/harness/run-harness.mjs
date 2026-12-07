@@ -7,6 +7,7 @@
 // Drives the real UI: compiles the sample Typst document to a preview,
 // edits the source and asserts the AppWrapper contract
 // (update:currentContent + save).
+import {readFileSync} from 'node:fs';
 import {chromium} from 'playwright-core';
 import {checkAssistant} from './assistant-checks.mjs';
 
@@ -736,6 +737,26 @@ try {
     (await page.locator('.new-dialog select[name="art"] option').allTextContents()).includes('Präsentation'),
     'the dialog should offer the kind "Präsentation"',
   );
+  // The space has no folder /vorlagen/muster/: the kinds that come with the
+  // editor and nothing else. The line below the select says where own
+  // templates go; without the assistant no file is asked for.
+  await page.waitForFunction(() => window.__harness.lists.includes('/vorlagen/muster'), null, {timeout: 10000});
+  await page.waitForTimeout(200);
+  check(
+    (await page.locator('.new-dialog select[name="art"] option').allTextContents()).join('|') ===
+      'Arbeitsanweisung|Prüfanleitung|Präsentation' &&
+      (await page.locator('.new-dialog select[name="art"] optgroup').count()) === 0,
+    'without own templates the dialog should offer exactly the three kinds, ungrouped',
+  );
+  const templateHint = ((await page.textContent('.new-dialog-hint')) ?? '').replace(/\s+/g, ' ');
+  check(
+    templateHint.includes('/vorlagen/muster/') && templateHint.includes('{{titel}}, {{nummer}}, {{autor}}, {{datum}}'),
+    `the dialog should say where own templates go and name the placeholders, got "${templateHint}"`,
+  );
+  check(
+    (await page.locator('.new-dialog-file').count()) === 0,
+    'without the assistant the dialog should not offer to take the content from a file',
+  );
   await page.selectOption('.new-dialog select[name="art"]', 'Präsentation');
   check(
     (await page.locator('.new-dialog input[name="nummer"]').count()) === 0,
@@ -829,6 +850,181 @@ try {
     'the short help of a presentation should explain the kinds of slides',
   );
   await page.click('.help-dialog button:has-text("Schließen")');
+
+  // 6k. Own templates: every .typ file in /vorlagen/muster/ of the space is a
+  // complete document with placeholders ("Musterdokument"). The dialog lists
+  // them next to the kinds that come with the editor, asks only for what
+  // their placeholders name and fills them in. The first one is the example
+  // of the repository.
+  const MUSTER = '/vorlagen/muster';
+  const protocolSource = readFileSync(
+    new URL('../../../examples/vorlagen/muster/Besprechungsprotokoll.typ', import.meta.url),
+    'utf8',
+  );
+  // Title and date only, with blanks and capitals in the braces; an unknown
+  // placeholder; it imports the presentation template.
+  const noticeSource = [
+    '#import "/vorlagen/praesentation.typ": *',
+    '',
+    '#show: praesentation.with(titel: "{{ titel }}", untertitel: "Stand {{Datum}}", anlass: "{{projekt}}")',
+    '',
+    '#folie[Aushang][',
+    '  - Punkt',
+    ']',
+    '',
+  ].join('\n');
+  await page.evaluate(
+    ([folder, protocol, notice]) => {
+      window.__files.set(`${folder}/Besprechungsprotokoll.typ`, protocol);
+      window.__files.set(`${folder}/Aushang.typ`, notice);
+      // Neither of these is a template: another kind of file and a folder.
+      window.__files.set(`${folder}/liesmich.txt`, 'Kein Musterdokument.');
+      window.__folders.add(`${folder}/Archiv.typ`);
+    },
+    [MUSTER, protocolSource, noticeSource],
+  );
+  const artSelect = '.new-dialog select[name="art"]';
+  const submit = '.new-dialog button[type="submit"]';
+  const fileSource = (path) =>
+    page.evaluate((file) => {
+      const content = window.__files.get(file);
+      return content === undefined ? '' : typeof content === 'string' ? content : new TextDecoder().decode(content);
+    }, path);
+  const readsOf = (path) => page.evaluate((file) => window.__harness.reads.filter((read) => read === file).length, path);
+  await page.click('button:has-text("Neu aus Vorlage")');
+  await page.waitForSelector(`${artSelect} optgroup`, {state: 'attached', timeout: 10000});
+  const artGroups = await page.locator(`${artSelect} optgroup`).evaluateAll((items) =>
+    items.map((group) => `${group.label}: ${[...group.querySelectorAll('option')].map((option) => option.textContent.trim()).join(', ')}`),
+  );
+  check(
+    artGroups.join(' | ') ===
+      'Mitgeliefert: Arbeitsanweisung, Prüfanleitung, Präsentation | Eigene Vorlagen aus dem Space: Aushang, Besprechungsprotokoll',
+    `the dialog should list the own templates by name in a group of their own, got "${artGroups.join(' | ')}"`,
+  );
+  // All four placeholders: number, title and author are asked for.
+  await page.selectOption(artSelect, {label: 'Besprechungsprotokoll'});
+  await page.waitForSelector('.new-dialog input[name="nummer"]', {timeout: 10000});
+  check(
+    (await page.inputValue('.new-dialog input[name="erstellt"]')) === 'M. Muster',
+    'a template with {{autor}} should ask for the author, preset as for the other kinds',
+  );
+  await page.fill('.new-dialog input[name="nummer"]', 'BP-012');
+  await page.fill('.new-dialog input[name="titel"]', 'Übergabe "Schicht B" \\ Halle 2');
+  const protocolPath = '/bp-012-uebergabe-schicht-b-halle-2/bp-012-uebergabe-schicht-b-halle-2.typ';
+  check(
+    ((await page.textContent('.new-dialog-path')) ?? '').includes(protocolPath),
+    `folder and file name should be made from number and title, got "${await page.textContent('.new-dialog-path')}"`,
+  );
+  await page.click(submit);
+  await page.waitForFunction((path) => window.__harness.wikiNav.at(-1)?.to === path, protocolPath, {timeout: 10000});
+  await page.waitForFunction(() => !document.querySelector('.new-dialog'), null, {timeout: 10000});
+  const protocol = await fileSource(protocolPath);
+  check(
+    protocol.includes(`#import "${TEMPLATE}": *`) &&
+      protocol.includes('art: "Besprechungsprotokoll"') &&
+      protocol.includes('nummer: "BP-012"') &&
+      // Quote and backslash are escaped the way a Typst string needs it.
+      protocol.includes('titel: "Übergabe \\"Schicht B\\" \\\\ Halle 2"') &&
+      protocol.includes('erstellt: "M. Muster"') &&
+      /datum: "\d\d\.\d\d\.\d{4}"/.test(protocol) &&
+      !protocol.includes('{{') &&
+      protocol.includes('#abhaken('),
+    `the placeholders of the template should be filled in, got "${protocol.slice(0, 700)}"`,
+  );
+  check(
+    (await page.evaluate(() => window.__harness.foldersCreated)).includes(protocolPath.replace(/[^/]*$/, 'bilder')),
+    'a document from an own template should get its folder bilder/ too',
+  );
+  check((await readsOf(`${MUSTER}/Besprechungsprotokoll.typ`)) === 1, 'a selected template should be read once');
+  check(await page.locator('.editor-pane').isVisible(), 'a document from an own template should open in edit mode');
+  await page.waitForFunction(
+    () => document.querySelector('.typst-preview')?.shadowRoot?.textContent?.replace(/\s+/g, ' ').includes('Halle 2'),
+    null,
+    {timeout: 60000},
+  );
+  await previewIdle();
+  const protocolPreview = await page.evaluate(
+    () => document.querySelector('.typst-preview')?.shadowRoot?.textContent?.replace(/\s+/g, ' ') ?? '',
+  );
+  check(
+    (await page.locator('.error-banner').count()) === 0,
+    `the document from the example template should compile: ${await page.locator('.error-banner').allTextContents()}`,
+  );
+  check(
+    protocolPreview.includes('BP-012') && protocolPreview.includes('Schicht B') && protocolPreview.includes('Beschlüsse'),
+    'the preview should show head and sections of the protocol',
+  );
+
+  // Title and date only: neither number nor author is asked for. The
+  // template it imports is missing in the space and is written there (the
+  // open document does not use it, so nothing else restores it).
+  await page.evaluate((path) => window.__files.delete(path), SLIDES);
+  await page.click('button:has-text("Neu aus Vorlage")');
+  await page.waitForSelector(`${artSelect} optgroup`, {state: 'attached', timeout: 10000});
+  await page.selectOption(artSelect, {label: 'Aushang'});
+  await page.fill('.new-dialog input[name="titel"]', 'Betriebsversammlung');
+  await page.waitForSelector(`${submit}:enabled`, {timeout: 10000});
+  check(
+    (await page.locator('.new-dialog input[name="nummer"]').count()) === 0 &&
+      (await page.locator('.new-dialog input[name="erstellt"]').count()) === 0,
+    'a template without {{nummer}} and {{autor}} should ask for neither',
+  );
+  const noticePath = '/betriebsversammlung/betriebsversammlung.typ';
+  check(
+    ((await page.textContent('.new-dialog-path')) ?? '').includes(noticePath),
+    `without {{nummer}} the path should be made from the title alone, got "${await page.textContent('.new-dialog-path')}"`,
+  );
+  await shot('neu-aus-vorlage-eigene');
+  await page.click(submit);
+  await page.waitForFunction((path) => window.__harness.wikiNav.at(-1)?.to === path, noticePath, {timeout: 10000});
+  await page.waitForFunction(() => !document.querySelector('.new-dialog'), null, {timeout: 10000});
+  const notice = await fileSource(noticePath);
+  check(
+    notice.includes('titel: "Betriebsversammlung"') &&
+      /untertitel: "Stand \d\d\.\d\d\.\d{4}"/.test(notice) &&
+      notice.includes('anlass: "{{projekt}}"'),
+    `blanks and capitals in the braces should count, an unknown placeholder should stay, got "${notice.slice(0, 300)}"`,
+  );
+  check(
+    (await page.evaluate((path) => window.__harness.uploads.filter((upload) => upload.path === path).length, SLIDES)) === 2 &&
+      (await fileSource(SLIDES)).includes('#let praesentation('),
+    'a template the Musterdokument imports and the space lacks should be written there',
+  );
+  await page.waitForFunction(
+    () => document.querySelector('.typst-preview')?.shadowRoot?.textContent?.includes('Betriebsversammlung'),
+    null,
+    {timeout: 60000},
+  );
+  await previewIdle();
+  check(
+    (await page.locator('.error-banner').count()) === 0,
+    `the document from the second template should compile: ${await page.locator('.error-banner').allTextContents()}`,
+  );
+  check((await slideCount()) === 2, `the notice should have a title slide and one slide, got ${await slideCount()}`);
+
+  // A template that cannot be read is named and cannot be created; the kinds
+  // that come with the editor still work.
+  await page.click('button:has-text("Neu aus Vorlage")');
+  await page.waitForSelector(`${artSelect} optgroup`, {state: 'attached', timeout: 10000});
+  await page.waitForTimeout(200);
+  await page.evaluate((path) => window.__files.delete(path), `${MUSTER}/Besprechungsprotokoll.typ`);
+  await page.selectOption(artSelect, {label: 'Besprechungsprotokoll'});
+  await page.fill('.new-dialog input[name="titel"]', 'Geht nicht');
+  await page.waitForSelector('.new-dialog-error', {timeout: 10000});
+  const unreadable = (await page.textContent('.new-dialog-error')) ?? '';
+  check(
+    unreadable.includes('Besprechungsprotokoll') && unreadable.includes('ließ sich nicht lesen'),
+    `a template that cannot be read should be named, got "${unreadable}"`,
+  );
+  check(await page.isDisabled(submit), 'a template that cannot be read should not be created');
+  await page.selectOption(artSelect, 'Arbeitsanweisung');
+  check(
+    (await page.locator('.new-dialog-error').count()) === 0 &&
+      (await page.locator('.new-dialog input[name="nummer"]').count()) === 1 &&
+      (await page.isEnabled(submit)),
+    'another kind should be offered as before after a template that cannot be read',
+  );
+  await page.click('.new-dialog button:has-text("Abbrechen")');
 
   // 7. Remounting (second open) must not throw on the shared singleton;
   // the fresh instance starts in reading mode again and must not reuse files
@@ -974,7 +1170,7 @@ if (problems.length) {
   console.error(`✗ typst-editor harness\n  ${problems.join('\n  ')}`);
   console.error(consoleLines.slice(-30).join('\n'));
 } else {
-  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant');
+  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, own-templates, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant');
 }
 
 await browser.close();

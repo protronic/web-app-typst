@@ -49,6 +49,27 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
     Ersteller ist mit dem Namen aus der OpenCloud-Anmeldung vorbelegt) und legt
     einen Ordner für die Anweisung an, darin das Dokument mit ausgefülltem
     Kopf und den Ordner `bilder/`. Das neue Dokument öffnet sich zum Schreiben.
+  - Eigene Vorlagen: Jede `.typ`-Datei im Ordner `/vorlagen/muster/` des Space
+    ist ein Musterdokument, ein vollständiges Typst-Dokument. „Neu aus
+    Vorlage“ bietet sie als „Eigene Vorlagen aus dem Space“ neben den
+    mitgelieferten Arten an und ersetzt beim Anlegen die Platzhalter
+    `{{titel}}`, `{{nummer}}`, `{{autor}}` und `{{datum}}` (Leerzeichen in den
+    Klammern sind erlaubt, unbekannte Platzhalter bleiben stehen). Gefragt
+    wird nach dem Titel und sonst nur nach dem, wofür das Musterdokument einen
+    Platzhalter hat. Die Werte sind für eine Typst-Zeichenkette maskiert;
+    Platzhalter stehen deshalb am besten zwischen Anführungszeichen
+    (`titel: "{{titel}}"`). Bindet das Musterdokument `arbeitsanweisung.typ`
+    oder `praesentation.typ` ein (mit dem Pfad im Space, `/vorlagen/…`), legt
+    der Editor fehlende Vorlagen wie sonst an. Mit einem Vorlagen-Space kommen
+    die Musterdokumente zuerst von dort. Beispiel:
+    `../examples/vorlagen/muster/Besprechungsprotokoll.typ`.
+  - Mit dem KI-Assistenten nimmt „Neu aus Vorlage“ über „Datei wählen …“ eine
+    vorhandene Datei aus OpenCloud entgegen (Text, Word, PDF, Bild). Nach dem
+    Anlegen öffnet sich der Assistent mit dem Dialog „Anfrage prüfen“ für die
+    Schnellaktion „Datei in dieses Dokument übertragen …“: das ganze neue
+    Dokument als Ausschnitt, die Datei als Kontext. Gesendet wird erst mit
+    „Senden“. Was das neue Dokument mitbekommt, steht in `src/handover.ts`:
+    OpenCloud hängt den Editor für das nächste Dokument neu ein.
   - „Baustein“ (Gruppe „Einfügen“ der Leiste) setzt Bausteine unter das Element, in dem die Schreibmarke
     steht: Schritt, Schritt mit Foto (Bild wählen oder aufnehmen, es wird nach
     `bilder/` geladen), Hinweis mit Signalwort, Prüftabelle, Liste zum
@@ -162,7 +183,11 @@ umwandeln; Tabelle, Formel, Gliederung oder Vorlage aus einer Beschreibung
 erzeugen; Fehler
 beheben (mit den Meldungen des Compilers); für Arbeitsanweisungen Stichpunkte
 ausformulieren, einheitlich formulieren und einen Sicherheitshinweis
-vorschlagen. Dazu ein freies Eingabefeld.
+vorschlagen. Dazu ein freies Eingabefeld. „Datei in dieses Dokument
+übertragen …“ gilt immer für das ganze Dokument: Der Kopf mit Import und
+`#show`-Regel bleibt, der Beispielinhalt darunter wird durch den Inhalt einer
+Datei aus OpenCloud ersetzt, mit den Bausteinen der Vorlage. „Neu aus
+Vorlage“ beginnt mit dieser Aktion, wenn dort eine Datei gewählt wurde.
 
 **Dokumentart als Kontext.** In der Seitenleiste und im Prüfdialog lässt sich
 die Art des Dokuments wählen: Arbeitsanweisung, Montageanleitung,
@@ -176,8 +201,9 @@ merkt sich der Browser (`localStorage`). Die Texte stehen in
 „Datei aus OpenCloud hinzufügen …“ den Dateidialog von OpenCloud (derselbe
 wie hinter „Öffnen“ im Dateimenü der Editoren, `FilePickerModal`), beginnend
 im Ordner des Dokuments. Die gewählte Datei geht als Kontext mit, vor allem
-zum Umwandeln nach Typst; die Schnellaktionen „Datei nach Typst umwandeln …“
-und „Mit Datei als Vorlage schreiben …“ beginnen gleich mit dem Dateidialog.
+zum Umwandeln nach Typst; die Schnellaktionen „Datei nach Typst umwandeln …“,
+„Datei in dieses Dokument übertragen …“ und „Mit Datei als Vorlage
+schreiben …“ beginnen gleich mit dem Dateidialog.
 Textdateien (`txt`, `md`, `tex`, `html`, `csv`, `json`, `xml`, `typ` und
 ähnliche, bis 1 MB) stehen im Wortlaut im Dialog und sind dort änderbar.
 Word- und OpenDocument-Dateien (`docx`, `odt`, bis 8 MB) gehen mit ihrem Text
@@ -338,6 +364,14 @@ Zu den Präsentationen prüft er: „Neu aus Vorlage“ mit der Art „Präsenta
 Inhaltsfolie im Format 16:9), die Folienarten im Einfügen-Menü (je Baustein
 eine Folie) und die Kurzhilfe.
 
+Zu den eigenen Vorlagen prüft er: Ohne `/vorlagen/muster/` bietet der Dialog
+genau die drei mitgelieferten Arten ohne Gruppen an; mit Musterdokumenten
+(darunter das Beispiel aus `../examples`) listet er sie, fragt nur nach den
+Angaben ihrer Platzhalter, legt das Dokument mit ersetzten und maskierten
+Platzhaltern an, das Dokument kompiliert, eine eingebundene Vorlage, die im
+Space fehlt, wird angelegt, und ein nicht lesbares Musterdokument wird
+gemeldet.
+
 Zur Oberfläche prüft er: Jeder Knopf hat ein eingebettetes Symbol und eine
 Beschriftung für Screenreader und ist mit Tab erreichbar, das Baustein-Menü
 schließt mit Escape, die Farben folgen den Theme-Variablen von OpenCloud
@@ -369,7 +403,13 @@ und mit Token; danach geht der Text mit statt der Datei; Bilder nach
 Suchbegriff während der Antwort, Quellen als Links, Abbrechen, Fehlermeldung,
 ohne den Dienst `web_search` kein Schalter und keine Schnellaktion); das
 Protokoll, die gemerkte Dokumentart und kein Assistent ohne den Dienst
-`chat`.
+`chat`. Zu „Neu aus Vorlage“ mit einer Datei prüft er: Die Zeile gibt es nur
+mit Assistent, die Datei lässt sich wählen und entfernen, und nach dem Anlegen
+steht der Prüfdialog mit der Aktion „Datei in dieses Dokument übertragen“, dem
+ganzen neuen Dokument und der Datei, ohne zweiten Dateidialog und ohne
+Anfrage vor „Senden“; „Übernehmen“ ersetzt das ganze Dokument. Das läuft
+einmal mit beibehaltenem Editor und einmal mit `?wrapper=remount`, bei dem
+der Harness den Editor wie der `AppWrapper` von OpenCloud neu einhängt.
 
 Die Beispiele aus `../examples` (Arbeitsanweisungen mit Fotos, Petition) prüft
 ein zweiter Lauf gegen denselben Server: kein Kompilierfehler, erwartete

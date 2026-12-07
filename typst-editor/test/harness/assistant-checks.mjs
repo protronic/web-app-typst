@@ -923,6 +923,156 @@ export async function checkAssistant(browser, check) {
     'without chat in the services there should be no assistant',
   );
 
+  // A16. "Neu aus Vorlage" fills the new document from a file: the dialog
+  // offers to pick one (OpenCloud's file dialog), and after "Anlegen" the new
+  // document is open with the assistant's review dialog for "Datei in dieses
+  // Dokument übertragen", the whole document as excerpt and the file attached,
+  // without a second file dialog. Nothing is sent before "Senden"; the
+  // suggestion replaces the document. Checked both ways a wrapper brings the
+  // editor to the new document: the editor stays (resource and content are
+  // swapped), or it is mounted anew as OpenCloud's AppWrapper does it.
+  const TRANSFER = 'Übertrage den Inhalt der mitgesendeten Datei in dieses Dokument.';
+  const FILLED = [
+    '#import "/vorlagen/arbeitsanweisung.typ": *',
+    '',
+    '#show: anweisung.with(',
+    '  art: "Arbeitsanweisung",',
+    '  nummer: "AA-042",',
+    '  titel: "Deckel montieren",',
+    ')',
+    '',
+    '= Montage',
+    '',
+    '#schritt[Deckel aufsetzen][Deckel *fest* aufsetzen.]',
+  ].join('\n');
+  const fileRow = '.new-dialog-file';
+  const pickButton = `${fileRow} button:has-text("Datei wählen")`;
+  const newPath = '/aa-042-deckel-montieren/aa-042-deckel-montieren.typ';
+  for (const wrapper of ['', '&wrapper=remount']) {
+    const how = wrapper ? 'editor mounted anew' : 'editor kept';
+    await mock('DELETE');
+    await openEditor(`?aiUrl=/llm${wrapper}`);
+    await page.waitForSelector('button[aria-label="Assistent"]', {timeout: 10000});
+    // A panel that is open already belongs to the document that is left.
+    if (!wrapper) await page.click('button[aria-label="Assistent"]');
+    await page.evaluate(() => window.__files.set('/alt/anleitung.md', '# Montage\n\n1. Deckel **fest** aufsetzen.\n'));
+    await page.click('button:has-text("Neu aus Vorlage")');
+    await page.waitForSelector(fileRow);
+    const rowText = (await page.textContent(fileRow)).replace(/\s+/g, ' ');
+    check(
+      rowText.includes('Inhalt aus vorhandener Datei übernehmen (KI)') &&
+        rowText.includes('Nach dem Anlegen öffnet sich der Assistent mit der Anfrage zum Prüfen. Gesendet wird erst mit „Senden“.'),
+      `with the assistant the dialog should offer to take the content from a file (${how}), got "${rowText}"`,
+    );
+    // The file dialog closed without a choice, a choice, "Entfernen", a choice again.
+    await page.click(pickButton);
+    check(
+      (await picks()) === 1 && (await page.locator('.new-dialog-file-name').count()) === 0,
+      'closing the file dialog should pick nothing',
+    );
+    check(
+      (await page.evaluate(() => window.__harness.picks[0])).includes('docx') &&
+        (await page.evaluate(() => window.__harness.picks[0])).includes('pdf'),
+      'the file dialog should offer the file types the assistant reads',
+    );
+    await page.evaluate(() => (window.__pick = '/alt/anleitung.md'));
+    await page.click(pickButton);
+    check((await page.textContent('.new-dialog-file-name')) === 'anleitung.md', 'the picked file should be named in the dialog');
+    await page.click(`${fileRow} button:has-text("Entfernen")`);
+    check(
+      (await page.locator('.new-dialog-file-name').count()) === 0 && (await page.locator(pickButton).count()) === 1,
+      '"Entfernen" should clear the picked file',
+    );
+    await page.click(pickButton);
+    await page.fill('.new-dialog input[name="nummer"]', 'AA-042');
+    await page.fill('.new-dialog input[name="titel"]', 'Deckel montieren');
+    await screenshot('neu-aus-vorlage-datei');
+    await page.click('.new-dialog button:has-text("Anlegen")');
+    await page.waitForFunction((path) => window.__harness.wikiNav.at(-1)?.to === path, newPath, {timeout: 10000});
+    await page.waitForSelector(ai('review'), {timeout: 30000});
+    await page.waitForSelector(ai('file-text'), {timeout: 10000});
+    check((await page.locator('.new-dialog').count()) === 0, `the dialog should close after "Anlegen" (${how})`);
+    check(
+      (await page.locator('.editor-pane').isVisible()) && (await page.locator('.ai-panel').isVisible()),
+      `the new document should be open for writing with the assistant panel (${how})`,
+    );
+    const created = await page.evaluate((path) => new TextDecoder().decode(window.__files.get(path)), newPath);
+    check(
+      created.includes('#import "/vorlagen/arbeitsanweisung.typ": *') && created.includes('nummer: "AA-042"') && (await docText()) === created,
+      `the editor should show the new document (${how})`,
+    );
+    const transfer = await page.inputValue(ai('instruction'));
+    check(
+      transfer.startsWith(TRANSFER) && transfer === (await page.getAttribute('[data-action="datei-uebertragen"]', 'title')),
+      `the review dialog should carry the instruction of "Datei in dieses Dokument übertragen" (${how}), got "${transfer}"`,
+    );
+    check(
+      (await page.isChecked(`${ai('review')} input[type="radio"][value="document"]`)) && (await page.inputValue(ai('excerpt'))) === created,
+      `the excerpt should be the whole new document (${how})`,
+    );
+    check(
+      (await page.locator(ai('file')).count()) === 1 &&
+        (await page.textContent(ai('file'))).includes('/alt/anleitung.md') &&
+        (await page.isChecked(`${ai('file')} input`)) &&
+        (await page.inputValue(ai('file-text'))).startsWith('# Montage'),
+      `the picked file should be attached and read (${how})`,
+    );
+    check((await picks()) === 3, `the file dialog should not open again after "Anlegen" (${how}), opened ${await picks()} times`);
+    await page.waitForTimeout(300);
+    state = await mock();
+    check(
+      state.log.every((entry) => entry.method === 'GET' && entry.path === '/mistral/v1/services'),
+      `nothing should be sent before "Senden" (${how}), got ${state.log.map((entry) => `${entry.method} ${entry.path}`)}`,
+    );
+    const shownTransfer = JSON.parse(await page.textContent(ai('request'))).messages[1].content;
+    await mock('POST', {text: `Übertragen.\n<vorschlag>\n${FILLED}\n</vorschlag>`});
+    await page.click(ai('send'));
+    await page.waitForSelector(ai('apply'), {timeout: 30000});
+    const transferred = sent(await mock());
+    check(
+      transferred.length === 1 &&
+        transferred[0].body.messages[1].content === shownTransfer &&
+        shownTransfer.startsWith(TRANSFER) &&
+        shownTransfer.includes(`Das ganze Dokument:\n<ausschnitt>\n${created}\n</ausschnitt>`) &&
+        shownTransfer.includes('<datei name="anleitung.md">\n# Montage'),
+      `"Senden" should send the one request the dialog showed, with document and file (${how})`,
+    );
+    await page.waitForSelector(`${ai('apply')}:enabled`, {timeout: 30000});
+    check(
+      (await page.locator(ai('compile-warning')).count()) === 0,
+      `the suggestion should compile in place of the new document (${how}): ${await page.locator(ai('compile-warning')).allTextContents()}`,
+    );
+    check((await docText()) === created, `without "Übernehmen" the new document should be unchanged (${how})`);
+    await page.click(ai('apply'));
+    check((await docText()) === FILLED, `taking over should replace the whole document (${how}), got "${(await docText()).slice(0, 200)}"`);
+    await page.click('button[title="Rückgängig"]');
+    check((await docText()) === created, `one undo should bring the document from the template back (${how})`);
+    const transferErrors = await page.evaluate(() => window.__harness.errors);
+    check(transferErrors.length === 0, `page errors after "Neu aus Vorlage" with a file (${how}): ${transferErrors.join(' | ')}`);
+  }
+  // The same action from the panel: it starts with the file dialog and takes
+  // the whole document, whatever is selected (here the first line).
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.press('Shift+End');
+  await page.click('[data-action="datei-uebertragen"]');
+  await page.waitForSelector(ai('file-text'));
+  const wholeDocument = await page.inputValue(ai('excerpt'));
+  check(
+    (await picks()) === 4 &&
+      (await page.isEnabled(`${ai('review')} input[type="radio"][value="selection"]`)) &&
+      (await page.isChecked(`${ai('review')} input[type="radio"][value="document"]`)) &&
+      wholeDocument.startsWith('// Arbeitsanweisung: Deckel montieren') &&
+      wholeDocument.includes('= Arbeitsschritte'),
+    `the quick action should start with the file dialog and the whole document, got "${wholeDocument.slice(0, 80)}"`,
+  );
+  await page.click(ai('cancel'));
+  check(
+    (await page.$$eval('[data-action]', (buttons) => buttons.map((button) => button.dataset.action)).then((ids) => ids[ids.indexOf('datei-umwandeln') + 1])) ===
+      'datei-uebertragen',
+    'the quick action should follow "Datei nach Typst umwandeln"',
+  );
+
   await mock('DELETE');
   await context.close();
 }
