@@ -755,95 +755,140 @@ export async function checkAssistant(browser, check) {
   await page.click(ai('cancel'));
   await page.evaluate(() => (window.__pick = undefined));
 
-  // A12g. Web search: offered where the server has it and off unless asked
-  // for. With it the request goes to Mistral's conversations API, exactly as
-  // the dialog shows it; the answer names its sources.
+  // A12g. Research on the web as context, where the server offers it.
+  // "Recherchieren" sends only the search terms, on the click, to the
+  // server's search model; the result comes into the dialog as Markdown with
+  // its sources, editable, and goes along with "Senden" to the picked model
+  // as <recherche>. Nothing else goes to the research.
   const searches = async () => (await mock()).log.filter((entry) => entry.path === '/mistral/v1/conversations');
   await page.fill(ai('prompt'), '');
   await review('korrigieren');
   check(
-    (await page.locator(ai('search')).count()) === 1 && !(await page.isChecked(ai('search'))),
-    'web search should be offered and be off',
+    (await page.locator(ai('research')).count()) === 1 &&
+      (await page.inputValue(ai('research-query'))) === '' &&
+      (await page.locator(ai('research-text')).count()) === 0 &&
+      (await page.isDisabled(ai('research-start'))),
+    'the research should be offered in the dialog, empty and without a result',
   );
-  check((await page.textContent(ai('request'))).includes('"messages"'), 'without web search the request should be a chat completion');
+  /** The user message of the request the dialog shows (the system prompt names <recherche> as well). */
+  const shownMessage = async () => JSON.stringify(JSON.parse(await page.textContent(ai('request'))).messages[1].content);
+  check(!(await shownMessage()).includes('<recherche>'), 'without research the request should carry none');
   await page.click(ai('cancel'));
-  // The quick action starts with the search switched on.
+  // The quick action opens the dialog at the research, the input field as search terms.
   await page.fill(ai('prompt'), 'Anzugsdrehmoment für Schrauben M4');
   await page.click('.cm-content');
   await page.keyboard.press('Control+End');
   await page.click('[data-action="recherche"]');
   await page.waitForSelector(ai('review'));
-  check(await page.isChecked(ai('search')), '"Im Internet recherchieren" should start with the search on');
-  const shownSearch = JSON.parse(await page.textContent(ai('request')));
   check(
-    shownSearch.tools.length === 1 &&
-      shownSearch.tools[0].type === 'web_search' &&
-      shownSearch.store === false &&
-      shownSearch.stream === true &&
-      shownSearch.instructions.includes('Typst-Kurzreferenz') &&
-      shownSearch.inputs[0].role === 'user' &&
-      shownSearch.inputs[0].content.includes('Anzugsdrehmoment für Schrauben M4') &&
-      shownSearch.completion_args === undefined &&
-      shownSearch.messages === undefined,
-    `the dialog should show the request in Mistral's format, got ${JSON.stringify(shownSearch).slice(0, 400)}`,
+    (await page.inputValue(ai('research-query'))) === 'Anzugsdrehmoment für Schrauben M4' &&
+      (await page.evaluate((selector) => document.activeElement === document.querySelector(selector), ai('research-query'))),
+    '"Im Internet recherchieren" should open with the input as search terms, ready to edit',
   );
-  check((await searches()).length === 0, 'nothing should be sent to Mistral before "Senden"');
+  check((await searches()).length === 0, 'nothing should be researched before "Recherchieren"');
   const chatBefore = sent(await mock()).length;
-  await mock('POST', {text: 'Laut Hersteller gilt:\n<vorschlag>\nM4: 2,5 Nm #footnote[#link("https://example.org/drehmoment")[Drehmomente]]\n</vorschlag>', delay: 30});
-  await page.click(ai('send'));
+  await mock('POST', {text: 'M4, Festigkeitsklasse 8.8: 2,5 Nm.', delay: 30});
+  await page.click(ai('research-start'));
   await page.waitForSelector(ai('searching'), {timeout: 10000});
-  check((await page.textContent(ai('searching'))).includes('Anzugsdrehmoment M4'), 'the running answer should name what is searched for');
-  await page.waitForSelector(ai('apply'), {timeout: 30000});
+  check((await page.textContent(ai('searching'))).includes('Anzugsdrehmoment M4'), 'the running research should name what is searched for');
+  await page.waitForFunction(
+    (selector) => document.querySelector(selector)?.textContent.includes('Neu recherchieren'),
+    ai('research-start'),
+    {timeout: 30000},
+  );
   const searched = await searches();
+  const researchBody = searched[0]?.body;
   check(
     searched.length === 1 &&
       searched[0].authorization === 'Bearer harness-token' &&
       searched[0].apiKey === null &&
-      stable(searched[0].body) === stable(shownSearch),
-    `the search request should go out once, with the token and as shown, got ${JSON.stringify(searched).slice(0, 300)}`,
+      researchBody.inputs.length === 1 &&
+      researchBody.inputs[0].content === 'Anzugsdrehmoment für Schrauben M4' &&
+      researchBody.tools.length === 1 &&
+      researchBody.tools[0].type === 'web_search' &&
+      researchBody.store === false &&
+      researchBody.instructions.includes('Quelle als Markdown-Link') &&
+      !JSON.stringify(researchBody).includes('Typst-Kurzreferenz') &&
+      !JSON.stringify(researchBody).includes('ausschnitt'),
+    `only the search terms should go to the research, with the token, got ${JSON.stringify(searched).slice(0, 400)}`,
   );
-  check(sent(await mock()).length === chatBefore, 'a search request should not go to chat completions as well');
+  check(sent(await mock()).length === chatBefore, 'researching should send no chat request');
+  const researchText = await page.inputValue(ai('research-text'));
+  check(
+    researchText === 'M4, Festigkeitsklasse 8.8: 2,5 Nm.\n\nQuellen:\n- [Drehmomente für Schrauben](https://example.org/drehmoment)',
+    `the result should be Markdown with its sources, got ${JSON.stringify(researchText)}`,
+  );
+  check(
+    (await page.isChecked(ai('research-include'))) &&
+      (await page.textContent(`label:has(${ai('research-include')})`)).includes('1 Quelle'),
+    'the result should be ticked to go along and name its sources',
+  );
+  const researchEntry = await page.locator(ai('log-entry')).first().textContent();
+  check(
+    researchEntry.includes('Recherche') && researchEntry.includes('web_search') && researchEntry.includes('1 Quelle'),
+    'the log should list the research',
+  );
+  // Edited, the result goes along as edited, to the chat of the picked model.
+  const editedResearch = `${researchText}\nGeprüft am Datenblatt.`;
+  await page.fill(ai('research-text'), editedResearch);
+  const shownChat = JSON.parse(await page.textContent(ai('request')));
+  check(
+    shownChat.messages?.[1]?.content.includes(`<recherche>\n${editedResearch}\n</recherche>`) &&
+      shownChat.tools === undefined &&
+      shownChat.messages[0].content.includes('<recherche>'),
+    `the request should carry the edited result as <recherche>, got ${JSON.stringify(shownChat).slice(0, 300)}`,
+  );
+  await mock('POST', {
+    text: 'Laut Recherche:\n<vorschlag>\nM4: 2,5 Nm #footnote[#link("https://example.org/drehmoment")[Drehmomente]]\n</vorschlag>',
+    delay: 15,
+  });
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('apply'), {timeout: 30000});
+  check(
+    sent(await mock()).length === chatBefore + 1 && stable(sent(await mock()).at(-1).body) === stable(shownChat),
+    '"Senden" should send the chat request the dialog showed, with the research',
+  );
+  check((await searches()).length === 1, '"Senden" should not research again');
   const sourceLinks = await page.$$eval(`${ai('sources')} a`, (links) =>
     links.map((link) => `${link.textContent}|${link.href}|${link.target}|${link.rel}`),
   );
   check(
     sourceLinks.join() === 'Drehmomente für Schrauben|https://example.org/drehmoment|_blank|noopener noreferrer',
-    `the answer should list its sources as links, got ${sourceLinks}`,
+    `the answer should list the sources of the research as links, got ${sourceLinks}`,
   );
-  check((await page.textContent(ai('note'))).includes('Laut Hersteller'), 'the note of the answer should be shown');
-  check((await page.locator(ai('stop-warning')).count()) === 0, 'a complete answer of a search should carry no warning');
-  check((await page.textContent(ai('diff'))).includes('M4: 2,5 Nm'), 'the suggestion of a search should be offered like any other');
-  const searchEntry = await page.locator(ai('log-entry')).first().textContent();
-  check(searchEntry.includes('Anfrage mit Websuche') && searchEntry.includes('web_search'), 'the log should list the search request');
+  check((await page.textContent(ai('note'))).includes('Laut Recherche'), 'the note of the answer should be shown');
+  check((await page.textContent(ai('diff'))).includes('M4: 2,5 Nm'), 'the suggestion should be offered like any other');
   await page.click(ai('discard'));
-  // Switched off in the dialog, the same action is a chat completion.
+  // Unticked, the result stays out of the request.
   await page.click('[data-action="recherche"]');
   await page.waitForSelector(ai('review'));
-  await page.uncheck(ai('search'));
-  const withoutSearch = await page.textContent(ai('request'));
-  check(
-    withoutSearch.includes('"messages"') && !withoutSearch.includes('"tools"'),
-    'without the switch the request should be a chat completion',
-  );
-  await page.check(ai('search'));
-  // "Abbrechen" while Mistral answers cuts the connection.
+  await mock('POST', {text: 'Kurz.', delay: 15});
+  await page.click(ai('research-start'));
+  await page.waitForSelector(ai('research-include'), {timeout: 30000});
+  await page.waitForFunction((selector) => !document.querySelector(selector)?.disabled, ai('research-include'));
+  await page.uncheck(ai('research-include'));
+  check(!(await shownMessage()).includes('<recherche>'), 'an unticked result should not go along');
+  // "Abbrechen" during the research cuts the connection and drops the partial result; the dialog stays.
   await mock('POST', {text: 'x'.repeat(600), delay: 60});
-  await page.click(ai('send'));
-  await page.waitForSelector(ai('abort'));
+  await page.click(ai('research-start'));
+  await page.waitForSelector(ai('research-abort'));
   await page.waitForTimeout(400);
-  await page.click(ai('abort'));
+  await page.click(ai('research-abort'));
   await page.waitForTimeout(400);
-  check((await searches()).at(-1).aborted === true, 'aborting a search should cut the connection');
-  // An answer of Mistral other than success gets a clear message.
+  check((await searches()).at(-1).aborted === true, 'aborting the research should cut the connection');
+  check(
+    (await page.locator(ai('review')).count()) === 1 && (await page.locator(ai('research-text')).count()) === 0,
+    'after aborting the dialog should stay, without a result',
+  );
+  // An answer of Mistral other than success is reported in the dialog.
   await mock('POST', {status: 422, delay: 15});
-  await page.click('[data-action="recherche"]');
-  await page.waitForSelector(ai('review'));
-  await page.click(ai('send'));
+  await page.click(ai('research-start'));
   await page.waitForFunction(
-    (selector) => document.querySelector(selector)?.textContent.includes('Mistral lehnt die Anfrage ab (Status 422)'),
-    ai('notice'),
+    (selector) => document.querySelector(selector)?.textContent.includes('Mistral lehnt die Suchanfrage ab (Status 422)'),
+    ai('draft-error'),
     {timeout: 15000},
   );
+  await page.click(ai('cancel'));
   await mock('POST', {status: 0, text: 'Antwort.'});
   await page.fill(ai('prompt'), '');
 
@@ -913,8 +958,8 @@ export async function checkAssistant(browser, check) {
     `without the document service the hint on PDFs should not name it, got "${hintsWithoutOcr}"`,
   );
   check(
-    (await page.locator('[data-action="recherche"]').count()) === 0 && (await page.locator(ai('search')).count()) === 0,
-    'without web search neither the switch nor the research action should be offered',
+    (await page.locator('[data-action="recherche"]').count()) === 0 && (await page.locator(ai('research')).count()) === 0,
+    'without web search neither the research in the dialog nor the research action should be offered',
   );
   await page.click(ai('cancel'));
 
@@ -1123,19 +1168,28 @@ export async function checkAssistant(browser, check) {
   await page.waitForSelector(ai('apply'), {timeout: 30000});
   check(sent(await mock()).at(-1)?.body.model === 'mistral-large-latest', 'the picked model should go to the server');
   await page.click(ai('discard'));
-  // With web search the request names the picked model too.
+  // The research is no matter of the picked model: the server's search model
+  // researches; its result goes along to the picked model.
   await page.fill(ai('prompt'), 'Anzugsdrehmoment für Schrauben M4');
   await page.click('.cm-content');
   await page.keyboard.press('Control+End');
   await page.click('[data-action="recherche"]');
   await page.waitForSelector(ai('review'));
+  await mock('POST', {text: 'M4: 2,5 Nm.'});
+  await page.click(ai('research-start'));
+  await page.waitForSelector(ai('research-include'), {timeout: 30000});
+  await page.waitForFunction((selector) => !document.querySelector(selector)?.disabled, ai('research-include'));
+  const lastResearch = (await mock()).log.filter((entry) => entry.path === '/mistral/v1/conversations').at(-1);
+  const pickedChat = JSON.parse(await page.textContent(ai('request')));
   check(
-    JSON.parse(await page.textContent(ai('request'))).model === 'mistral-large-latest',
-    'the search request should name the picked model',
+    lastResearch?.body.model === 'mistral' &&
+      pickedChat.model === 'mistral-large-latest' &&
+      pickedChat.messages[1].content.includes('<recherche>'),
+    'the research should leave the model to the server, the chat with its result should name the picked model',
   );
   await page.click(ai('cancel'));
   // Loaded again, the choice is still there; a model the server no longer
-  // lists falls back to its default, and a fixed search model is named.
+  // lists falls back to its default, and the search model is named at the research.
   await openEditor('?aiUrl=/llm');
   await page.click('button[aria-label="Assistent"]');
   await page.waitForSelector('.ai-panel');
@@ -1163,14 +1217,12 @@ export async function checkAssistant(browser, check) {
   await page.click('[data-action="recherche"]');
   await page.waitForSelector(ai('review'));
   check(
-    (await page.textContent(ai('review-place'))).includes('Modell: mistral-large-latest'),
-    `with a fixed search model the dialog should name it, got "${await page.textContent(ai('review-place'))}"`,
+    (await page.textContent(ai('review-place'))).includes('Modell: zai-glm-5-4') &&
+      (await page.textContent(ai('research'))).includes('Recherche: Mistral (EU)') &&
+      (await page.textContent(ai('research'))).includes('Modell: mistral-large-latest'),
+    `the dialog should name the picked model, the research the search model, got "${await page.textContent(ai('review-place'))}"`,
   );
-  await page.click(ai('search'));
-  check(
-    (await page.textContent(ai('review-place'))).includes('Modell: zai-glm-5-4'),
-    'without web search the dialog should name the picked model again',
-  );
+  await screenshot('assistent-recherche');
   await page.click(ai('cancel'));
   const modelErrors = await page.evaluate(() => window.__harness.errors);
   check(modelErrors.length === 0, `page errors with a choice of model: ${modelErrors.join(' | ')}`);

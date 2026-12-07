@@ -1,43 +1,59 @@
 /**
- * A request the model may research on the web for: Mistral's conversations
- * API with its built-in web search, in Mistral's own format and with Mistral's
- * SDK, through the Mistral services of the server (mistral.ts). They set the
- * model and the tools themselves and have nothing stored at Mistral.
+ * Research on the web: Mistral's conversations API with its built-in web
+ * search, in Mistral's own format and with Mistral's SDK, through the Mistral
+ * services of the server (mistral.ts). They research with a model that can
+ * search (their search model, whatever model is picked), set the tools
+ * themselves and have nothing stored at Mistral.
  *
- * Like every request of the assistant it is built from what the review dialog
- * shows and goes out only with "Senden", exactly once.
+ * Research is a step of the review dialog, like "Text auslesen": only the
+ * search terms the dialog shows go out, on the click. The result comes back
+ * as Markdown with its sources, can be edited in the dialog and goes as
+ * context (`<recherche>`) to the picked model with "Senden".
  */
 import {betaConversationsStartStream} from '@mistralai/mistralai/funcs/betaConversationsStartStream.js';
 import {
   type ConversationStreamRequest,
   ConversationStreamRequest$outboundSchema,
 } from '@mistralai/mistralai/models/components/conversationstreamrequest.js';
-import {
-  messageContent,
-  type RequestParts,
-  type RunningRequest,
-  type Source,
-  SYSTEM_PROMPT,
-} from './assistant';
+import type {RunningRequest, Source} from './assistant';
 import {mistralClient, MODEL} from './mistral';
 
-/**
- * The request for Mistral's conversations API from the parts the dialog
- * shows: the same system prompt and message as without web search.
- */
-export function buildSearchRequest(parts: RequestParts, model = MODEL): ConversationStreamRequest {
+/** What the research model is asked to do with the search terms. */
+export const RESEARCH_PROMPT = `Du recherchierst im Internet für einen Schreib-Assistenten, der deutschsprachige technische Dokumente verfasst. Suche zu der Anfrage und fasse zusammen, was du findest:
+
+- auf Deutsch, als Markdown, sachlich und knapp: Stichpunkte oder kurze Absätze, Werte gern als Tabelle;
+- Zahlen mit Einheit und Bedingungen so, wie die Quelle sie nennt;
+- hinter jeder Angabe ihre Quelle als Markdown-Link [Titel](https://…);
+- keine Einleitung, keine Empfehlungen, kein Typst.
+
+Erfinde nichts. Widersprechen sich Quellen, nenne beide. Findest du nichts Belastbares, schreibe das.`;
+
+/** The research request for the search terms the dialog shows; the server sets the model. */
+export function buildResearchRequest(query: string): ConversationStreamRequest {
   return {
-    model,
-    instructions: SYSTEM_PROMPT,
-    inputs: [{role: 'user', content: messageContent(parts)}],
+    model: MODEL,
+    instructions: RESEARCH_PROMPT,
+    inputs: [{role: 'user', content: query}],
     tools: [{type: 'web_search'}],
     store: false,
   };
 }
 
-/** The body as it goes over the wire (Mistral's field names), for the review dialog and the log. */
+/** The body as it goes over the wire (Mistral's field names), for the log. */
 export function searchRequestBody(request: ConversationStreamRequest): object {
   return ConversationStreamRequest$outboundSchema.parse(request) as object;
+}
+
+/**
+ * The result as the dialog shows it: the answer, followed by the sources
+ * Mistral names that the answer does not link already.
+ */
+export function researchMarkdown(text: string, sources: Source[]): string {
+  const body = text.trim();
+  const missing = sources.filter((source) => !body.includes(source.url));
+  if (!missing.length) return body;
+  const list = missing.map((source) => `- [${source.title.replace(/[[\]]/g, '')}](${source.url})`).join('\n');
+  return `${body}\n\nQuellen:\n${list}`;
 }
 
 /** The search terms of a web search the model started, when they can be read. */

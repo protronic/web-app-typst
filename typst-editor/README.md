@@ -168,9 +168,9 @@ zeigt die Seitenleiste ein Feld „Modell“ mit dem Denkaufwand jedes Modells. 
 erste Modell des Servers ist vorgewählt, die Wahl merkt sich der Browser. Ein
 gemerktes Modell, das der Server nicht mehr anbietet, weicht seinem ersten.
 Die Anfrage nennt das gewählte Modell (`model`); der Server nimmt es nur aus
-seiner Liste und setzt den Denkaufwand selbst. Mit einem festen Modell für die
-Websuche (`LLM_MISTRAL_SEARCH_MODEL`) nennt der Prüfdialog bei eingeschalteter
-Suche dieses. Mit nur einem Modell gibt es kein Feld.
+seiner Liste und setzt den Denkaufwand selbst. Mit nur einem Modell gibt es
+kein Feld. Im Internet recherchiert immer das Suchmodell des Servers (siehe
+unten), denn nicht jedes Modell kann suchen (GLM-5.4 nicht).
 
 **Einschalten und abschalten.** Der Assistent ist aus, solange `apps.yaml`
 die Adresse des Dienstes nicht nennt:
@@ -255,22 +255,31 @@ Der Aufruf (`POST <aiUrl>/mistral/v1/ocr`, Funktion `ocrProcess` des SDK) geht
 beim Klick hinaus, also vor „Senden“, genau einmal und steht im Protokoll der
 Sitzung (`src/documentService.ts`).
 
-**Im Internet recherchieren (Mistrals Websuche).** Bietet der Server den
-Dienst `web_search` an, hat der Prüfdialog den Schalter „Im Internet
-recherchieren“. Er ist aus, außer bei der Schnellaktion „Im Internet
-recherchieren …“, die mit eingeschalteter Suche beginnt. Mit dem Schalter
-sucht Mistral selbst mit Begriffen aus der Anfrage im Internet; die
-Seitenleiste zeigt, wonach gerade gesucht wird, und listet unter der Antwort
-die Quellen als Links. Die Systemvorgabe verlangt Belege im Vorschlag als
-Fußnote mit Link. Mistral berechnet die Suchen zusätzlich.
+**Im Internet recherchieren (Recherche als Kontext).** Bietet der Server den
+Dienst `web_search` an, hat der Prüfdialog den Abschnitt „Recherche im
+Internet als Kontext“, ähnlich wie „Text auslesen“ bei Dateien: ein Feld für
+die Suchanfrage und den Knopf „Recherchieren“. Der Knopf schickt nur die
+Suchanfrage sofort an Mistral, nicht erst mit „Senden“; Ausschnitt, Dateien
+und Anweisung gehen nicht zur Recherche. Es recherchiert das Suchmodell des
+Servers (`LLM_MISTRAL_SEARCH_MODEL`, Vorgabe `mistral-large-latest`), gleich
+welches Modell gewählt ist; der Abschnitt nennt es. Während der Recherche
+zeigt der Dialog, wonach gesucht wird, „Abbrechen“ verwirft das Teilergebnis.
+Das Ergebnis kommt als Markdown mit den Quellen als Links in den Dialog
+(Quellen, die der Text nicht verlinkt, als Liste darunter), ist änderbar und
+geht angekreuzt mit „Senden“ als Block `<recherche>` an das gewählte Modell,
+z. B. GLM-5.4. Die Systemvorgabe verlangt für Angaben daraus Belege im
+Vorschlag als Fußnote mit dem Link aus der Recherche; unter der Antwort stehen
+die Quellen der mitgesendeten Recherche. Die Schnellaktion „Im Internet
+recherchieren …“ öffnet den Dialog mit dem Text des Eingabefelds als
+Suchanfrage. Mistral berechnet die Suchen zusätzlich.
 
-So eine Anfrage geht an `POST <aiUrl>/mistral/v1/conversations`
+Die Recherche geht an `POST <aiUrl>/mistral/v1/conversations`
 (Conversations-API mit dem Werkzeug `web_search`, Funktion
-`betaConversationsStartStream` des SDK) statt an die Chat-Schnittstelle.
-`mistral-services` setzt Werkzeuge und Denkstufe selbst, nimmt das gewählte
-Modell nur aus seiner Liste und lässt bei
-Mistral nichts speichern (`store: false`). Der Prüfdialog zeigt die Anfrage
-in diesem Format (`src/webSearch.ts`).
+`betaConversationsStartStream` des SDK) mit einer eigenen Vorgabe
+(`RESEARCH_PROMPT`: Deutsch, Markdown, jede Angabe mit Quelle). Sie steht wie
+„Text auslesen“ im Protokoll der Sitzung. `mistral-services` setzt Modell,
+Werkzeuge und Denkstufe selbst und lässt bei Mistral nichts speichern
+(`store: false`; `src/webSearch.ts`).
 
 **Datenfluss.**
 
@@ -336,7 +345,7 @@ der Dienste, Fehlermeldungen), `src/assistant.ts` (Systemvorgabe, Aktionen,
 Dokumentarten, Aufbau der Anfrage, Senden), `src/AssistantPanel.vue`
 (Seitenleiste, Prüfdialog), `src/officeText.ts` (Text aus Word- und
 OpenDocument-Dateien), `src/documentService.ts` (Mistrals Dokumentendienst)
-und `src/webSearch.ts` (Anfragen mit Mistrals Websuche).
+und `src/webSearch.ts` (Recherche mit Mistrals Websuche).
 
 ## Entwicklung
 
@@ -411,14 +420,17 @@ wie im Dialog gezeigt; eine Word-Datei mit ihrem Text und die Dokumentart mit
 änderbar, nur mit Datei); ein PDF zählt nicht als Text und löst keine Warnung
 zum Umfang aus; „Text auslesen“ (ein Aufruf beim Klick, im Format von Mistral
 und mit Token; danach geht der Text mit statt der Datei; Bilder nach
-`bilder/`; ein Scan als Bild; ohne den Dienst `ocr` kein Knopf); die Websuche
-(nur eingeschaltet, die Anfrage im Format von Mistral wie im Dialog gezeigt,
-Suchbegriff während der Antwort, Quellen als Links, Abbrechen, Fehlermeldung,
-ohne den Dienst `web_search` kein Schalter und keine Schnellaktion); das
+`bilder/`; ein Scan als Bild; ohne den Dienst `ocr` kein Knopf); die
+Recherche (nichts vor dem Klick, nur die Suchanfrage geht hin, Suchbegriff
+während der Recherche, Ergebnis als Markdown mit Quellen, bearbeitet und
+angekreuzt als `<recherche>` im Chat, abgewählt nicht, Abbrechen, Fehlermeldung
+im Dialog, Quellen unter der Antwort, ohne den Dienst `web_search` kein
+Abschnitt und keine Schnellaktion); das
 Protokoll, die gemerkte Dokumentart und kein Assistent ohne den Dienst
 `chat`; die Modellauswahl (kein Feld ohne Liste, das erste Modell vorgewählt,
-das gewählte in Chat und Websuche, gemerkt, Rückfall bei einem nicht mehr
-angebotenen Modell, das feste Suchmodell im Prüfdialog). Zu „Neu aus Vorlage“ mit einer Datei prüft er: Die Zeile gibt es nur
+das gewählte im Chat, die Recherche ohne Modellwahl, gemerkt, Rückfall bei
+einem nicht mehr angebotenen Modell, das Suchmodell im Abschnitt der
+Recherche). Zu „Neu aus Vorlage“ mit einer Datei prüft er: Die Zeile gibt es nur
 mit Assistent, die Datei lässt sich wählen und entfernen, und nach dem Anlegen
 steht der Prüfdialog mit der Aktion „Datei in dieses Dokument übertragen“, dem
 ganzen neuen Dokument und der Datei, ohne zweiten Dateidialog und ohne

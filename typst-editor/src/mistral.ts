@@ -71,7 +71,7 @@ export type ServicesOffered = {
   model: string;
   /** The models a request may pick, the default first; empty from a server without a choice. */
   models: OfferedModel[];
-  /** The model that researches whatever was picked; "" when it is the picked one. */
+  /** The model that researches on the web, whatever was picked; "" from a server that does not say. */
   searchModel: string;
   /** Limit the server sets for the length of an answer, in tokens; 0 when it sets none. */
   maxTokens: number;
@@ -180,9 +180,9 @@ const WORDING: Record<MistralService, {service: string; sent: string; later: str
   },
   web_search: {
     service: 'Die Websuche',
-    sent: 'Anfrage',
-    later: 'Später noch einmal versuchen oder ohne Websuche senden.',
-    failed: 'Die Anfrage ist fehlgeschlagen',
+    sent: 'Suchanfrage',
+    later: 'Später noch einmal versuchen oder ohne Recherche senden.',
+    failed: 'Die Recherche ist fehlgeschlagen',
   },
 };
 

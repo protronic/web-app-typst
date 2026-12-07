@@ -59,9 +59,7 @@
     </div>
     <p class="ai-muted">
       Die Aktionen gelten für die Auswahl, sonst für den Abschnitt an der Schreibmarke. Jede Anfrage wird vor dem
-      Senden gezeigt. Ohne „Senden“ verlässt nichts den Browser<template v-if="documentService"
-        >, außer über den Knopf „Text auslesen“ im Prüfdialog, der es ausdrücklich sagt</template
-      >.
+      Senden gezeigt. Ohne „Senden“ verlässt nichts den Browser{{ immediateNote }}.
     </p>
 
     <section v-if="run" class="ai-answer" data-ai="running" aria-label="Antwort">
@@ -70,9 +68,6 @@
         <strong>Antwort von Mistral läuft …</strong>
         <button type="button" class="ai-btn" data-ai="abort" @click="abortRun">Abbrechen</button>
       </div>
-      <p v-if="run.searches.length" class="ai-muted" data-ai="searching">
-        Sucht im Internet<template v-if="run.searches.at(-1)">: {{ run.searches.at(-1) }}</template>
-      </p>
       <pre class="ai-stream" data-ai="stream" aria-live="polite">{{ run.text }}</pre>
     </section>
 
@@ -80,7 +75,7 @@
       <p v-if="result.stopWarning" class="ai-warning" data-ai="stop-warning" role="alert">{{ result.stopWarning }}</p>
       <p v-if="result.note" class="ai-note" data-ai="note">{{ result.note }}</p>
       <div v-if="result.sources.length" class="ai-sources" data-ai="sources">
-        Quellen der Recherche:
+        Quellen der mitgesendeten Recherche:
         <ul>
           <li v-for="source in result.sources" :key="source.url">
             <a :href="source.url" target="_blank" rel="noopener noreferrer">{{ source.title }}</a>
@@ -154,14 +149,65 @@
     <div v-if="draft" class="ai-backdrop" @pointerdown.self="cancelDraft" @keydown.esc="cancelDraft">
       <form class="ai-dialog" role="dialog" aria-label="Anfrage prüfen" data-ai="review" @submit.prevent="send">
         <h2>Anfrage prüfen</h2>
-        <p class="ai-place" data-ai="review-place">{{ reviewPlace }}</p>
-        <label v-if="webSearch" class="ai-check ai-search">
-          <input v-model="draft.search" type="checkbox" data-ai="search" />
-          <span>
-            Im Internet recherchieren. Mistral sucht dann mit Begriffen aus der Anfrage im Internet und nennt seine
-            Quellen; die Suche berechnet Mistral zusätzlich.
-          </span>
-        </label>
+        <p class="ai-place" data-ai="review-place">{{ place }}</p>
+
+        <fieldset v-if="draft.research" data-ai="research">
+          <legend>Recherche im Internet als Kontext</legend>
+          <label class="ai-research-query">
+            Suchanfrage
+            <textarea
+              ref="researchField"
+              v-model="draft.research.query"
+              class="ai-field"
+              data-ai="research-query"
+              rows="2"
+              placeholder="Wonach gesucht wird, zum Beispiel: Anzugsdrehmoment Schrauben M4 Festigkeitsklasse 8.8"
+              :readonly="draft.research.running"
+            />
+          </label>
+          <div class="ai-row">
+            <button
+              type="button"
+              class="ai-btn"
+              data-ai="research-start"
+              :disabled="draft.research.running || !draft.research.query.trim()"
+              @click="startResearch"
+            >
+              {{
+                draft.research.running
+                  ? 'Recherchiert …'
+                  : draft.research.text
+                    ? 'Neu recherchieren'
+                    : 'Recherchieren (sendet die Suchanfrage an Mistral)'
+              }}
+            </button>
+            <button v-if="draft.research.running" type="button" class="ai-btn" data-ai="research-abort" @click="abortResearch">
+              Abbrechen
+            </button>
+            <span v-if="draft.research.running" class="ai-muted" data-ai="searching">
+              Sucht im Internet<template v-if="draft.research.searches.at(-1)">: {{ draft.research.searches.at(-1) }}</template>
+            </span>
+          </div>
+          <template v-if="draft.research.text">
+            <label class="ai-check">
+              <input v-model="draft.research.include" type="checkbox" data-ai="research-include" :disabled="draft.research.running" />
+              <span>Ergebnis mitsenden ({{ draft.research.sources.length }} {{ draft.research.sources.length === 1 ? 'Quelle' : 'Quellen' }})</span>
+            </label>
+            <textarea
+              v-model="draft.research.text"
+              class="ai-field mono"
+              data-ai="research-text"
+              aria-label="Ergebnis der Recherche"
+              rows="8"
+              :readonly="draft.research.running"
+            />
+          </template>
+          <p class="ai-muted">
+            {{ researchPlace }} „Recherchieren“ schickt nur die Suchanfrage sofort an Mistral, nicht erst mit „Senden“;
+            die Suche berechnet Mistral zusätzlich. Das Ergebnis (Markdown mit Quellen) lässt sich hier bearbeiten und
+            geht angekreuzt mit „Senden“ an das gewählte Modell.
+          </p>
+        </fieldset>
 
         <label>
           Anweisung
@@ -347,7 +393,7 @@
         <ul v-if="draftHints.length" class="ai-warning" data-ai="hints">
           <li v-for="hint in draftHints" :key="hint">{{ hint }}</li>
         </ul>
-        <p v-if="draft.error" class="ai-warning" role="alert">{{ draft.error }}</p>
+        <p v-if="draft.error" class="ai-warning" data-ai="draft-error" role="alert">{{ draft.error }}</p>
 
         <div class="ai-row end">
           <button type="button" class="ai-btn" data-ai="cancel" @click="cancelDraft">Abbrechen</button>
@@ -395,7 +441,7 @@ import {
 } from './assistant';
 import {type DocumentImage, documentRequest, readDocument} from './documentService';
 import {describeMistralError, type OfferedModel} from './mistral';
-import {buildSearchRequest, searchRequestBody, sendSearchRequest} from './webSearch';
+import {buildResearchRequest, researchMarkdown, searchRequestBody, sendSearchRequest} from './webSearch';
 import {downscaleImage, safeFileName} from './images';
 import type {PickedFile} from './ocContext';
 import {officeText} from './officeText';
@@ -416,7 +462,7 @@ const props = defineProps<{
   model?: string;
   /** The models the server lets a request pick, the default first; a choice is shown for two or more. */
   models?: OfferedModel[];
-  /** The model that researches on the web whatever was picked; empty when it is the picked one. */
+  /** The model that researches on the web, whatever model is picked (the server's search model). */
   searchModel?: string;
   /** Limit the server sets for the length of an answer, in tokens; 0 or missing when it sets none. */
   maxTokens?: number;
@@ -433,7 +479,7 @@ const props = defineProps<{
   documentService?: boolean;
   /** Stores an image in bilder/ under a free name and returns that name. */
   saveImage?: (name: string, data: ArrayBuffer) => Promise<string>;
-  /** The server offers web search: a request may let Mistral research on the web. */
+  /** The server offers web search: the review dialog can research on the web as context. */
   webSearch?: boolean;
   /** Opens the review dialog for this action and file, once; answered with `started`. */
   start?: AssistantStart;
@@ -489,10 +535,16 @@ const pickedModel = computed(() => props.models?.find((entry) => entry.id === mo
 
 /** Where the data goes; shown in the side panel and in the review dialog. */
 const place = computed(() => placeInfo(pickedModel.value ? modelLabel(pickedModel.value) : (props.model ?? '')));
-/** In the review dialog: with web search a fixed search model of the server answers. */
-const reviewPlace = computed(() =>
-  draft.value?.search && props.webSearch && props.searchModel ? placeInfo(props.searchModel) : place.value,
-);
+/** Who researches: the server's search model, whatever model is picked. */
+const researchPlace = computed(() => `Recherche: ${placeInfo(props.searchModel ?? '')}`.replace(/([^.])$/, '$1.'));
+/** The buttons of the review dialog that send at once, named in the note of the panel. */
+const immediateNote = computed(() => {
+  const buttons = [props.documentService ? '„Text auslesen“' : '', props.webSearch ? '„Recherchieren“' : ''].filter(Boolean);
+  if (!buttons.length) return '';
+  return buttons.length === 1
+    ? `, außer über den Knopf ${buttons[0]} im Prüfdialog, der es ausdrücklich sagt`
+    : `, außer über die Knöpfe ${buttons.join(' und ')} im Prüfdialog, die es ausdrücklich sagen`;
+});
 
 // Actions that start with a file need OpenCloud's file dialog, those that research the web search.
 const actionGroups = computed(() =>
@@ -558,9 +610,19 @@ type DraftFile = {
   read?: {pages: number; images: DocumentImage[]; saved: boolean};
 };
 type Range = {from: number; to: number};
+/** Research on the web as context (only where the server offers it). */
+type DraftResearch = {
+  /** The search terms; only they go to the research. */
+  query: string;
+  /** The result, Markdown with sources; editable. */
+  text: string;
+  include: boolean;
+  running: boolean;
+  searches: string[];
+  sources: Source[];
+};
 type Draft = {
-  /** The model may research on the web (only where the server offers it). */
-  search: boolean;
+  research?: DraftResearch;
   instruction: string;
   /** Kind of document (DOCUMENT_CONTEXTS) and its context text, editable. */
   documentKind: string;
@@ -585,6 +647,7 @@ type Draft = {
 
 const draft = ref<Draft | null>(null);
 const instructionField = ref<HTMLTextAreaElement>();
+const researchField = ref<HTMLTextAreaElement>();
 
 function scopeRange(scope: Scope, source: string, selection: Range, anchor: number): Range {
   if (scope === 'document') return {from: 0, to: source.length};
@@ -617,7 +680,9 @@ function prepare(action?: QuickAction, picked?: PickedFile): void {
   const excerpt = context.source.slice(range.from, range.to);
   const extra = prompt.value.trim();
   draft.value = {
-    search: !!action?.search && !!props.webSearch,
+    research: props.webSearch
+      ? {query: action?.search ? extra : '', text: '', include: false, running: false, searches: [], sources: []}
+      : undefined,
     instruction: [action?.instruction, extra].filter(Boolean).join(kind === 'create' ? ' ' : '\n'),
     documentKind: documentKind.value,
     context: kindContext(documentKind.value),
@@ -635,7 +700,7 @@ function prepare(action?: QuickAction, picked?: PickedFile): void {
     error: '',
   };
   say('');
-  void nextTick(() => instructionField.value?.focus());
+  void nextTick(() => (action?.search && props.webSearch ? researchField : instructionField).value?.focus());
   if (picked) attachFile(picked);
   else if (action?.needsFile) addFile();
 }
@@ -787,6 +852,76 @@ async function readFile(file: DraftFile): Promise<void> {
   }
 }
 
+// --- Research on the web as context ----------------------------------------------------
+
+/** The research that runs; one at a time, it belongs to the open dialog. */
+let researching: {handle: RunningRequest; aborted: boolean} | undefined;
+
+/**
+ * Sends the search terms to the research (the server's search model) and
+ * takes its result, Markdown with sources, into the dialog. A request of its
+ * own, made on the click and listed in the log.
+ */
+async function startResearch(): Promise<void> {
+  const current = draft.value;
+  const research = current?.research;
+  if (!current || !research || research.running || !research.query.trim()) return;
+  const request = buildResearchRequest(research.query.trim());
+  const entry = record('Recherche', searchRequestBody(request));
+  research.running = true;
+  research.text = '';
+  research.searches = [];
+  research.sources = [];
+  current.error = '';
+  const handle = sendSearchRequest(
+    request,
+    (text) => {
+      research.text = text;
+    },
+    (query) => research.searches.push(query),
+  );
+  const running = {handle, aborted: false};
+  researching = running;
+  try {
+    const answer = await handle.done;
+    if (running.aborted) return;
+    if (!answer.text.trim()) throw new Error('Die Recherche hat keinen Text geliefert.');
+    research.sources = answer.sources ?? [];
+    research.text = researchMarkdown(answer.text, research.sources);
+    research.include = true;
+    entry.outcome = `${research.sources.length} ${research.sources.length === 1 ? 'Quelle' : 'Quellen'}`;
+    if (answer.stopReason !== 'stop') {
+      entry.outcome += ', unvollständig';
+      current.error = 'Die Recherche endete vorzeitig; das Ergebnis ist unvollständig.';
+    }
+  } catch (err) {
+    if (running.aborted) return;
+    entry.outcome = 'Fehler';
+    research.text = '';
+    research.include = false;
+    if (draft.value === current) current.error = describeMistralError(err, 'web_search');
+  } finally {
+    if (running.aborted) entry.outcome = 'abgebrochen';
+    research.running = false;
+    if (researching === running) researching = undefined;
+  }
+}
+
+/** Stops the research; its partial result is dropped. */
+function abortResearch(): void {
+  const running = researching;
+  const research = draft.value?.research;
+  if (!running) return;
+  running.aborted = true;
+  running.handle.abort();
+  researching = undefined;
+  if (research) {
+    research.running = false;
+    research.text = '';
+    research.include = false;
+  }
+}
+
 /** The file goes along as attachment again; the text that was read is dropped. */
 function unreadFile(file: DraftFile): void {
   file.read = undefined;
@@ -849,6 +984,7 @@ const draftParts = computed((): RequestParts | null => {
     context: current.documentKind ? current.context : '',
     // Only with a file that goes along.
     fileMode: current.fileMode && current.files.some((file) => file.include && !!file.loaded) ? current.fileModeText : '',
+    research: current.research?.include && !current.research.running ? current.research.text : '',
   };
 });
 function sentFiles(current: Draft, ...kinds: Array<DraftFile['kind']>): DraftFile[] {
@@ -857,17 +993,8 @@ function sentFiles(current: Draft, ...kinds: Array<DraftFile['kind']>): DraftFil
 const draftRequest = computed(() =>
   draftParts.value ? buildRequest(draftParts.value, modelId.value || undefined) : null,
 );
-/** With web search the request goes to Mistral's conversations API instead of chat completions. */
-const draftSearchRequest = computed(() =>
-  draft.value?.search && props.webSearch && draftParts.value
-    ? buildSearchRequest(draftParts.value, modelId.value || undefined)
-    : null,
-);
 /** The request as it goes over the wire. */
-const draftText = computed(() => {
-  if (draftSearchRequest.value) return requestText(searchRequestBody(draftSearchRequest.value));
-  return draftRequest.value ? requestText(requestBody(draftRequest.value)) : '';
-});
+const draftText = computed(() => (draftRequest.value ? requestText(requestBody(draftRequest.value)) : ''));
 const draftSize = computed(() => (draftRequest.value ? requestSize(draftRequest.value) : 0));
 /** "1 PDF und 2 Bilder (530 kB)", or "" without attachments. */
 const draftAttachments = computed(() => {
@@ -887,7 +1014,8 @@ const canSend = computed(
     !!draft.value &&
     !!draft.value.instruction.trim() &&
     !draft.value.images.some((image) => image.loading) &&
-    !draft.value.files.some((file) => file.loading || file.reading),
+    !draft.value.files.some((file) => file.loading || file.reading) &&
+    !draft.value.research?.running,
 );
 
 // The images offered are those the excerpt names, also after it was edited.
@@ -904,6 +1032,7 @@ watch(
 );
 
 function cancelDraft(): void {
+  abortResearch();
   draft.value = null;
 }
 
@@ -926,10 +1055,10 @@ function record(kind: string, body: object): LogEntry {
 
 // --- Sending and the answer ------------------------------------------------------------
 
-type Run = {text: string; handle?: RunningRequest; aborted: boolean; searches: string[]};
+type Run = {text: string; handle?: RunningRequest; aborted: boolean};
 type Result = {
   note: string;
-  /** Pages the model names for what it researched on the web. */
+  /** The sources of the research that went along. */
   sources: Source[];
   proposal?: string;
   stopWarning: string;
@@ -949,32 +1078,27 @@ let checkRun = 0;
 
 async function send(): Promise<void> {
   const current = draft.value;
+  // Read before the dialog closes: it hangs on it.
   const request = draftRequest.value;
-  // Read before the dialog closes: both hang on it.
-  const searchRequest = draftSearchRequest.value;
   if (!current || !request || !canSend.value || run.value) return;
   draft.value = null;
   result.value = null;
   documentKind.value = current.documentKind;
-  const entry = searchRequest
-    ? record('Anfrage mit Websuche', searchRequestBody(searchRequest))
-    : record('Anfrage', requestBody(request));
-  const running: Run = reactive({text: '', aborted: false, searches: []});
+  const entry = record('Anfrage', requestBody(request));
+  const running: Run = reactive({text: '', aborted: false});
   run.value = running;
   const onText = (text: string): void => {
     running.text = text;
   };
   try {
-    running.handle = searchRequest
-      ? sendSearchRequest(searchRequest, onText, (query) => running.searches.push(query))
-      : sendRequest(request, onText);
+    running.handle = sendRequest(request, onText);
     const answer = await running.handle.done;
     if (running.aborted) return;
     entry.outcome = 'beantwortet';
     const {proposal, note} = extractProposal(answer.text);
     result.value = {
       note,
-      sources: answer.sources ?? [],
+      sources: current.research?.include ? current.research.sources : [],
       proposal,
       stopWarning: describeStop(answer.stopReason) ?? '',
       editing: false,
@@ -989,7 +1113,7 @@ async function send(): Promise<void> {
   } catch (err) {
     if (running.aborted) return;
     entry.outcome = 'Fehler';
-    say(describeMistralError(err, searchRequest ? 'web_search' : 'chat'), true);
+    say(describeMistralError(err, 'chat'), true);
   } finally {
     if (running.aborted) entry.outcome = 'abgebrochen';
     if (run.value === running) run.value = null;
@@ -1286,11 +1410,18 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
-.ai-dialog > label.ai-search {
-  flex-direction: row;
-  align-items: flex-start;
-  gap: 6px;
-  color: inherit;
+.ai-research-query {
+  display: flex;
+  flex: 0 0 100%;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--te-muted);
+  font-size: 12px;
+}
+
+fieldset[data-ai='research'] > .ai-row,
+fieldset[data-ai='research'] > .ai-check {
+  flex: 0 0 100%;
 }
 
 .ai-warning {
