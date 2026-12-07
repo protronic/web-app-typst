@@ -770,6 +770,20 @@ export async function checkAssistant(browser, check) {
       (await page.isDisabled(ai('research-start'))),
     'the research should be offered in the dialog, empty and without a result',
   );
+  // Files and research share the context section, as the tabs "Datei" and "Web".
+  check(
+    (await page.getAttribute(ai('context-tab-file'), 'aria-selected')) === 'true' &&
+      (await page.isVisible(ai('add-file'))) &&
+      !(await page.isVisible(ai('research-query'))),
+    'the context should start on the tab "Datei"',
+  );
+  await page.click(ai('context-tab-web'));
+  check(
+    (await page.getAttribute(ai('context-tab-web'), 'aria-selected')) === 'true' &&
+      (await page.isVisible(ai('research-query'))) &&
+      !(await page.isVisible(ai('add-file'))),
+    'the tab "Web" should show the research instead of the files',
+  );
   /** The user message of the request the dialog shows (the system prompt names <recherche> as well). */
   const shownMessage = async () => JSON.stringify(JSON.parse(await page.textContent(ai('request'))).messages[1].content);
   check(!(await shownMessage()).includes('<recherche>'), 'without research the request should carry none');
@@ -785,6 +799,7 @@ export async function checkAssistant(browser, check) {
       (await page.evaluate((selector) => document.activeElement === document.querySelector(selector), ai('research-query'))),
     '"Im Internet recherchieren" should open with the input as search terms, ready to edit',
   );
+  check((await page.getAttribute(ai('context-tab-web'), 'aria-selected')) === 'true', 'the research action should open on the tab "Web"');
   check((await searches()).length === 0, 'nothing should be researched before "Recherchieren"');
   const chatBefore = sent(await mock()).length;
   await mock('POST', {text: 'M4, Festigkeitsklasse 8.8: 2,5 Nm.', delay: 30});
@@ -823,6 +838,8 @@ export async function checkAssistant(browser, check) {
       (await page.textContent(`label:has(${ai('research-include')})`)).includes('1 Quelle'),
     'the result should be ticked to go along and name its sources',
   );
+  check((await page.textContent(ai('context-tab-web'))).includes('(Ergebnis)'), 'the tab "Web" should say that a result goes along');
+  await screenshot('assistent-kontext-web');
   const researchEntry = await page.locator(ai('log-entry')).first().textContent();
   check(
     researchEntry.includes('Recherche') && researchEntry.includes('web_search') && researchEntry.includes('1 Quelle'),

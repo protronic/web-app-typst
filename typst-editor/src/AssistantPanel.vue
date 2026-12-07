@@ -151,64 +151,6 @@
         <h2>Anfrage prüfen</h2>
         <p class="ai-place" data-ai="review-place">{{ place }}</p>
 
-        <fieldset v-if="draft.research" data-ai="research">
-          <legend>Recherche im Internet als Kontext</legend>
-          <label class="ai-research-query">
-            Suchanfrage
-            <textarea
-              ref="researchField"
-              v-model="draft.research.query"
-              class="ai-field"
-              data-ai="research-query"
-              rows="2"
-              placeholder="Wonach gesucht wird, zum Beispiel: Anzugsdrehmoment Schrauben M4 Festigkeitsklasse 8.8"
-              :readonly="draft.research.running"
-            />
-          </label>
-          <div class="ai-row">
-            <button
-              type="button"
-              class="ai-btn"
-              data-ai="research-start"
-              :disabled="draft.research.running || !draft.research.query.trim()"
-              @click="startResearch"
-            >
-              {{
-                draft.research.running
-                  ? 'Recherchiert …'
-                  : draft.research.text
-                    ? 'Neu recherchieren'
-                    : 'Recherchieren (sendet die Suchanfrage an Mistral)'
-              }}
-            </button>
-            <button v-if="draft.research.running" type="button" class="ai-btn" data-ai="research-abort" @click="abortResearch">
-              Abbrechen
-            </button>
-            <span v-if="draft.research.running" class="ai-muted" data-ai="searching">
-              Sucht im Internet<template v-if="draft.research.searches.at(-1)">: {{ draft.research.searches.at(-1) }}</template>
-            </span>
-          </div>
-          <template v-if="draft.research.text">
-            <label class="ai-check">
-              <input v-model="draft.research.include" type="checkbox" data-ai="research-include" :disabled="draft.research.running" />
-              <span>Ergebnis mitsenden ({{ draft.research.sources.length }} {{ draft.research.sources.length === 1 ? 'Quelle' : 'Quellen' }})</span>
-            </label>
-            <textarea
-              v-model="draft.research.text"
-              class="ai-field mono"
-              data-ai="research-text"
-              aria-label="Ergebnis der Recherche"
-              rows="8"
-              :readonly="draft.research.running"
-            />
-          </template>
-          <p class="ai-muted">
-            {{ researchPlace }} „Recherchieren“ schickt nur die Suchanfrage sofort an Mistral, nicht erst mit „Senden“;
-            die Suche berechnet Mistral zusätzlich. Das Ergebnis (Markdown mit Quellen) lässt sich hier bearbeiten und
-            geht angekreuzt mit „Senden“ an das gewählte Modell.
-          </p>
-        </fieldset>
-
         <label>
           Anweisung
           <textarea ref="instructionField" v-model="draft.instruction" class="ai-field" data-ai="instruction" rows="4" />
@@ -286,90 +228,183 @@
           <p class="ai-muted">Bilder gehen nur mit, wenn sie hier angekreuzt sind.</p>
         </fieldset>
 
-        <fieldset v-if="pickFile" data-ai="files">
-          <legend>Dateien aus OpenCloud als Kontext</legend>
-          <div v-for="(file, index) in draft.files" :key="index" class="ai-file" data-ai="file">
-            <label class="ai-check">
-              <input v-model="file.include" type="checkbox" :disabled="file.loading || !!file.error" />
-              <span>
-                {{ file.path || file.name }}
-                <template v-if="file.loading"> (wird gelesen …)</template>
-                <template v-else-if="file.error"> ({{ file.error }})</template>
-                <template v-else-if="file.read">
-                  (Text ausgelesen, {{ file.read.pages }} {{ file.read.pages === 1 ? 'Seite' : 'Seiten' }}<template
-                    v-if="file.read.images.length"
-                    >, {{ file.read.images.length }} {{ file.read.images.length === 1 ? 'Bild' : 'Bilder'
-                    }}{{ file.read.saved ? ' in bilder/' : '' }}</template
-                  >)
-                </template>
-                <template v-else-if="file.loaded"> ({{ FILE_KINDS[file.kind] }}, {{ Math.max(1, Math.round(file.loaded.bytes / 1024)) }} kB)</template>
-              </span>
-            </label>
-            <div v-if="canRead(file) || file.read" class="ai-row">
-              <button
-                v-if="canRead(file)"
-                type="button"
-                class="ai-btn"
-                data-ai="read-file"
-                title="Mistrals Dokumentendienst liest Text, Tabellen und Bilder aus der Datei; danach geht der Text mit statt der Datei"
-                :disabled="file.reading"
-                @click="readFile(file)"
-              >
-                {{ file.reading ? 'Wird ausgelesen …' : 'Text auslesen (sendet die Datei an Mistral)' }}
-              </button>
-              <button
-                v-if="file.read && file.read.images.length && !file.read.saved && saveImage"
-                type="button"
-                class="ai-btn"
-                data-ai="save-images"
-                title="Legt die Bilder der Datei in den Ordner bilder/ neben dem Dokument und trägt ihre Namen in den Text ein"
-                :disabled="file.reading"
-                @click="saveImages(file)"
-              >
-                {{ file.read.images.length === 1 ? 'Bild' : `${file.read.images.length} Bilder` }} nach bilder/ legen
-              </button>
-              <button v-if="file.read" type="button" class="ai-link" data-ai="unread-file" @click="unreadFile(file)">
-                Wieder als Anhang senden
-              </button>
-            </div>
-            <textarea
-              v-if="(file.kind === 'text' || file.kind === 'office' || file.read) && file.include && !file.loading && !file.error"
-              v-model="file.text"
-              class="ai-field mono"
-              data-ai="file-text"
-              :aria-label="`Inhalt von ${file.name}`"
-              rows="6"
-            />
-          </div>
-          <label v-if="draft.files.length" class="ai-file-mode">
-            Umgang mit den Dateien
-            <select
-              :value="draft.fileMode"
-              data-ai="file-mode"
-              title="Gibt vor, wie der Inhalt der Dateien übernommen wird"
-              @change="setFileMode(($event.target as HTMLSelectElement).value)"
+        <fieldset v-if="pickFile || draft.research" class="ai-context" data-ai="context-sources">
+          <legend>Kontext aus einer Datei oder dem Internet</legend>
+          <div v-if="pickFile && draft.research" class="ai-tabs" role="tablist" aria-label="Art des Kontexts">
+            <button
+              type="button"
+              role="tab"
+              class="ai-tab"
+              data-ai="context-tab-file"
+              :aria-selected="draft.contextTab === 'file'"
+              @click="draft.contextTab = 'file'"
             >
-              <option v-for="mode in FILE_MODES" :key="mode.id" :value="mode.id">{{ mode.label }}</option>
-            </select>
-            <textarea
-              v-if="draft.fileMode"
-              v-model="draft.fileModeText"
-              class="ai-field"
-              data-ai="file-mode-text"
-              aria-label="Vorgabe für die mitgesendeten Dateien"
-              rows="3"
-            />
-          </label>
-          <button type="button" class="ai-btn" data-ai="add-file" @click="addFile">Datei aus OpenCloud hinzufügen …</button>
-          <p class="ai-muted">
-            Öffnet den Dateidialog von OpenCloud. Die gewählte Datei wird in den Browser gelesen und geht nur angekreuzt
-            und erst mit „Senden“ mit: Text im Wortlaut (änderbar), Word- und OpenDocument-Dateien (docx, odt) mit ihrem
-            Text ohne Bilder und Formatierung, Bilder und PDF als Anhang. Ein PDF als Anhang liest nicht jedes Modell.
-            <template v-if="documentService">
-              „Text auslesen“ schickt ein PDF oder einen Scan sofort an Mistrals Dokumentendienst (EU), nicht erst mit
-              „Senden“, und holt den Text mit Überschriften und Tabellen; danach geht dieser Text mit statt der Datei.
+              Datei<template v-if="includedFiles"> ({{ includedFiles }})</template>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="ai-tab"
+              data-ai="context-tab-web"
+              :aria-selected="draft.contextTab === 'web'"
+              @click="draft.contextTab = 'web'"
+            >
+              Web<template v-if="draft.research.running"> (läuft …)</template
+              ><template v-else-if="draft.research.include && draft.research.text"> (Ergebnis)</template>
+            </button>
+          </div>
+          <div
+            v-if="pickFile"
+            v-show="!draft.research || draft.contextTab === 'file'"
+            class="ai-context-panel"
+            data-ai="files"
+            role="tabpanel"
+          >
+            <div v-for="(file, index) in draft.files" :key="index" class="ai-file" data-ai="file">
+              <label class="ai-check">
+                <input v-model="file.include" type="checkbox" :disabled="file.loading || !!file.error" />
+                <span>
+                  {{ file.path || file.name }}
+                  <template v-if="file.loading"> (wird gelesen …)</template>
+                  <template v-else-if="file.error"> ({{ file.error }})</template>
+                  <template v-else-if="file.read">
+                    (Text ausgelesen, {{ file.read.pages }} {{ file.read.pages === 1 ? 'Seite' : 'Seiten' }}<template
+                      v-if="file.read.images.length"
+                      >, {{ file.read.images.length }} {{ file.read.images.length === 1 ? 'Bild' : 'Bilder'
+                      }}{{ file.read.saved ? ' in bilder/' : '' }}</template
+                    >)
+                  </template>
+                  <template v-else-if="file.loaded"> ({{ FILE_KINDS[file.kind] }}, {{ Math.max(1, Math.round(file.loaded.bytes / 1024)) }} kB)</template>
+                </span>
+              </label>
+              <div v-if="canRead(file) || file.read" class="ai-row">
+                <button
+                  v-if="canRead(file)"
+                  type="button"
+                  class="ai-btn"
+                  data-ai="read-file"
+                  title="Mistrals Dokumentendienst liest Text, Tabellen und Bilder aus der Datei; danach geht der Text mit statt der Datei"
+                  :disabled="file.reading"
+                  @click="readFile(file)"
+                >
+                  {{ file.reading ? 'Wird ausgelesen …' : 'Text auslesen (sendet die Datei an Mistral)' }}
+                </button>
+                <button
+                  v-if="file.read && file.read.images.length && !file.read.saved && saveImage"
+                  type="button"
+                  class="ai-btn"
+                  data-ai="save-images"
+                  title="Legt die Bilder der Datei in den Ordner bilder/ neben dem Dokument und trägt ihre Namen in den Text ein"
+                  :disabled="file.reading"
+                  @click="saveImages(file)"
+                >
+                  {{ file.read.images.length === 1 ? 'Bild' : `${file.read.images.length} Bilder` }} nach bilder/ legen
+                </button>
+                <button v-if="file.read" type="button" class="ai-link" data-ai="unread-file" @click="unreadFile(file)">
+                  Wieder als Anhang senden
+                </button>
+              </div>
+              <textarea
+                v-if="(file.kind === 'text' || file.kind === 'office' || file.read) && file.include && !file.loading && !file.error"
+                v-model="file.text"
+                class="ai-field mono"
+                data-ai="file-text"
+                :aria-label="`Inhalt von ${file.name}`"
+                rows="6"
+              />
+            </div>
+            <label v-if="draft.files.length" class="ai-file-mode">
+              Umgang mit den Dateien
+              <select
+                :value="draft.fileMode"
+                data-ai="file-mode"
+                title="Gibt vor, wie der Inhalt der Dateien übernommen wird"
+                @change="setFileMode(($event.target as HTMLSelectElement).value)"
+              >
+                <option v-for="mode in FILE_MODES" :key="mode.id" :value="mode.id">{{ mode.label }}</option>
+              </select>
+              <textarea
+                v-if="draft.fileMode"
+                v-model="draft.fileModeText"
+                class="ai-field"
+                data-ai="file-mode-text"
+                aria-label="Vorgabe für die mitgesendeten Dateien"
+                rows="3"
+              />
+            </label>
+            <button type="button" class="ai-btn" data-ai="add-file" @click="addFile">Datei aus OpenCloud hinzufügen …</button>
+            <p class="ai-muted">
+              Öffnet den Dateidialog von OpenCloud. Die gewählte Datei wird in den Browser gelesen und geht nur angekreuzt
+              und erst mit „Senden“ mit: Text im Wortlaut (änderbar), Word- und OpenDocument-Dateien (docx, odt) mit ihrem
+              Text ohne Bilder und Formatierung, Bilder und PDF als Anhang. Ein PDF als Anhang liest nicht jedes Modell.
+              <template v-if="documentService">
+                „Text auslesen“ schickt ein PDF oder einen Scan sofort an Mistrals Dokumentendienst (EU), nicht erst mit
+                „Senden“, und holt den Text mit Überschriften und Tabellen; danach geht dieser Text mit statt der Datei.
+              </template>
+            </p>
+          </div>
+          <div
+            v-if="draft.research"
+            v-show="!pickFile || draft.contextTab === 'web'"
+            class="ai-context-panel"
+            data-ai="research"
+            role="tabpanel"
+          >
+            <label class="ai-research-query">
+              Suchanfrage
+              <textarea
+                ref="researchField"
+                v-model="draft.research.query"
+                class="ai-field"
+                data-ai="research-query"
+                rows="2"
+                placeholder="Wonach gesucht wird, zum Beispiel: Anzugsdrehmoment Schrauben M4 Festigkeitsklasse 8.8"
+                :readonly="draft.research.running"
+              />
+            </label>
+            <div class="ai-row">
+              <button
+                type="button"
+                class="ai-btn"
+                data-ai="research-start"
+                :disabled="draft.research.running || !draft.research.query.trim()"
+                @click="startResearch"
+              >
+                {{
+                  draft.research.running
+                    ? 'Recherchiert …'
+                    : draft.research.text
+                      ? 'Neu recherchieren'
+                      : 'Recherchieren (sendet die Suchanfrage an Mistral)'
+                }}
+              </button>
+              <button v-if="draft.research.running" type="button" class="ai-btn" data-ai="research-abort" @click="abortResearch">
+                Abbrechen
+              </button>
+              <span v-if="draft.research.running" class="ai-muted" data-ai="searching">
+                Sucht im Internet<template v-if="draft.research.searches.at(-1)">: {{ draft.research.searches.at(-1) }}</template>
+              </span>
+            </div>
+            <template v-if="draft.research.text">
+              <label class="ai-check">
+                <input v-model="draft.research.include" type="checkbox" data-ai="research-include" :disabled="draft.research.running" />
+                <span>Ergebnis mitsenden ({{ draft.research.sources.length }} {{ draft.research.sources.length === 1 ? 'Quelle' : 'Quellen' }})</span>
+              </label>
+              <textarea
+                v-model="draft.research.text"
+                class="ai-field mono"
+                data-ai="research-text"
+                aria-label="Ergebnis der Recherche"
+                rows="8"
+                :readonly="draft.research.running"
+              />
             </template>
-          </p>
+            <p class="ai-muted">
+              {{ researchPlace }} „Recherchieren“ schickt nur die Suchanfrage sofort an Mistral, nicht erst mit „Senden“;
+              die Suche berechnet Mistral zusätzlich. Das Ergebnis (Markdown mit Quellen) lässt sich hier bearbeiten und
+              geht angekreuzt mit „Senden“ an das gewählte Modell.
+            </p>
+          </div>
         </fieldset>
 
         <details>
@@ -623,6 +658,8 @@ type DraftResearch = {
 };
 type Draft = {
   research?: DraftResearch;
+  /** The tab of the context the dialog shows: a file from OpenCloud or research on the web. */
+  contextTab: 'file' | 'web';
   instruction: string;
   /** Kind of document (DOCUMENT_CONTEXTS) and its context text, editable. */
   documentKind: string;
@@ -683,6 +720,7 @@ function prepare(action?: QuickAction, picked?: PickedFile): void {
     research: props.webSearch
       ? {query: action?.search ? extra : '', text: '', include: false, running: false, searches: [], sources: []}
       : undefined,
+    contextTab: action?.search && props.webSearch ? 'web' : 'file',
     instruction: [action?.instruction, extra].filter(Boolean).join(kind === 'create' ? ' ' : '\n'),
     documentKind: documentKind.value,
     context: kindContext(documentKind.value),
@@ -1030,6 +1068,9 @@ watch(
     }
   },
 );
+
+/** The files that go along, for the label of the tab "Datei". */
+const includedFiles = computed(() => draft.value?.files.filter((file) => file.include && !file.error).length ?? 0);
 
 function cancelDraft(): void {
   abortResearch();
@@ -1419,8 +1460,47 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
-fieldset[data-ai='research'] > .ai-row,
-fieldset[data-ai='research'] > .ai-check {
+[data-ai='research'] > .ai-row,
+[data-ai='research'] > .ai-check {
+  flex: 0 0 100%;
+}
+
+.ai-tabs {
+  display: flex;
+  flex: 0 0 100%;
+  gap: 2px;
+  border-bottom: 1px solid var(--te-border);
+}
+
+.ai-tab {
+  margin-bottom: -1px;
+  padding: 4px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--te-radius) var(--te-radius) 0 0;
+  background: none;
+  color: var(--te-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ai-tab[aria-selected='true'] {
+  border-color: var(--te-border);
+  border-bottom-color: var(--te-bg);
+  background: var(--te-bg);
+  color: var(--te-text);
+  font-weight: 600;
+}
+
+.ai-context-panel {
+  display: flex;
+  flex: 0 0 100%;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.ai-context-panel > .ai-field,
+.ai-context-panel > .ai-muted {
   flex: 0 0 100%;
 }
 
@@ -1602,7 +1682,7 @@ ul.ai-warning,
 }
 
 fieldset[data-ai='diagnostics'] .ai-check,
-fieldset[data-ai='files'] .ai-check,
+[data-ai='files'] .ai-check,
 fieldset[data-ai='images'] .ai-check {
   flex: 0 0 100%;
   font-family: 'DejaVu Sans Mono', ui-monospace, monospace;
@@ -1623,7 +1703,7 @@ fieldset[data-ai='images'] .ai-check {
 }
 
 /* In the column of a file the line takes its own height, not that of the column. */
-fieldset[data-ai='files'] .ai-file > .ai-check {
+[data-ai='files'] .ai-file > .ai-check {
   flex: none;
 }
 </style>

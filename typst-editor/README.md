@@ -256,9 +256,13 @@ beim Klick hinaus, also vor „Senden“, genau einmal und steht im Protokoll de
 Sitzung (`src/documentService.ts`).
 
 **Im Internet recherchieren (Recherche als Kontext).** Bietet der Server den
-Dienst `web_search` an, hat der Prüfdialog den Abschnitt „Recherche im
-Internet als Kontext“, ähnlich wie „Text auslesen“ bei Dateien: ein Feld für
-die Suchanfrage und den Knopf „Recherchieren“. Der Knopf schickt nur die
+Dienst `web_search` an, hat der Abschnitt „Kontext aus einer Datei oder dem
+Internet“ des Prüfdialogs zwei Tabs: „Datei“ (Dateien aus OpenCloud, wie
+oben) und „Web“, ähnlich wie „Text auslesen“ bei Dateien: ein Feld für die
+Suchanfrage und den Knopf „Recherchieren“. Der Dialog beginnt bei „Datei“,
+die Schnellaktion „Im Internet recherchieren …“ bei „Web“; die Tabs nennen,
+was mitgeht („Datei (2)“, „Web (Ergebnis)“), und beides kann zusammen
+mitgehen. Der Knopf schickt nur die
 Suchanfrage sofort an Mistral, nicht erst mit „Senden“; Ausschnitt, Dateien
 und Anweisung gehen nicht zur Recherche. Es recherchiert das Suchmodell des
 Servers (`LLM_MISTRAL_SEARCH_MODEL`, Vorgabe `mistral-large-latest`), gleich
@@ -421,7 +425,7 @@ wie im Dialog gezeigt; eine Word-Datei mit ihrem Text und die Dokumentart mit
 zum Umfang aus; „Text auslesen“ (ein Aufruf beim Klick, im Format von Mistral
 und mit Token; danach geht der Text mit statt der Datei; Bilder nach
 `bilder/`; ein Scan als Bild; ohne den Dienst `ocr` kein Knopf); die
-Recherche (nichts vor dem Klick, nur die Suchanfrage geht hin, Suchbegriff
+Recherche (Tabs „Datei“ und „Web“, nichts vor dem Klick, nur die Suchanfrage geht hin, Suchbegriff
 während der Recherche, Ergebnis als Markdown mit Quellen, bearbeitet und
 angekreuzt als `<recherche>` im Chat, abgewählt nicht, Abbrechen, Fehlermeldung
 im Dialog, Quellen unter der Antwort, ohne den Dienst `web_search` kein
