@@ -398,6 +398,40 @@
                 rows="8"
                 :readonly="draft.research.running"
               />
+              <div
+                v-if="!draft.research.running && saveImage && webImages && (researchLinks.length || draft.research.images.length)"
+                class="ai-research-images"
+                data-ai="research-images"
+              >
+                <div v-if="researchLinks.length" class="ai-row">
+                  <button
+                    type="button"
+                    class="ai-btn"
+                    data-ai="research-save-images"
+                    :disabled="draft.research.savingImages"
+                    title="Lädt die Bilder, die das Ergebnis nennt, über den Server, legt sie in den Ordner bilder/ neben dem Dokument und trägt ihre Namen in das Ergebnis ein"
+                    @click="saveResearchImages"
+                  >
+                    {{
+                      draft.research.savingImages
+                        ? 'Lädt Bilder …'
+                        : `${researchLinks.length === 1 ? 'Bild' : `${researchLinks.length} Bilder`} nach bilder/ legen`
+                    }}
+                  </button>
+                  <span class="ai-muted">aus dem Internet: Nutzungsrechte bei der Quelle prüfen</span>
+                </div>
+                <ul v-if="draft.research.images.length" class="ai-image-list" data-ai="research-image-list">
+                  <li v-for="image in draft.research.images" :key="image.url" :data-state="image.state">
+                    <img v-if="image.preview" :src="image.preview" alt="" />
+                    <span>
+                      {{ image.alt || hostOf(image.url) }}:
+                      <template v-if="image.state === 'loading'">wird geladen …</template>
+                      <template v-else-if="image.state === 'saved'">bilder/{{ image.name }}</template>
+                      <template v-else>nicht übernommen ({{ image.note }}), bleibt als Adresse im Ergebnis</template>
+                    </span>
+                  </li>
+                </ul>
+              </div>
             </template>
             <p class="ai-muted">
               {{ researchPlace }} „Recherchieren“ schickt nur die Suchanfrage sofort an Mistral, nicht erst mit „Senden“;
@@ -476,7 +510,15 @@ import {
 } from './assistant';
 import {type DocumentImage, documentRequest, readDocument} from './documentService';
 import {describeMistralError, type OfferedModel} from './mistral';
-import {buildResearchRequest, researchMarkdown, searchRequestBody, sendSearchRequest} from './webSearch';
+import {
+  buildResearchRequest,
+  fetchWebImage,
+  researchMarkdown,
+  searchRequestBody,
+  sendSearchRequest,
+  webImageExtension,
+  webImagesIn,
+} from './webSearch';
 import {downscaleImage, safeFileName} from './images';
 import type {PickedFile} from './ocContext';
 import {officeText} from './officeText';
@@ -516,6 +558,8 @@ const props = defineProps<{
   saveImage?: (name: string, data: ArrayBuffer) => Promise<string>;
   /** The server offers web search: the review dialog can research on the web as context. */
   webSearch?: boolean;
+  /** The server fetches images the research names (service `web_images`), for bilder/. */
+  webImages?: boolean;
   /** Opens the review dialog for this action and file, once; answered with `started`. */
   start?: AssistantStart;
 }>();
@@ -655,6 +699,19 @@ type DraftResearch = {
   running: boolean;
   searches: string[];
   sources: Source[];
+  /** Images of the result fetched for bilder/: what became of each. */
+  images: ResearchImage[];
+  savingImages: boolean;
+};
+type ResearchImage = {
+  url: string;
+  alt: string;
+  state: 'loading' | 'saved' | 'failed';
+  /** Name in bilder/ once saved. */
+  name?: string;
+  note?: string;
+  /** Object URL for the thumbnail, revoked with the dialog. */
+  preview?: string;
 };
 type Draft = {
   research?: DraftResearch;
@@ -718,7 +775,16 @@ function prepare(action?: QuickAction, picked?: PickedFile): void {
   const extra = prompt.value.trim();
   draft.value = {
     research: props.webSearch
-      ? {query: action?.search ? extra : '', text: '', include: false, running: false, searches: [], sources: []}
+      ? {
+          query: action?.search ? extra : '',
+          text: '',
+          include: false,
+          running: false,
+          searches: [],
+          sources: [],
+          images: [],
+          savingImages: false,
+        }
       : undefined,
     contextTab: action?.search && props.webSearch ? 'web' : 'file',
     instruction: [action?.instruction, extra].filter(Boolean).join(kind === 'create' ? ' ' : '\n'),
@@ -910,6 +976,7 @@ async function startResearch(): Promise<void> {
   research.text = '';
   research.searches = [];
   research.sources = [];
+  dropResearchImages(research);
   current.error = '';
   const handle = sendSearchRequest(
     request,
@@ -942,6 +1009,67 @@ async function startResearch(): Promise<void> {
     if (running.aborted) entry.outcome = 'abgebrochen';
     research.running = false;
     if (researching === running) researching = undefined;
+  }
+}
+
+/** Images (web addresses) the result names and that are not in bilder/ yet. */
+const researchLinks = computed(() => {
+  const research = draft.value?.research;
+  return research && !research.running ? webImagesIn(research.text) : [];
+});
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+function dropResearchImages(research: DraftResearch): void {
+  for (const image of research.images) if (image.preview) URL.revokeObjectURL(image.preview);
+  research.images = [];
+}
+
+/**
+ * Fetches the images the result names through the server (the browser may
+ * not read other sites), puts them into bilder/ and writes their names into
+ * the result, like "Bilder nach bilder/ legen" for a file that was read.
+ * An image that cannot be had stays as its address; the model makes a
+ * placeholder of it. One request per image, on the click, listed in the log.
+ */
+async function saveResearchImages(): Promise<void> {
+  const current = draft.value;
+  const research = current?.research;
+  if (!current || !research || !props.saveImage || research.running || research.savingImages) return;
+  const links = webImagesIn(research.text);
+  if (!links.length) return;
+  research.savingImages = true;
+  current.error = '';
+  const stem = research.query.trim().split(/\s+/).slice(0, 4).join('-').slice(0, 40) || 'recherche';
+  try {
+    for (const link of links) {
+      const previous = research.images.findIndex((image) => image.url === link.url);
+      if (previous >= 0) research.images.splice(previous, 1);
+      research.images.push({url: link.url, alt: link.alt, state: 'loading'});
+      const image = research.images.at(-1)!;
+      const entry = record('Bild aus dem Internet', {url: link.url});
+      try {
+        const fetched = await fetchWebImage(link.url);
+        const index = research.images.filter((other) => other.state === 'saved').length + 1;
+        image.name = await props.saveImage(safeFileName(`${stem}-${index}`, webImageExtension(fetched.mediaType)), fetched.data);
+        image.preview = URL.createObjectURL(new Blob([fetched.data], {type: fetched.mediaType}));
+        image.state = 'saved';
+        entry.outcome = `bilder/${image.name}, ${Math.round(fetched.data.byteLength / 1024)} kB`;
+        research.text = research.text.split(`](${link.url})`).join(`](bilder/${image.name})`);
+      } catch (err) {
+        image.state = 'failed';
+        image.note = err instanceof Error ? err.message : String(err);
+        entry.outcome = `Fehler: ${image.note}`;
+      }
+    }
+  } finally {
+    research.savingImages = false;
   }
 }
 
@@ -1053,7 +1181,8 @@ const canSend = computed(
     !!draft.value.instruction.trim() &&
     !draft.value.images.some((image) => image.loading) &&
     !draft.value.files.some((file) => file.loading || file.reading) &&
-    !draft.value.research?.running,
+    !draft.value.research?.running &&
+    !draft.value.research?.savingImages,
 );
 
 // The images offered are those the excerpt names, also after it was edited.
@@ -1074,6 +1203,7 @@ const includedFiles = computed(() => draft.value?.files.filter((file) => file.in
 
 function cancelDraft(): void {
   abortResearch();
+  if (draft.value?.research) dropResearchImages(draft.value.research);
   draft.value = null;
 }
 
@@ -1250,6 +1380,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  if (draft.value?.research) dropResearchImages(draft.value.research);
   const running = run.value;
   if (running) {
     running.aborted = true;
@@ -1460,6 +1591,35 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
+.ai-research-images {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ai-image-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+.ai-image-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+.ai-image-list li[data-state='failed'] {
+  color: var(--te-muted);
+}
+.ai-image-list img {
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border: 1px solid var(--te-border);
+  border-radius: 3px;
+  flex: none;
+}
 [data-ai='research'] > .ai-row,
 [data-ai='research'] > .ai-check {
   flex: 0 0 100%;

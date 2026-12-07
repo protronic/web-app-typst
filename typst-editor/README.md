@@ -277,6 +277,24 @@ die Quellen der mitgesendeten Recherche. Die Schnellaktion „Im Internet
 recherchieren …“ öffnet den Dialog mit dem Text des Eingabefelds als
 Suchanfrage. Mistral berechnet die Suchen zusätzlich.
 
+**Bilder aus der Recherche.** Wie „Bilder nach bilder/ legen“ bei einer
+ausgelesenen Datei: Die Vorgabe der Recherche bittet um höchstens drei
+passende Bilder aus den Quellen als `![Beschreibung](https://…)`. Nennt das
+Ergebnis solche Bilder und bietet der Server den Dienst `web_images` an, legt
+der Knopf „2 Bilder nach bilder/ legen“ sie neben das Dokument
+(`<Suchanfrage>-1.png` …) und schreibt ihre Namen in das Ergebnis, so dass
+ein Vorschlag sie mit `image("bilder/…")` einbinden kann. Mistrals Websuche
+liefert selbst keine Bilder, nur Links: Die Adressen schreibt das Modell, und
+nicht jede führt zu einem Bild. Der Browser darf fremde Seiten nicht lesen;
+deshalb holt `mistral-services` jedes Bild einzeln beim Klick
+(`POST <aiUrl>/mistral/v1/web_image` mit `{"url": …}`): nur öffentliche
+Adressen auf Port 80/443, nur PNG, JPEG, GIF und WebP, höchstens 15 MB, und
+eine Seite statt eines Bildes liefert ihr Vorschaubild (`og:image`). Der
+Dialog zeigt jedes geholte Bild klein und nennt den Grund, wenn eines nicht
+übernommen wurde; es bleibt dann als Adresse im Ergebnis, und das Modell
+setzt dafür einen Platzhalter. Jeder Abruf steht im Protokoll. Die
+Nutzungsrechte eines Bildes aus dem Internet sind bei der Quelle zu prüfen.
+
 Die Recherche geht an `POST <aiUrl>/mistral/v1/conversations`
 (Conversations-API mit dem Werkzeug `web_search`, Funktion
 `betaConversationsStartStream` des SDK) mit einer eigenen Vorgabe
@@ -288,7 +306,8 @@ Werkzeuge und Denkstufe selbst und lässt bei Mistral nichts speichern
 **Datenfluss.**
 
 1. Beim Öffnen des Editors fragt er einmal `GET <aiUrl>/mistral/v1/services`,
-   welche Dienste der Server anbietet (`chat`, `ocr`, `web_search`) und
+   welche Dienste der Server anbietet (`chat`, `ocr`, `web_search`,
+   `web_images`) und
    welche Modelle (`model`, `models`, `search_model`). Das ist der einzige
    Abruf ohne Klick; er enthält nichts
    aus dem Dokument.
@@ -429,7 +448,9 @@ Recherche (Tabs „Datei“ und „Web“, nichts vor dem Klick, nur die Suchanf
 während der Recherche, Ergebnis als Markdown mit Quellen, bearbeitet und
 angekreuzt als `<recherche>` im Chat, abgewählt nicht, Abbrechen, Fehlermeldung
 im Dialog, Quellen unter der Antwort, ohne den Dienst `web_search` kein
-Abschnitt und keine Schnellaktion); das
+Abschnitt und keine Schnellaktion; Bilder des Ergebnisses erst beim Klick über
+den Server geholt, nach `bilder/` gelegt und im Ergebnis umbenannt, ein
+fehlendes mit Grund und als Adresse belassen); das
 Protokoll, die gemerkte Dokumentart und kein Assistent ohne den Dienst
 `chat`; die Modellauswahl (kein Feld ohne Liste, das erste Modell vorgewählt,
 das gewählte im Chat, die Recherche ohne Modellwahl, gemerkt, Rückfall bei

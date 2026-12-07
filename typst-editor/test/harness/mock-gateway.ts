@@ -7,16 +7,18 @@ import type {Plugin} from 'vite';
  * page. Everything is below `/llm/mistral`, in Mistral's own format:
  * `GET /v1/services` (what is offered and the name of the chat model),
  * `POST /v1/chat/completions` (streamed as server-sent events),
- * `POST /v1/ocr` (the document service) and `POST /v1/conversations` (the
- * conversations API with web search, as server-sent events). No real model
- * is called.
+ * `POST /v1/ocr` (the document service), `POST /v1/conversations` (the
+ * conversations API with web search, as server-sent events) and
+ * `POST /v1/web_image` (an image the research names: a PNG for every
+ * address on example.org but …/fehlt…, which the "site" answers with 404).
+ * No real model is called and nothing is fetched from the web.
  *
  * The test steers it through `/llm/__mock`: POST sets how the next requests
  * are answered, GET returns what arrived (headers, body, whether the client
  * cut the connection), DELETE resets both.
  */
 type Behaviour = {
-  /** What the server offers: `chat`, `ocr`, `web_search`. */
+  /** What the server offers: `chat`, `ocr`, `web_search`, `web_images`. */
   services: string[];
   /** The chat model the server uses, whatever a request names. */
   model: string;
@@ -49,7 +51,7 @@ type Entry = {
 
 const TOKEN = 'harness-token';
 const defaults = (): Behaviour => ({
-  services: ['chat', 'ocr', 'web_search'],
+  services: ['chat', 'ocr', 'web_search', 'web_images'],
   model: 'mistral-large-latest',
   models: [],
   searchModel: '',
@@ -63,6 +65,9 @@ const defaults = (): Behaviour => ({
 // What Mistral's OCR answers for a document of two pages with one image
 // (8 x 6 pixels, JPEG): Markdown per page, images named by their id.
 const OCR_IMAGE = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAGAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDlqKKK7zyj/9k=';
+// The image every address of the research gets (12 x 8 pixels, PNG).
+const WEB_IMAGE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAwAAAAICAIAAABChommAAAAFUlEQVR4nGM8YaPBQAgwEVQx7BUBAGOfATxGHHCNAAAAAElFTkSuQmCC', 'base64');
+
 const OCR_PAGES = [
   {
     index: 0,
@@ -174,6 +179,17 @@ export function mockGateway(base = '/llm'): Plugin {
       if (!offered('web_search')) return refuse(404, 'web_search is not offered');
       if (behaviour.status) return refuse(behaviour.status, `mock status ${behaviour.status}`);
       return converse(res, entry);
+    }
+    if (route === 'POST /mistral/v1/web_image') {
+      if (!offered('web_images')) return refuse(404, 'web_images is not offered');
+      const url = String((entry.body as {url?: unknown} | null)?.url ?? '');
+      if (!/^https:\/\/example\.org\//.test(url)) return refuse(403, `${url} is not a public address`);
+      if (url.includes('fehlt')) return refuse(502, 'example.org answers with status 404');
+      entry.completed = true;
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'image/png');
+      res.end(WEB_IMAGE);
+      return;
     }
     return refuse(404, 'not found');
   }

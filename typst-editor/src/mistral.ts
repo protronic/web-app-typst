@@ -62,6 +62,22 @@ export function mistralClient(): MistralCore {
   return new MistralCore({serverURL: config.base, apiKey: config.accessToken() ?? ''});
 }
 
+/**
+ * A request to the Mistral services outside Mistral's SDK (an endpoint of
+ * this server, not of Mistral): POST with a JSON body and the user's token.
+ */
+export async function postService(path: string, body: object, signal?: AbortSignal): Promise<Response> {
+  if (!config) throw new Error('Der Assistent ist nicht eingerichtet.');
+  const token = config.accessToken();
+  return fetch(`${config.base}${path}`, {
+    method: 'POST',
+    credentials: 'omit',
+    headers: {'Content-Type': 'application/json', ...(token ? {Authorization: `Bearer ${token}`} : {})},
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
 export type MistralService = 'chat' | 'ocr' | 'web_search';
 /** A chat model the server lets a request pick, with the reasoning effort it sets for it ("" for none). */
 export type OfferedModel = {id: string; effort: string};

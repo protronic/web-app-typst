@@ -416,6 +416,7 @@
         :document-service="assistantServices.includes('ocr')"
         :save-image="canUploadImages ? storeAssistantImage : undefined"
         :web-search="assistantServices.includes('web_search')"
+        :web-images="assistantServices.includes('web_images')"
         :start="assistantStart"
         @started="assistantStart = undefined"
         @close="assistantOpen = false"

@@ -885,6 +885,64 @@ export async function checkAssistant(browser, check) {
   await page.waitForFunction((selector) => !document.querySelector(selector)?.disabled, ai('research-include'));
   await page.uncheck(ai('research-include'));
   check(!(await shownMessage()).includes('<recherche>'), 'an unticked result should not go along');
+  // Images the result names: fetched through the server only on the click,
+  // put into bilder/ and their names written into the result; one that cannot
+  // be had stays as its address and says why.
+  const imageCalls = async () => (await mock()).log.filter((entry) => entry.path === '/mistral/v1/web_image');
+  await page.fill(ai('research-query'), 'Schraube M4 Maße');
+  await mock('POST', {
+    text: 'Schraube M4 [Norm](https://example.org/din)\n\n![Schraube M4](https://example.org/bilder/schraube.png) [Quelle](https://example.org/din)\n![Maßbild](https://example.org/fehlt.png)',
+    delay: 5,
+  });
+  await page.click(ai('research-start'));
+  await page.waitForSelector(ai('research-save-images'), {timeout: 30000});
+  check(
+    (await page.textContent(ai('research-save-images'))).includes('2 Bilder nach bilder/ legen') &&
+      (await page.textContent(ai('research-images'))).includes('Nutzungsrechte'),
+    'the images of the result should be offered for bilder/, with a note on the rights',
+  );
+  check((await imageCalls()).length === 0, 'no image should be fetched before the click');
+  const uploadsBeforeWeb = await page.evaluate(() => window.__harness.uploads.length);
+  await page.click(ai('research-save-images'));
+  await page.waitForFunction(
+    (selector) =>
+      document.querySelectorAll(`${selector} li`).length === 2 &&
+      !document.querySelector(`${selector} li[data-state="loading"]`),
+    ai('research-image-list'),
+    {timeout: 15000},
+  );
+  const webStored = await page.evaluate((from) => window.__harness.uploads.slice(from), uploadsBeforeWeb);
+  const imageText = await page.inputValue(ai('research-text'));
+  const imageList = (await page.textContent(ai('research-image-list'))).replace(/\s+/g, ' ');
+  const fetchedImages = await imageCalls();
+  check(
+    webStored.length === 1 && webStored[0].path === '/bilder/Schraube-M4-Maße-1.png' && webStored[0].size > 50,
+    `the image should be stored in bilder/, got ${JSON.stringify(webStored)}`,
+  );
+  check(
+    imageText.includes('![Schraube M4](bilder/Schraube-M4-Maße-1.png) [Quelle](https://example.org/din)') &&
+      imageText.includes('![Maßbild](https://example.org/fehlt.png)'),
+    `the result should name the stored image and keep the address of the other, got ${JSON.stringify(imageText)}`,
+  );
+  check(
+    imageList.includes('Schraube M4: bilder/Schraube-M4-Maße-1.png') &&
+      imageList.includes('die Seite antwortet mit Status 404') &&
+      (await page.locator(`${ai('research-image-list')} img`).count()) === 1,
+    `the list should show the stored image with a thumbnail and why the other failed, got "${imageList}"`,
+  );
+  check(
+    fetchedImages.length === 2 &&
+      fetchedImages.every((call) => call.authorization === 'Bearer harness-token') &&
+      fetchedImages.map((call) => call.body.url).join() === 'https://example.org/bilder/schraube.png,https://example.org/fehlt.png',
+    `each image should be fetched once through the server, with the token, got ${JSON.stringify(fetchedImages).slice(0, 300)}`,
+  );
+  check(
+    (await page.textContent(ai('research-save-images'))).includes('Bild nach bilder/ legen'),
+    'the image that failed should be offered again',
+  );
+  check((await page.locator(ai('log-entry')).first().textContent()).includes('Bild aus dem Internet'), 'the log should list the fetched images');
+  check((await shownMessage()).includes('bilder/Schraube-M4-Maße-1.png'), 'the request should carry the result with the stored image');
+  await screenshot('assistent-recherche-bilder');
   // "Abbrechen" during the research cuts the connection and drops the partial result; the dialog stays.
   await mock('POST', {text: 'x'.repeat(600), delay: 60});
   await page.click(ai('research-start'));
