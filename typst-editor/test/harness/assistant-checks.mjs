@@ -134,6 +134,10 @@ export async function checkAssistant(browser, check) {
     place.includes('Mistral (EU)') && place.includes('Modell: mistral-large-latest'),
     `the panel should say where the data goes and name the model of the server, got "${place}"`,
   );
+  check(
+    (await page.locator(ai('model')).count()) === 0,
+    'a server that lists no models to pick should get no choice of model',
+  );
   // The tests and the panel address a quick action by its id.
   const actionIds = await page.$$eval('[data-action]', (buttons) => buttons.map((button) => button.dataset.action));
   check(new Set(actionIds).size === actionIds.length, `quick actions should have distinct ids, got ${actionIds}`);
@@ -1072,6 +1076,104 @@ export async function checkAssistant(browser, check) {
       'datei-uebertragen',
     'the quick action should follow "Datei nach Typst umwandeln"',
   );
+
+  // A17. A server that lists models to pick: the panel offers them, the
+  // server's first is the default, the request names the picked one (in
+  // chat and web search alike), and the choice is remembered in the browser.
+  await mock('DELETE');
+  await mock('POST', {
+    model: 'zai-glm-5-4',
+    models: [
+      {id: 'zai-glm-5-4', effort: 'max'},
+      {id: 'mistral-large-latest', effort: 'high'},
+    ],
+  });
+  await page.evaluate(() => window.localStorage.removeItem('typst-editor.aiModel'));
+  await openEditor('?aiUrl=/llm');
+  await page.click('button[aria-label="Assistent"]');
+  await page.waitForSelector('.ai-panel');
+  const offeredModels = await page.$$eval(`${ai('model')} option`, (options) => options.map((option) => option.textContent.trim()));
+  check(
+    offeredModels.join(' | ') === 'zai-glm-5-4 (Denkaufwand max) | mistral-large-latest (Denkaufwand high)',
+    `the panel should offer the models of the server, got ${offeredModels.join(' | ')}`,
+  );
+  check(
+    (await page.inputValue(ai('model'))) === 'zai-glm-5-4' &&
+      (await page.textContent(ai('place'))).includes('Modell: zai-glm-5-4 (Denkaufwand max)'),
+    `the first model should be the default and named in the place line, got "${await page.textContent(ai('place'))}"`,
+  );
+  await screenshot('assistent-modellauswahl');
+  await page.fill(ai('prompt'), '');
+  await review('korrigieren');
+  check(JSON.parse(await page.textContent(ai('request'))).model === 'zai-glm-5-4', 'the request should name the default model');
+  await page.click(ai('cancel'));
+  await page.selectOption(ai('model'), 'mistral-large-latest');
+  check(
+    (await page.textContent(ai('place'))).includes('Modell: mistral-large-latest (Denkaufwand high)'),
+    'the place line should follow the choice',
+  );
+  await review('korrigieren');
+  check(
+    (await page.textContent(ai('review-place'))).includes('mistral-large-latest') &&
+      JSON.parse(await page.textContent(ai('request'))).model === 'mistral-large-latest',
+    'the dialog and the request should name the picked model',
+  );
+  await mock('POST', {text: 'Gern.\n<vorschlag>\nKorrigiert.\n</vorschlag>'});
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('apply'), {timeout: 30000});
+  check(sent(await mock()).at(-1)?.body.model === 'mistral-large-latest', 'the picked model should go to the server');
+  await page.click(ai('discard'));
+  // With web search the request names the picked model too.
+  await page.fill(ai('prompt'), 'Anzugsdrehmoment für Schrauben M4');
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.click('[data-action="recherche"]');
+  await page.waitForSelector(ai('review'));
+  check(
+    JSON.parse(await page.textContent(ai('request'))).model === 'mistral-large-latest',
+    'the search request should name the picked model',
+  );
+  await page.click(ai('cancel'));
+  // Loaded again, the choice is still there; a model the server no longer
+  // lists falls back to its default, and a fixed search model is named.
+  await openEditor('?aiUrl=/llm');
+  await page.click('button[aria-label="Assistent"]');
+  await page.waitForSelector('.ai-panel');
+  check((await page.inputValue(ai('model'))) === 'mistral-large-latest', 'the choice of model should be remembered');
+  await mock('POST', {
+    models: [
+      {id: 'zai-glm-5-4', effort: 'max'},
+      {id: 'deepseek-v4-1-flash-1017', effort: ''},
+    ],
+    searchModel: 'mistral-large-latest',
+  });
+  await openEditor('?aiUrl=/llm');
+  await page.click('button[aria-label="Assistent"]');
+  await page.waitForSelector('.ai-panel');
+  check(
+    (await page.inputValue(ai('model'))) === 'zai-glm-5-4' &&
+      (await page.$$eval(`${ai('model')} option`, (options) => options.map((option) => option.textContent.trim()))).includes(
+        'deepseek-v4-1-flash-1017',
+      ),
+    'a remembered model the server no longer lists should give way to the default; a model without effort is named plainly',
+  );
+  await page.fill(ai('prompt'), 'Anzugsdrehmoment für Schrauben M4');
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.click('[data-action="recherche"]');
+  await page.waitForSelector(ai('review'));
+  check(
+    (await page.textContent(ai('review-place'))).includes('Modell: mistral-large-latest'),
+    `with a fixed search model the dialog should name it, got "${await page.textContent(ai('review-place'))}"`,
+  );
+  await page.click(ai('search'));
+  check(
+    (await page.textContent(ai('review-place'))).includes('Modell: zai-glm-5-4'),
+    'without web search the dialog should name the picked model again',
+  );
+  await page.click(ai('cancel'));
+  const modelErrors = await page.evaluate(() => window.__harness.errors);
+  check(modelErrors.length === 0, `page errors with a choice of model: ${modelErrors.join(' | ')}`);
 
   await mock('DELETE');
   await context.close();
