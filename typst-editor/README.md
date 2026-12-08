@@ -256,9 +256,9 @@ beim Klick hinaus, also vor „Senden“, genau einmal und steht im Protokoll de
 Sitzung (`src/documentService.ts`).
 
 **Im Internet recherchieren (Recherche als Kontext).** Bietet der Server den
-Dienst `web_search` an, hat der Abschnitt „Kontext aus einer Datei oder dem
-Internet“ des Prüfdialogs zwei Tabs: „Datei“ (Dateien aus OpenCloud, wie
-oben) und „Web“, ähnlich wie „Text auslesen“ bei Dateien: ein Feld für die
+Dienst `web_search` an, hat der Abschnitt „Kontext und Formatierung“ des
+Prüfdialogs neben „Datei“ (Dateien aus OpenCloud, wie oben), „Screenshot“
+und „Formatierung“ (siehe unten) den Tab „Web“, ähnlich wie „Text auslesen“ bei Dateien: ein Feld für die
 Suchanfrage und den Knopf „Recherchieren“. Der Dialog beginnt bei „Datei“,
 die Schnellaktion „Im Internet recherchieren …“ bei „Web“; die Tabs nennen,
 was mitgeht („Datei (2)“, „Web (Ergebnis)“), und beides kann zusammen
@@ -294,6 +294,31 @@ Dialog zeigt jedes geholte Bild klein und nennt den Grund, wenn eines nicht
 übernommen wurde; es bleibt dann als Adresse im Ergebnis, und das Modell
 setzt dafür einen Platzhalter. Jeder Abruf steht im Protokoll. Die
 Nutzungsrechte eines Bildes aus dem Internet sind bei der Quelle zu prüfen.
+
+**Screenshots als Kontext.** Der Tab „Screenshot“ nimmt Bilder auf, die nicht
+in OpenCloud liegen: Strg+V irgendwo im Prüfdialog fügt ein Bild aus der
+Zwischenablage ein (in ein Textfeld eingefügt bleibt Text mit Bild, etwa aus
+Word, Text), ein Bild lässt sich auf das Feld ziehen, „Aus der Zwischenablage“
+liest sie auf Knopfdruck, und „Bildschirm aufnehmen …“ nimmt über den Dialog
+des Browsers ein einzelnes Bild eines Bildschirms, Fensters oder Tabs auf und
+beendet die Aufnahme sofort. Jeder Screenshot bleibt im Browser, wird wie ein
+Bild aus OpenCloud verkleinert und geht nur angekreuzt und erst mit „Senden“
+mit, im Request direkt nach seinem Namen („Screenshot 1:“). Zu jedem wählt der
+Dialog, wozu er dient: „Inhalt übernehmen“ (was darauf steht, wird übernommen)
+oder „Vorbild für die Formatierung“ (Aufbau und Gestaltung werden mit Typst
+und den Bausteinen der Vorlage nachgebildet, sein Text nicht). „Nach bilder/
+legen“ speichert ihn in voller Größe sofort als `bilder/screenshot-1.png`
+neben dem Dokument; der Request nennt den Namen, und der Vorschlag kann ihn mit
+`image()` einbinden. Ein Hinweis erinnert daran, dass ein Screenshot
+mitgeht.
+
+**Formatierungswünsche.** Der Tab „Formatierung“ hat ein Textfeld für Wünsche
+an das Aussehen des Ergebnisses und Knöpfe für häufige Wünsche
+(„Stichpunkte“, „Nummerierte Schritte“, „Tabelle“, „Kurz und knapp“,
+„Begriffe fett“, „Wie im Screenshot“), die eine Zeile hinzufügen oder wieder
+herausnehmen. Die Wünsche gehen als Block „Formatierungswünsche“ mit und
+gelten laut Systemvorgabe wie die Anweisung; jeder neue Dialog beginnt ohne
+sie, „Nachbessern“ behält sie.
 
 Die Recherche geht an `POST <aiUrl>/mistral/v1/conversations`
 (Conversations-API mit dem Werkzeug `web_search`, Funktion
@@ -450,7 +475,13 @@ angekreuzt als `<recherche>` im Chat, abgewählt nicht, Abbrechen, Fehlermeldung
 im Dialog, Quellen unter der Antwort, ohne den Dienst `web_search` kein
 Abschnitt und keine Schnellaktion; Bilder des Ergebnisses erst beim Klick über
 den Server geholt, nach `bilder/` gelegt und im Ergebnis umbenannt, ein
-fehlendes mit Grund und als Adresse belassen); das
+fehlendes mit Grund und als Adresse belassen); Screenshots (Strg+V im Dialog,
+Text mit Bild in einem Textfeld bleibt Text, Ziehen, Aufnahme des Bildschirms
+mit beendeter Aufnahme, Name vor dem Bild im Request, „Inhalt“ oder „Vorbild
+für die Formatierung“, nach `bilder/` gelegt und im Request genannt, abgewählt
+nicht, Entfernen) und Formatierungswünsche (Knöpfe fügen Zeilen hinzu und
+nehmen sie heraus, eigener Text bleibt, Block im Request, „Senden“ schickt
+genau das Gezeigte, ein neuer Dialog beginnt leer); das
 Protokoll, die gemerkte Dokumentart und kein Assistent ohne den Dienst
 `chat`; die Modellauswahl (kein Feld ohne Liste, das erste Modell vorgewählt,
 das gewählte im Chat, die Recherche ohne Modellwahl, gemerkt, Rückfall bei

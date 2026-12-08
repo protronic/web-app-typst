@@ -147,7 +147,14 @@
     </details>
 
     <div v-if="draft" class="ai-backdrop" @pointerdown.self="cancelDraft" @keydown.esc="cancelDraft">
-      <form class="ai-dialog" role="dialog" aria-label="Anfrage prüfen" data-ai="review" @submit.prevent="send">
+      <form
+        class="ai-dialog"
+        role="dialog"
+        aria-label="Anfrage prüfen"
+        data-ai="review"
+        @submit.prevent="send"
+        @paste="pasteShot"
+      >
         <h2>Anfrage prüfen</h2>
         <p class="ai-place" data-ai="review-place">{{ place }}</p>
 
@@ -228,10 +235,11 @@
           <p class="ai-muted">Bilder gehen nur mit, wenn sie hier angekreuzt sind.</p>
         </fieldset>
 
-        <fieldset v-if="pickFile || draft.research" class="ai-context" data-ai="context-sources">
-          <legend>Kontext aus einer Datei oder dem Internet</legend>
-          <div v-if="pickFile && draft.research" class="ai-tabs" role="tablist" aria-label="Art des Kontexts">
+        <fieldset class="ai-context" data-ai="context-sources">
+          <legend>Kontext und Formatierung</legend>
+          <div class="ai-tabs" role="tablist" aria-label="Art des Kontexts">
             <button
+              v-if="pickFile"
               type="button"
               role="tab"
               class="ai-tab"
@@ -242,6 +250,7 @@
               Datei<template v-if="includedFiles"> ({{ includedFiles }})</template>
             </button>
             <button
+              v-if="draft.research"
               type="button"
               role="tab"
               class="ai-tab"
@@ -252,10 +261,30 @@
               Web<template v-if="draft.research.running"> (läuft …)</template
               ><template v-else-if="draft.research.include && draft.research.text"> (Ergebnis)</template>
             </button>
+            <button
+              type="button"
+              role="tab"
+              class="ai-tab"
+              data-ai="context-tab-shot"
+              :aria-selected="draft.contextTab === 'shot'"
+              @click="draft.contextTab = 'shot'"
+            >
+              Screenshot<template v-if="includedShots"> ({{ includedShots }})</template>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="ai-tab"
+              data-ai="context-tab-format"
+              :aria-selected="draft.contextTab === 'format'"
+              @click="draft.contextTab = 'format'"
+            >
+              Formatierung<template v-if="draft.formatting.trim()"> (Wünsche)</template>
+            </button>
           </div>
           <div
             v-if="pickFile"
-            v-show="!draft.research || draft.contextTab === 'file'"
+            v-show="draft.contextTab === 'file'"
             class="ai-context-panel"
             data-ai="files"
             role="tabpanel"
@@ -345,7 +374,7 @@
           </div>
           <div
             v-if="draft.research"
-            v-show="!pickFile || draft.contextTab === 'web'"
+            v-show="draft.contextTab === 'web'"
             class="ai-context-panel"
             data-ai="research"
             role="tabpanel"
@@ -439,6 +468,102 @@
               geht angekreuzt mit „Senden“ an das gewählte Modell.
             </p>
           </div>
+          <div v-show="draft.contextTab === 'shot'" class="ai-context-panel" data-ai="shots" role="tabpanel">
+            <div
+              class="ai-drop"
+              :class="{over: dropOver}"
+              data-ai="shot-drop"
+              tabindex="0"
+              @dragover.prevent="dropOver = true"
+              @dragleave="dropOver = false"
+              @drop.prevent="dropShot"
+            >
+              Strg+V fügt ein Bild aus der Zwischenablage ein, oder ein Bild hierher ziehen.
+            </div>
+            <div class="ai-row">
+              <button v-if="canReadClipboard" type="button" class="ai-btn" data-ai="shot-clipboard" @click="clipboardShot">
+                Aus der Zwischenablage
+              </button>
+              <button
+                v-if="canCapture"
+                type="button"
+                class="ai-btn"
+                data-ai="shot-capture"
+                title="Der Browser fragt, welcher Bildschirm, welches Fenster oder welcher Tab; aufgenommen wird ein einzelnes Bild"
+                :disabled="capturing"
+                @click="captureShot"
+              >
+                {{ capturing ? 'Nimmt auf …' : 'Bildschirm aufnehmen …' }}
+              </button>
+            </div>
+            <div v-for="shot in draft.shots" :key="shot.number" class="ai-shot" data-ai="shot" :data-use="shot.use">
+              <img :src="shot.preview" :alt="shot.name" />
+              <div class="ai-shot-body">
+                <label class="ai-check">
+                  <input v-model="shot.include" type="checkbox" :disabled="shot.loading || !!shot.error" />
+                  <span>
+                    {{ shot.name }}
+                    <template v-if="shot.loading"> (wird gelesen …)</template>
+                    <template v-else-if="shot.error"> ({{ shot.error }})</template>
+                    <template v-else-if="shot.loaded">
+                      ({{ shot.width }} × {{ shot.height }} Pixel, geht mit {{ Math.max(1, Math.round(shot.loaded.bytes / 1024)) }} kB)
+                    </template>
+                  </span>
+                </label>
+                <select v-model="shot.use" data-ai="shot-use" :aria-label="`Wozu ${shot.name} dient`" :disabled="!!shot.error">
+                  <option v-for="use in SCREENSHOT_USES" :key="use.id" :value="use.id">{{ use.label }}</option>
+                </select>
+                <div class="ai-row">
+                  <button
+                    v-if="saveImage && !shot.stored && !shot.error"
+                    type="button"
+                    class="ai-btn"
+                    data-ai="shot-save"
+                    title="Legt den Screenshot in voller Größe in den Ordner bilder/ neben dem Dokument, damit der Vorschlag ihn einbinden kann"
+                    :disabled="shot.saving || shot.loading"
+                    @click="saveShot(shot)"
+                  >
+                    {{ shot.saving ? 'Wird abgelegt …' : 'Nach bilder/ legen' }}
+                  </button>
+                  <span v-if="shot.stored" class="ai-muted" data-ai="shot-stored">liegt als bilder/{{ shot.stored }}</span>
+                  <button type="button" class="ai-link" data-ai="shot-remove" @click="removeShot(shot)">Entfernen</button>
+                </div>
+              </div>
+            </div>
+            <p class="ai-muted">
+              Screenshots bleiben im Browser und gehen nur angekreuzt und erst mit „Senden“ mit, verkleinert als Bild.
+              „Inhalt übernehmen“: Was darauf steht, wird übernommen. „Vorbild für die Formatierung“: Das Modell baut
+              Aufbau und Gestaltung nach, ohne den Text. „Nach bilder/ legen“ speichert ihn sofort im Space; dann kann der
+              Vorschlag ihn einbinden.
+            </p>
+          </div>
+          <div v-show="draft.contextTab === 'format'" class="ai-context-panel" data-ai="format" role="tabpanel">
+            <div class="ai-row ai-wishes">
+              <button
+                v-for="wish in FORMAT_WISHES"
+                :key="wish.id"
+                type="button"
+                class="ai-btn"
+                :data-wish="wish.id"
+                :aria-pressed="hasWish(wish.text)"
+                @click="toggleWish(wish.text)"
+              >
+                {{ wish.label }}
+              </button>
+            </div>
+            <textarea
+              v-model="draft.formatting"
+              class="ai-field"
+              data-ai="formatting"
+              aria-label="Formatierungswünsche"
+              rows="3"
+              placeholder="Wie das Ergebnis aussehen soll, zum Beispiel: Sicherheitshinweise als Warnkasten, Maße in einer Tabelle"
+            />
+            <p class="ai-muted">
+              Die Wünsche gehen mit „Senden“ mit und gelten wie die Anweisung. Die Knöpfe fügen eine Zeile hinzu oder
+              nehmen sie wieder heraus; der Text bleibt änderbar.
+            </p>
+          </div>
         </fieldset>
 
         <details>
@@ -490,6 +615,7 @@ import {
   extractProposal,
   FILE_MODES,
   findHints,
+  FORMAT_WISHES,
   imageMediaType,
   imagesIn,
   placeInfo,
@@ -502,6 +628,8 @@ import {
   type RunningRequest,
   type Scope,
   SCOPE_LABELS,
+  SCREENSHOT_USES,
+  type ScreenshotUse,
   type Source,
   sectionRange,
   sendRequest,
@@ -713,10 +841,34 @@ type ResearchImage = {
   /** Object URL for the thumbnail, revoked with the dialog. */
   preview?: string;
 };
+/** A screenshot pasted, dropped or taken in the dialog. */
+type DraftShot = {
+  /** Counts up within the dialog: "Screenshot 1", "Screenshot 2", ... */
+  number: number;
+  name: string;
+  use: ScreenshotUse;
+  include: boolean;
+  loading: boolean;
+  error: string;
+  /** Object URL for the thumbnail, revoked with the dialog. */
+  preview: string;
+  /** The image in full size, as PNG, JPEG, GIF or WebP; for bilder/. */
+  original: Blob;
+  width: number;
+  height: number;
+  /** As it goes along (scaled down where large). */
+  loaded?: AssistantImage;
+  saving: boolean;
+  /** Name in bilder/ once stored there. */
+  stored?: string;
+};
 type Draft = {
   research?: DraftResearch;
-  /** The tab of the context the dialog shows: a file from OpenCloud or research on the web. */
-  contextTab: 'file' | 'web';
+  /** The tab of the context the dialog shows: a file from OpenCloud, research on the web, screenshots or formatting wishes. */
+  contextTab: 'file' | 'web' | 'shot' | 'format';
+  shots: DraftShot[];
+  /** Formatting wishes, editable; they go along like the instruction. */
+  formatting: string;
   instruction: string;
   /** Kind of document (DOCUMENT_CONTEXTS) and its context text, editable. */
   documentKind: string;
@@ -786,7 +938,9 @@ function prepare(action?: QuickAction, picked?: PickedFile): void {
           savingImages: false,
         }
       : undefined,
-    contextTab: action?.search && props.webSearch ? 'web' : 'file',
+    contextTab: action?.search && props.webSearch ? 'web' : props.pickFile ? 'file' : 'shot',
+    shots: [],
+    formatting: '',
     instruction: [action?.instruction, extra].filter(Boolean).join(kind === 'create' ? ' ' : '\n'),
     documentKind: documentKind.value,
     context: kindContext(documentKind.value),
@@ -1125,6 +1279,202 @@ async function saveImages(file: DraftFile): Promise<void> {
   }
 }
 
+// --- Screenshots and formatting wishes -------------------------------------------------
+
+/** Formats a model reads as an image; others are converted to PNG. */
+const SHOT_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const SHOT_EXTENSIONS: Record<string, string> = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp'};
+
+const canReadClipboard = typeof navigator !== 'undefined' && typeof navigator.clipboard?.read === 'function';
+const canCapture = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+const capturing = ref(false);
+const dropOver = ref(false);
+
+/** The screenshots that go along, for the label of the tab "Screenshot". */
+const includedShots = computed(() => draft.value?.shots.filter((shot) => shot.include && !shot.error).length ?? 0);
+
+async function toPng(bitmap: ImageBitmap): Promise<Blob> {
+  const canvas = document.createElement('canvas');
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('canvas not available');
+  context.drawImage(bitmap, 0, 0);
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) throw new Error('PNG encoding failed');
+  return blob;
+}
+
+/** Adds an image to the open dialog as a screenshot and shows the tab "Screenshot". */
+async function addShot(blob: Blob): Promise<void> {
+  const current = draft.value;
+  if (!current) return;
+  const number = (current.shots.at(-1)?.number ?? 0) + 1;
+  current.contextTab = 'shot';
+  current.shots.push({
+    number,
+    name: `Screenshot ${number}`,
+    use: 'inhalt',
+    include: true,
+    loading: true,
+    error: '',
+    preview: URL.createObjectURL(blob),
+    original: blob,
+    width: 0,
+    height: 0,
+    saving: false,
+  });
+  // The reactive entry, so the loaded image shows.
+  const shot = current.shots.at(-1)!;
+  try {
+    const bitmap = await createImageBitmap(blob);
+    try {
+      shot.width = bitmap.width;
+      shot.height = bitmap.height;
+      if (!SHOT_TYPES.includes(blob.type)) shot.original = await toPng(bitmap);
+    } finally {
+      bitmap.close();
+    }
+    const original = await shot.original.arrayBuffer();
+    const small = await downscaleImage(original, IMAGE_SIDE);
+    const data = small ?? original;
+    if (data.byteLength > IMAGE_LIMIT) throw new Error('zu groß');
+    shot.loaded = {
+      name: shot.name,
+      mediaType: small ? 'image/jpeg' : shot.original.type,
+      data: toBase64(data),
+      bytes: data.byteLength,
+    };
+  } catch (err) {
+    shot.include = false;
+    shot.error = `nicht lesbar: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    shot.loading = false;
+  }
+}
+
+function imagesOf(data: DataTransfer | null): File[] {
+  return [...(data?.files ?? [])].filter((file) => file.type.startsWith('image/'));
+}
+
+/**
+ * Ctrl+V anywhere in the dialog: an image of the clipboard becomes a
+ * screenshot. Into a text field, text that comes along (as from Word) is
+ * pasted as text.
+ */
+function pasteShot(event: ClipboardEvent): void {
+  const images = imagesOf(event.clipboardData);
+  if (!images.length) return;
+  const target = event.target as HTMLElement | null;
+  const textField = target?.matches('textarea, input');
+  if (textField && event.clipboardData?.types.includes('text/plain')) return;
+  event.preventDefault();
+  for (const image of images) void addShot(image);
+}
+
+function dropShot(event: DragEvent): void {
+  dropOver.value = false;
+  for (const image of imagesOf(event.dataTransfer)) void addShot(image);
+}
+
+async function clipboardShot(): Promise<void> {
+  const current = draft.value;
+  if (!current) return;
+  current.error = '';
+  try {
+    let found = false;
+    for (const item of await navigator.clipboard.read()) {
+      const type = item.types.find((entry) => entry.startsWith('image/'));
+      if (!type) continue;
+      found = true;
+      await addShot(await item.getType(type));
+    }
+    if (!found) current.error = 'In der Zwischenablage liegt kein Bild.';
+  } catch {
+    current.error = 'Der Browser gibt die Zwischenablage nicht frei. Mit Strg+V im Dialog geht es auch.';
+  }
+}
+
+/** Takes one picture of a screen, window or tab the user picks in the browser's dialog. */
+async function captureShot(): Promise<void> {
+  const current = draft.value;
+  if (!current || capturing.value) return;
+  current.error = '';
+  capturing.value = true;
+  let stream: MediaStream | undefined;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({video: true, audio: false});
+    const video = document.createElement('video');
+    video.muted = true;
+    video.srcObject = stream;
+    await video.play();
+    // The first frame may still be empty.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const context = canvas.getContext('2d');
+    if (!context || !canvas.width) throw new Error('kein Bild');
+    context.drawImage(video, 0, 0);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error('kein Bild');
+    if (draft.value === current) await addShot(blob);
+  } catch (err) {
+    // Cancelled in the browser's dialog: nothing to say.
+    if (!(err instanceof DOMException && err.name === 'NotAllowedError') && draft.value === current) {
+      current.error = `Der Bildschirm konnte nicht aufgenommen werden: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  } finally {
+    for (const track of stream?.getTracks() ?? []) track.stop();
+    capturing.value = false;
+  }
+}
+
+/** Stores the screenshot in full size in bilder/, so the suggestion can embed it. */
+async function saveShot(shot: DraftShot): Promise<void> {
+  const current = draft.value;
+  if (!current || !props.saveImage || shot.saving || shot.stored) return;
+  shot.saving = true;
+  current.error = '';
+  try {
+    const extension = SHOT_EXTENSIONS[shot.original.type] ?? 'png';
+    shot.stored = await props.saveImage(safeFileName(`screenshot-${shot.number}`, extension), await shot.original.arrayBuffer());
+  } catch (err) {
+    if (draft.value === current) {
+      current.error = `Der Screenshot konnte nicht abgelegt werden: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  } finally {
+    shot.saving = false;
+  }
+}
+
+function removeShot(shot: DraftShot): void {
+  const current = draft.value;
+  if (!current) return;
+  URL.revokeObjectURL(shot.preview);
+  current.shots = current.shots.filter((entry) => entry !== shot);
+}
+
+function dropShots(current: Draft): void {
+  for (const shot of current.shots) URL.revokeObjectURL(shot.preview);
+}
+
+const wishLines = (text: string): string[] => text.split('\n').map((line) => line.trim());
+
+function hasWish(text: string): boolean {
+  return !!draft.value && wishLines(draft.value.formatting).includes(text);
+}
+
+/** Adds the wish as a line of its own, or takes it out again. */
+function toggleWish(text: string): void {
+  const current = draft.value;
+  if (!current) return;
+  const lines = current.formatting.split('\n').filter((line) => line.trim());
+  current.formatting = (
+    hasWish(text) ? lines.filter((line) => line.trim() !== text) : [...lines, text]
+  ).join('\n');
+}
+
 /** What the dialog shows, as the parts of the request. */
 const draftParts = computed((): RequestParts | null => {
   const current = draft.value;
@@ -1151,6 +1501,10 @@ const draftParts = computed((): RequestParts | null => {
     // Only with a file that goes along.
     fileMode: current.fileMode && current.files.some((file) => file.include && !!file.loaded) ? current.fileModeText : '',
     research: current.research?.include && !current.research.running ? current.research.text : '',
+    screenshots: current.shots
+      .filter((shot) => shot.include && !!shot.loaded)
+      .map((shot) => ({image: shot.loaded!, use: shot.use, stored: shot.stored})),
+    formatting: current.formatting,
   };
 });
 function sentFiles(current: Draft, ...kinds: Array<DraftFile['kind']>): DraftFile[] {
@@ -1182,7 +1536,8 @@ const canSend = computed(
     !draft.value.images.some((image) => image.loading) &&
     !draft.value.files.some((file) => file.loading || file.reading) &&
     !draft.value.research?.running &&
-    !draft.value.research?.savingImages,
+    !draft.value.research?.savingImages &&
+    !draft.value.shots.some((shot) => shot.loading || shot.saving),
 );
 
 // The images offered are those the excerpt names, also after it was edited.
@@ -1204,6 +1559,7 @@ const includedFiles = computed(() => draft.value?.files.filter((file) => file.in
 function cancelDraft(): void {
   abortResearch();
   if (draft.value?.research) dropResearchImages(draft.value.research);
+  if (draft.value) dropShots(draft.value);
   draft.value = null;
 }
 
@@ -1381,6 +1737,7 @@ watch(
 
 onBeforeUnmount(() => {
   if (draft.value?.research) dropResearchImages(draft.value.research);
+  if (draft.value) dropShots(draft.value);
   const running = run.value;
   if (running) {
     running.aborted = true;
@@ -1595,6 +1952,57 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.ai-drop {
+  box-sizing: border-box;
+  flex: 0 0 100%;
+  padding: 10px;
+  border: 1px dashed var(--te-border);
+  border-radius: var(--te-radius);
+  color: var(--te-muted);
+  text-align: center;
+}
+.ai-drop.over,
+.ai-drop:focus {
+  border-color: var(--te-accent);
+  color: var(--te-text);
+}
+[data-ai='shots'] > .ai-row,
+[data-ai='format'] > .ai-row {
+  flex: 0 0 100%;
+}
+.ai-shot {
+  display: flex;
+  flex: 0 0 100%;
+  gap: 8px;
+  align-items: flex-start;
+}
+.ai-shot img {
+  width: 96px;
+  max-height: 72px;
+  object-fit: contain;
+  border: 1px solid var(--te-border);
+  border-radius: 3px;
+  background: var(--te-bg);
+  flex: none;
+}
+.ai-shot-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ai-shot-body select {
+  align-self: flex-start;
+}
+.ai-wishes {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ai-wishes .ai-btn[aria-pressed='true'] {
+  border-color: var(--te-accent);
+  font-weight: 600;
 }
 .ai-image-list {
   margin: 0;

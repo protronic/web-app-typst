@@ -967,6 +967,198 @@ export async function checkAssistant(browser, check) {
   await mock('POST', {status: 0, text: 'Antwort.'});
   await page.fill(ai('prompt'), '');
 
+  // A12h. Screenshots and formatting wishes as context. A screenshot is
+  // pasted (Ctrl+V anywhere in the dialog), dropped or taken of the screen;
+  // it stays in the browser and goes along ticked with "Senden", after its
+  // name, as content or as model for the formatting. "Nach bilder/ legen"
+  // stores it at once. Formatting wishes go along like the instruction.
+  await review('korrigieren');
+  const tabNames = await page.$$eval(`${ai('context-sources')} [role="tab"]`, (tabs) => tabs.map((tab) => tab.dataset.ai).join());
+  check(
+    tabNames === 'context-tab-file,context-tab-web,context-tab-shot,context-tab-format',
+    'the context should offer the tabs "Datei", "Web", "Screenshot" and "Formatierung"',
+  );
+  await page.click(ai('context-tab-shot'));
+  check(
+    (await page.isVisible(ai('shot-drop'))) && !(await page.isVisible(ai('add-file'))) && (await page.locator(ai('shot')).count()) === 0,
+    'the tab "Screenshot" should show the place to paste, without screenshots yet',
+  );
+  /** Puts a PNG of the given size and colour into a DataTransfer, with text if asked. */
+  const transfer = (width, height, colour, text) =>
+    page.evaluateHandle(
+      async ([width, height, colour, text]) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext('2d');
+        context.fillStyle = colour;
+        context.fillRect(0, 0, width, height);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+        const data = new DataTransfer();
+        data.items.add(new File([blob], 'image.png', {type: 'image/png'}));
+        if (text) data.setData('text/plain', text);
+        return data;
+      },
+      [width, height, colour, text],
+    );
+  const paste = async (selector, data) =>
+    page.evaluate(
+      ([selector, data]) =>
+        document.querySelector(selector).dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true})),
+      [selector, data],
+    );
+  const shotsSettled = (count) =>
+    page.waitForFunction(
+      ([selector, count]) => {
+        const shots = document.querySelectorAll(selector);
+        return shots.length === count && [...shots].every((shot) => !shot.textContent.includes('wird gelesen'));
+      },
+      [ai('shot'), count],
+      {timeout: 10000},
+    );
+  // Ctrl+V on the instruction (no text in the clipboard): the image becomes a screenshot.
+  await page.click(ai('context-tab-format'));
+  await paste(ai('instruction'), await transfer(640, 400, '#3366cc'));
+  await shotsSettled(1);
+  check(
+    (await page.getAttribute(ai('context-tab-shot'), 'aria-selected')) === 'true' &&
+      (await page.textContent(ai('context-tab-shot'))).includes('(1)') &&
+      (await page.textContent(ai('shot'))).includes('Screenshot 1') &&
+      (await page.textContent(ai('shot'))).includes('640 × 400 Pixel') &&
+      (await page.isChecked(`${ai('shot')} input[type="checkbox"]`)),
+    `a pasted image should become "Screenshot 1", ticked, and show its tab, got "${(await page.textContent(ai('shot'))).replace(/\s+/g, ' ')}"`,
+  );
+  // Pasted into a text field together with text (as from Word), it stays text.
+  const instructionBefore = await page.inputValue(ai('instruction'));
+  await paste(ai('instruction'), await transfer(20, 20, '#000000', 'Text aus Word'));
+  await page.waitForTimeout(200);
+  check((await page.locator(ai('shot')).count()) === 1, 'text with an image pasted into a text field should not become a screenshot');
+  await page.fill(ai('instruction'), instructionBefore);
+  // Dropped onto the place to paste.
+  await page.evaluate(
+    ([selector, data]) => document.querySelector(selector).dispatchEvent(new DragEvent('drop', {dataTransfer: data, bubbles: true, cancelable: true})),
+    [ai('shot-drop'), await transfer(300, 200, '#cc3333')],
+  );
+  await shotsSettled(2);
+  await page.locator(ai('shot-use')).nth(1).selectOption('vorbild');
+  let shotChat = JSON.parse(await page.textContent(ai('request')));
+  let chunks = shotChat.messages[1].content;
+  const textOf = (content) => (typeof content === 'string' ? content : content.find((chunk, index) => index === content.length - 1).text);
+  check(
+    Array.isArray(chunks) &&
+      chunks[0].type === 'text' && chunks[0].text === 'Screenshot 1:' &&
+      chunks[1].type === 'image_url' && chunks[1].image_url.startsWith('data:image/png;base64,') &&
+      chunks[2].text === 'Screenshot 2:' && chunks[3].type === 'image_url' &&
+      textOf(chunks).includes('Mitgesendete Screenshots') &&
+      textOf(chunks).includes('- Screenshot 1: zeigt Inhalt, der übernommen werden soll') &&
+      textOf(chunks).includes('- Screenshot 2: Vorbild für die Formatierung'),
+    `each screenshot should go along after its name, with what it is for, got ${JSON.stringify(chunks).slice(0, 500)}`,
+  );
+  check(shotChat.messages[0].content.includes('Vorbild für die Formatierung'), 'the system prompt should say how to use a model for the formatting');
+  check((await page.textContent(ai('hints'))).includes('2 Screenshots gehen mit'), 'the hints should name the screenshots that go along');
+  // Taken of the screen: the browser asks which; one picture is taken and the capture ends.
+  check((await page.locator(ai('shot-capture')).count()) === 1, 'the dialog should offer to take a picture of the screen');
+  await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 800;
+    canvas.height = 600;
+    const context = canvas.getContext('2d');
+    const paint = () => {
+      context.fillStyle = '#33aa55';
+      context.fillRect(0, 0, 800, 600);
+    };
+    paint();
+    window.__captureTimer = setInterval(paint, 50);
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      const stream = canvas.captureStream(20);
+      window.__captureStream = stream;
+      return stream;
+    };
+  });
+  await page.click(ai('shot-capture'));
+  await shotsSettled(3);
+  check(
+    (await page.locator(ai('shot')).nth(2).textContent()).includes('800 × 600 Pixel') &&
+      (await page.evaluate(() => window.__captureStream.getTracks().every((track) => track.readyState === 'ended'))),
+    `a picture of the screen should become a screenshot and the capture should end, got "${(await page.locator(ai('shot')).nth(2).textContent()).replace(/\s+/g, ' ')}"`,
+  );
+  await page.evaluate(() => clearInterval(window.__captureTimer));
+  await page.locator(ai('shot-remove')).nth(2).click();
+  check((await page.locator(ai('shot')).count()) === 2, '"Entfernen" should take the screenshot out');
+  // Stored in bilder/ at once; the request names it there.
+  const uploadsBeforeShot = await page.evaluate(() => window.__harness.uploads.length);
+  await page.locator(ai('shot-save')).first().click();
+  await page.waitForSelector(ai('shot-stored'), {timeout: 10000});
+  const shotStored = await page.evaluate((from) => window.__harness.uploads.slice(from), uploadsBeforeShot);
+  check(
+    shotStored.length === 1 && shotStored[0].path === '/bilder/screenshot-1.png' && shotStored[0].size > 100 &&
+      (await page.textContent(ai('shot-stored'))).includes('bilder/screenshot-1.png'),
+    `"Nach bilder/ legen" should store the screenshot, got ${JSON.stringify(shotStored)}`,
+  );
+  check(
+    textOf(JSON.parse(await page.textContent(ai('request'))).messages[1].content).includes('- Screenshot 1: zeigt Inhalt, der übernommen werden soll; liegt als bilder/screenshot-1.png im Space'),
+    'the request should say where the stored screenshot lies',
+  );
+  // Unticked, a screenshot stays out.
+  await page.locator(`${ai('shot')} input[type="checkbox"]`).nth(1).uncheck();
+  chunks = JSON.parse(await page.textContent(ai('request'))).messages[1].content;
+  check(
+    chunks.filter((chunk) => chunk.type === 'image_url').length === 1 && !textOf(chunks).includes('Screenshot 2'),
+    'an unticked screenshot should not go along',
+  );
+  await screenshot('assistent-kontext-screenshot');
+  // Formatting wishes: the buttons add a line or take it out again; the text stays editable.
+  await page.click(ai('context-tab-format'));
+  await page.click(`${ai('format')} [data-wish="tabelle"]`);
+  await page.click(`${ai('format')} [data-wish="schritte"]`);
+  check(
+    (await page.inputValue(ai('formatting'))) ===
+      'Vergleichbare Angaben als Tabelle mit Kopfzeile.\nHandlungen als nummerierte Schritte, je Schritt eine Handlung.' &&
+      (await page.getAttribute(`${ai('format')} [data-wish="tabelle"]`, 'aria-pressed')) === 'true' &&
+      (await page.textContent(ai('context-tab-format'))).includes('(Wünsche)'),
+    `the wishes should be added as lines, got ${JSON.stringify(await page.inputValue(ai('formatting')))}`,
+  );
+  await page.click(`${ai('format')} [data-wish="tabelle"]`);
+  await page.fill(ai('formatting'), `${await page.inputValue(ai('formatting'))}\nWarnhinweise als Kasten.`);
+  check(
+    (await page.inputValue(ai('formatting'))) === 'Handlungen als nummerierte Schritte, je Schritt eine Handlung.\nWarnhinweise als Kasten.' &&
+      (await page.getAttribute(`${ai('format')} [data-wish="tabelle"]`, 'aria-pressed')) === 'false',
+    'a second click should take the wish out, and own text should stay',
+  );
+  shotChat = JSON.parse(await page.textContent(ai('request')));
+  check(
+    textOf(shotChat.messages[1].content).includes(
+      'Formatierungswünsche:\nHandlungen als nummerierte Schritte, je Schritt eine Handlung.\nWarnhinweise als Kasten.',
+    ),
+    'the request should carry the formatting wishes',
+  );
+  await screenshot('assistent-kontext-formatierung');
+  const chatBeforeShots = sent(await mock()).length;
+  await mock('POST', {text: '<vorschlag>\nText\n</vorschlag>', delay: 15});
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('apply'), {timeout: 30000});
+  /** The body as the dialog shows it: the data of images shortened. */
+  const shownBody = (body) =>
+    JSON.parse(
+      JSON.stringify(body, (_key, value) => {
+        const dataUrl = typeof value === 'string' ? /^(data:[^;,]+;base64,)(.{200,})$/s.exec(value) : null;
+        return dataUrl ? `${dataUrl[1]}(Dateidaten, ${dataUrl[2].length} Zeichen Base64)` : value;
+      }),
+    );
+  state = await mock();
+  check(
+    sent(state).length === chatBeforeShots + 1 && stable(shownBody(sent(state).at(-1).body)) === stable(shotChat),
+    '"Senden" should send the request the dialog showed, with screenshot and wishes',
+  );
+  await page.click(ai('discard'));
+  await review('korrigieren');
+  check(
+    (await page.inputValue(ai('formatting'))) === '' && (await page.locator(ai('shot')).count()) === 0,
+    'a new dialog should start without screenshots and wishes',
+  );
+  await page.click(ai('cancel'));
+  await mock('POST', {status: 0, text: 'Antwort.'});
+
   // A13. The log lists every request of the session with its exact text.
   state = await mock();
   const posts = state.log.filter((entry) => entry.method === 'POST').length;
