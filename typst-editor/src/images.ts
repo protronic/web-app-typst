@@ -110,12 +110,67 @@ export function screenshotName(date: Date, extension: string): string {
   return `bildschirmfoto-${day}-${two(date.getHours())}${two(date.getMinutes())}.${extension}`;
 }
 
+/** A file name without its extension, without characters that break paths or Typst strings. */
+function safeStem(base: string): string {
+  return base.replace(/[\\/"#<>:|?*\s]+/g, '-').replace(/^[-.]+|-+$/g, '');
+}
+
 /** Keeps a dropped file's name, without characters that break paths or Typst strings. */
 export function safeFileName(name: string, extension: string): string {
-  const base = stem(name)
-    .replace(/[\\/"#<>:|?*\s]+/g, '-')
-    .replace(/^[-.]+|-+$/g, '');
-  return `${base || 'bild'}.${extension}`;
+  return `${safeStem(stem(name)) || 'bild'}.${extension}`;
+}
+
+/**
+ * Name of an image after renaming it: the wanted name cleaned like an upload,
+ * with the extension of the old name ("" when nothing usable is left).
+ */
+export function renamedImageName(oldName: string, wanted: string): string {
+  const extension = /\.[^.]*$/.exec(oldName)?.[0] ?? '';
+  let base = wanted.trim();
+  // The dialog asks for the name without extension; a typed one is dropped.
+  if (extension && base.toLowerCase().endsWith(extension.toLowerCase())) {
+    base = base.slice(0, -extension.length);
+  }
+  const clean = safeStem(base);
+  return clean ? `${clean}${extension}` : '';
+}
+
+export type FileMove = {from: string; to: string};
+
+/**
+ * The files to move when an image of `bilder/` gets a new name: the image and
+ * its scaled-down copy, when there is one. Undefined when a name is taken
+ * already (or the image would hide as the small copy of another one).
+ */
+export function imageRenameMoves(oldName: string, newName: string, names: Set<string>): FileMove[] | undefined {
+  const moves = [{from: oldName, to: newName}];
+  const small = smallCopyName(oldName);
+  if (small !== oldName && names.has(small)) moves.push({from: small, to: smallCopyName(newName)});
+  if (moves.some((move) => move.from === move.to || names.has(move.to))) return undefined;
+  for (const name of names) {
+    if (name !== oldName && smallCopyName(name) === newName) return undefined;
+  }
+  return moves;
+}
+
+/**
+ * The edits that point the references `"bilder/<from>"` of the source to the
+ * new names, in document order.
+ */
+export function renameImageReferences(
+  source: string,
+  moves: FileMove[],
+): {from: number; to: number; insert: string}[] {
+  const targets = new Map(moves.map((move) => [move.from, move.to]));
+  const pattern = new RegExp(`"(?:\\./)?${IMAGE_FOLDER}/([^"/]+)"`, 'g');
+  const changes: {from: number; to: number; insert: string}[] = [];
+  for (const match of source.matchAll(pattern)) {
+    const insert = targets.get(match[1]!);
+    if (insert === undefined) continue;
+    const to = match.index + match[0].length - 1;
+    changes.push({from: to - match[1]!.length, to, insert});
+  }
+  return changes;
 }
 
 /** Appends -2, -3, … until the name is free. */

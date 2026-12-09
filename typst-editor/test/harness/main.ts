@@ -13,6 +13,7 @@ type HarnessState = {
   lists: string[];
   uploads: Array<{path: string; size: number}>;
   foldersCreated: string[];
+  moves: Array<{from: string; to: string}>;
   thumbnails: string[];
   picks: string[][];
   errors: string[];
@@ -28,6 +29,8 @@ declare global {
     __pick?: string;
     __pickSpace?: string;
     __uploadFails?: boolean;
+    /** Moves of a source path that contains this text fail. */
+    __moveFails?: string;
   }
 }
 
@@ -40,6 +43,7 @@ window.__harness = {
   lists: [],
   uploads: [],
   foldersCreated: [],
+  moves: [],
   thumbnails: [],
   picks: [],
   errors: [],
@@ -114,6 +118,19 @@ ocContext.uploadFile = async (_space, path, content) => {
   window.__harness.uploads.push({path, size: content.byteLength});
   window.__files.set(path, content);
   window.__mtimes.set(path, Date.now());
+};
+// Renaming: like WebDAV MOVE without overwrite.
+ocContext.moveFile = async (_space, from, to) => {
+  const content = window.__files.get(from);
+  if (window.__moveFails && from.includes(window.__moveFails)) throw new Error(`507 ${from}`);
+  if (content === undefined) throw new Error(`404 ${from}`);
+  if (window.__files.has(to)) throw new Error(`412 ${to}`);
+  window.__harness.moves.push({from, to});
+  window.__files.delete(from);
+  window.__files.set(to, content);
+  const modified = window.__mtimes.get(from);
+  window.__mtimes.delete(from);
+  if (modified !== undefined) window.__mtimes.set(to, modified);
 };
 // Like the preview service: a small rendition, never the original bytes.
 ocContext.loadThumbnail = async (_space, entry) => {

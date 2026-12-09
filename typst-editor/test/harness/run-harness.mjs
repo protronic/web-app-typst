@@ -486,6 +486,131 @@ try {
     window.__pickSpace = undefined;
   });
 
+  // 5g. "Umbenennen …": the file and its small copy get the new name, all
+  // references of the document follow in one step that Ctrl+Z takes back.
+  const bilder = () =>
+    page.evaluate(() => [...window.__files.keys()].filter((path) => path.startsWith('/bilder/')).sort());
+  const openRename = async (name) => {
+    await page.click(`.image-tile[data-name="${name}"]`);
+    await page.click('.image-menu [data-as="umbenennen"]');
+    await page.waitForSelector('.rename-dialog', {timeout: 5000});
+  };
+  const renameError = () =>
+    page.evaluate(() => document.querySelector('.rename-dialog .new-dialog-error')?.textContent?.trim() ?? '');
+  // A second reference, to the original itself.
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('\n#image("bilder/Foto-vom-Handy.jpg")');
+  const sourceBeforeRename = await editorText();
+  const filesBeforeRename = await bilder();
+  check(
+    sourceBeforeRename.includes('"bilder/Foto-vom-Handy-klein.jpg"') &&
+      sourceBeforeRename.includes('"bilder/Foto-vom-Handy.jpg"'),
+    'the document should refer to the photo and to its small copy before renaming',
+  );
+  await openRename('Foto-vom-Handy.jpg');
+  check(
+    (await page.inputValue('.rename-dialog input[name="name"]')) === 'Foto-vom-Handy' &&
+      (await page.locator('.rename-dialog-row span').textContent()) === '.jpg',
+    'the rename dialog should ask for the name without its extension',
+  );
+  const renameHint = (await page.locator('.rename-dialog .new-dialog-hint').textContent()) ?? '';
+  check(
+    renameHint.includes('2 Verweise') && renameHint.includes('Andere .typ-Dateien im selben Ordner bleiben unverändert'),
+    `the rename dialog should name the references and the other documents, got "${renameHint}"`,
+  );
+  // A taken name is refused.
+  await page.fill('.rename-dialog input[name="name"]', 'Foto vom Handy 2');
+  check(
+    (await renameError()).includes('„Foto-vom-Handy-2.jpg“ ist in bilder/ schon vergeben') &&
+      (await page.isDisabled('.rename-dialog button[type="submit"]')),
+    `a taken name should be refused, got "${await renameError()}"`,
+  );
+  // A failed move leaves the document and the files alone …
+  await page.fill('.rename-dialog input[name="name"]', 'Gehäuse: offen?');
+  check(
+    ((await page.locator('.rename-dialog .new-dialog-path').textContent()) ?? '').includes('bilder/Gehäuse-offen.jpg'),
+    'the rename dialog should show the cleaned name with the old extension',
+  );
+  await page.evaluate(() => {
+    window.__moveFails = '/bilder/';
+  });
+  await page.click('.rename-dialog button[type="submit"]');
+  await page.waitForFunction(
+    () => document.querySelector('.rename-dialog .new-dialog-error')?.textContent?.includes('Umbenennen fehlgeschlagen'),
+    null,
+    {timeout: 10000},
+  );
+  check((await editorText()) === sourceBeforeRename, 'a failed move must not change the document');
+  check(
+    JSON.stringify(await bilder()) === JSON.stringify(filesBeforeRename),
+    'a failed move must not rename anything',
+  );
+  // … also when only the small copy cannot be moved: the photo gets its old name back.
+  await page.evaluate(() => {
+    window.__moveFails = '-klein';
+  });
+  await page.click('.rename-dialog button[type="submit"]:not([disabled])');
+  await page.waitForFunction(() => window.__harness.moves.length === 2, null, {timeout: 10000});
+  await page.waitForSelector('.rename-dialog button[type="submit"]:not([disabled])', {timeout: 10000});
+  check(
+    JSON.stringify(await page.evaluate(() => window.__harness.moves)) ===
+      JSON.stringify([
+        {from: '/bilder/Foto-vom-Handy.jpg', to: '/bilder/Gehäuse-offen.jpg'},
+        {from: '/bilder/Gehäuse-offen.jpg', to: '/bilder/Foto-vom-Handy.jpg'},
+      ]) &&
+      (await editorText()) === sourceBeforeRename &&
+      (await renameError()).includes('Umbenennen fehlgeschlagen'),
+    `a failed move of the small copy should move the photo back, got ${JSON.stringify(await page.evaluate(() => window.__harness.moves))}`,
+  );
+  // Now it works.
+  await page.evaluate(() => {
+    window.__moveFails = undefined;
+  });
+  await page.click('.rename-dialog button[type="submit"]:not([disabled])');
+  await page.waitForFunction(() => !document.querySelector('.rename-dialog'), null, {timeout: 10000});
+  const filesAfterRename = await bilder();
+  check(
+    filesAfterRename.includes('/bilder/Gehäuse-offen.jpg') &&
+      filesAfterRename.includes('/bilder/Gehäuse-offen-klein.jpg') &&
+      !filesAfterRename.includes('/bilder/Foto-vom-Handy.jpg') &&
+      !filesAfterRename.includes('/bilder/Foto-vom-Handy-klein.jpg') &&
+      filesAfterRename.length === filesBeforeRename.length,
+    `the photo and its small copy should have the new name, got ${JSON.stringify(filesAfterRename)}`,
+  );
+  const sourceAfterRename = await editorText();
+  check(
+    sourceAfterRename ===
+      sourceBeforeRename
+        .replace('"bilder/Foto-vom-Handy-klein.jpg"', '"bilder/Gehäuse-offen-klein.jpg"')
+        .replace('"bilder/Foto-vom-Handy.jpg"', '"bilder/Gehäuse-offen.jpg"'),
+    `all references should follow the new name, got "${sourceAfterRename.slice(-160)}"`,
+  );
+  strip = await tiles();
+  check(
+    strip.some((tile) => tile.name === 'Gehäuse-offen.jpg' && tile.used) &&
+      !strip.some((tile) => tile.name === 'Foto-vom-Handy.jpg' || tile.name.includes('-klein')),
+    `the strip should show the renamed photo as used, got ${JSON.stringify(strip)}`,
+  );
+  check(
+    ((await page.locator('.image-strip-notice').textContent()) ?? '').includes('2 Verweise'),
+    'the strip should report the rename',
+  );
+  // One Ctrl+Z restores the text (the editor has the focus again).
+  await page.keyboard.press('Control+z');
+  check((await editorText()) === sourceBeforeRename, 'Ctrl+Z should restore all references in one step');
+  await page.keyboard.press('Control+y');
+  check((await editorText()) === sourceAfterRename, 'redo should bring the new references back');
+  await page.keyboard.press('Control+End');
+  for (let i = 0; i < '\n#image("bilder/Gehäuse-offen.jpg")'.length; i++) {
+    await page.keyboard.press('Backspace');
+  }
+  check(
+    !(await editorText()).includes('"bilder/Gehäuse-offen.jpg"') &&
+      (await editorText()).includes('"bilder/Gehäuse-offen-klein.jpg"'),
+    'the test reference should be gone again',
+  );
+
   // The deleted pictures come back; the document compiles again.
   await page.waitForTimeout(3100);
   await page.evaluate(async () => {
@@ -1285,6 +1410,10 @@ try {
     (await page.locator('.image-strip-fetch').count()) === 0,
     'a read-only document should not offer "Aus OpenCloud holen …"',
   );
+  check(
+    (await page.locator('.image-tile').count()) === 0,
+    'a read-only document should not offer the pictures of the strip (insert, rename)',
+  );
 
   // 16. The assistant (#7) against the mocked Mistral services, see assistant-checks.mjs.
   await checkAssistant(browser, check);
@@ -1296,7 +1425,7 @@ if (problems.length) {
   console.error(`✗ typst-editor harness\n  ${problems.join('\n  ')}`);
   console.error(consoleLines.slice(-30).join('\n'));
 } else {
-  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, image-fetch, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, own-templates, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant');
+  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, image-fetch, image-rename, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, own-templates, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant');
 }
 
 await browser.close();

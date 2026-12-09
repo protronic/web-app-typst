@@ -106,6 +106,10 @@ export default defineWebApplication({
       ocContext.createFolder = async (space, path) => {
         await clientService.webdav.createFolder(space, {path, fetchFolder: false});
       };
+      // Renaming an image of the strip; an existing target is never replaced.
+      ocContext.moveFile = async (space, from, to) => {
+        await clientService.webdav.moveFiles(space, {path: from}, space, {path: to}, {overwrite: false});
+      };
       ocContext.loadThumbnail = (space, entry) =>
         previewService.loadPreview(
           {
@@ -140,6 +144,7 @@ export default defineWebApplication({
       ocContext.listFolder = undefined;
       ocContext.uploadFile = undefined;
       ocContext.createFolder = undefined;
+      ocContext.moveFile = undefined;
       ocContext.loadThumbnail = undefined;
       ocContext.onFilesChanged = undefined;
     }

@@ -352,7 +352,7 @@
               ref="imageMenuElement"
               class="insert-menu image-menu"
               role="menu"
-              :aria-label="`${imageMenu.image.name} einfügen`"
+              :aria-label="imageMenu.image.name"
               :style="{left: `${imageMenu.left}px`, bottom: `${imageMenu.bottom}px`}"
               @keydown.esc.stop="closeImageMenu(true)"
             >
@@ -361,6 +361,15 @@
               </button>
               <button type="button" role="menuitem" data-as="bild" @click="onImageChoice(false)">
                 Nur das Bild
+              </button>
+              <button
+                v-if="canRenameImages"
+                type="button"
+                role="menuitem"
+                data-as="umbenennen"
+                @click="openRenameDialog"
+              >
+                Umbenennen …
               </button>
             </div>
           </template>
@@ -562,6 +571,57 @@
           </div>
         </form>
       </div>
+      <div v-if="renameDialog" class="about-backdrop" @pointerdown.self="closeRenameDialog">
+        <form
+          class="about-dialog new-dialog rename-dialog"
+          role="dialog"
+          aria-label="Bild umbenennen"
+          @submit.prevent="submitRename"
+          @keydown.esc.stop="closeRenameDialog"
+        >
+          <h2>Bild umbenennen</h2>
+          <p>
+            <code>{{ IMAGE_FOLDER }}/{{ renameDialog.image.name }}</code>
+          </p>
+          <label>
+            Neuer Name (ohne Endung)
+            <span class="rename-dialog-row">
+              <input
+                ref="renameInput"
+                v-model="renameDialog.name"
+                name="name"
+                type="text"
+                required
+                :disabled="renameDialog.busy"
+              />
+              <span>{{ renameExtension }}</span>
+            </span>
+          </label>
+          <p v-if="renameTarget && renameTarget !== renameDialog.image.name" class="new-dialog-path">
+            Heißt danach: <code>{{ IMAGE_FOLDER }}/{{ renameTarget }}</code>
+          </p>
+          <p class="new-dialog-hint">
+            {{ renameDialog.references === 1 ? '1 Verweis' : `${renameDialog.references} Verweise` }}
+            in diesem Dokument {{ renameDialog.references === 1 ? 'wird' : 'werden' }} angepasst (mit Strg+Z
+            zurückzunehmen; die Datei behält dann den neuen Namen). Andere .typ-Dateien im selben Ordner
+            bleiben unverändert: Verweise dort bitte von Hand anpassen.
+          </p>
+          <p v-if="renameProblem || renameDialog.error" class="new-dialog-error" role="alert">
+            {{ renameProblem || renameDialog.error }}
+          </p>
+          <div class="about-actions">
+            <button type="button" @click="closeRenameDialog">Abbrechen</button>
+            <button
+              type="submit"
+              :disabled="
+                !renameTarget || renameTarget === renameDialog.image.name || !!renameProblem || renameDialog.busy
+              "
+            >
+              Umbenennen
+            </button>
+          </div>
+        </form>
+      </div>
     </main>
   </div>
 </template>
@@ -602,9 +662,12 @@ import {
   IMAGE_FOLDER,
   imageExtension,
   imageFolderPath,
+  imageRenameMoves,
   imageSnippet,
   isUnsupportedImage,
   needsSmallCopy,
+  renamedImageName,
+  renameImageReferences,
   safeFileName,
   screenshotName,
   SMALL_COPY_SIDE,
@@ -1712,6 +1775,148 @@ async function copyPickedImage(file: PickedFile): Promise<void> {
   } finally {
     imageBusy.value = '';
   }
+}
+
+// --- Renaming an image of the strip: file, small copy and references ---------
+
+const canRenameImages = computed(() => !props.isReadOnly && !!props.space && !!ocContext.moveFile);
+
+type RenameResult =
+  | {ok: true; name: string; references: number}
+  | {ok: false; error: string};
+
+/**
+ * Gives an image of bilder/ a new name (`wanted` without extension; it is
+ * cleaned like an upload and keeps the old extension). The file and its small
+ * copy are moved, then all references of the open document follow in one
+ * edit that a single "Rückgängig" takes back. A taken name is refused; when
+ * moving fails, the document stays as it is. Safe to call for several images
+ * one after the other.
+ */
+async function renameImage(oldName: string, wanted: string): Promise<RenameResult> {
+  const space = props.space;
+  const view = editorView;
+  if (!view || !space || !canRenameImages.value || !ocContext.moveFile) {
+    return {ok: false, error: 'Umbenennen ist hier nicht möglich.'};
+  }
+  if (imageBusy.value) return {ok: false, error: 'Bitte warten, bis die Bilderleiste fertig ist.'};
+  const newName = renamedImageName(oldName, wanted);
+  if (!newName) return {ok: false, error: 'Bitte einen Namen eingeben.'};
+  if (newName === oldName) return {ok: false, error: 'Der Name ist unverändert.'};
+  imageBusy.value = 'Bild wird umbenannt …';
+  try {
+    await refreshImages();
+    const names = new Set(imageEntries.value.map((entry) => entry.name));
+    if (!names.has(oldName)) {
+      return {ok: false, error: `„${oldName}“ gibt es in ${IMAGE_FOLDER}/ nicht mehr.`};
+    }
+    const moves = imageRenameMoves(oldName, newName, names);
+    if (!moves) return {ok: false, error: `„${newName}“ ist in ${IMAGE_FOLDER}/ schon vergeben.`};
+    const folder = imageFolderPath(documentPath(props.resource?.path));
+    const done: typeof moves = [];
+    try {
+      for (const move of moves) {
+        await ocContext.moveFile(space, `${folder}/${move.from}`, `${folder}/${move.to}`);
+        done.push(move);
+      }
+    } catch (err) {
+      // Image and small copy keep their names together: undo what was moved.
+      let undone = true;
+      for (const move of done.reverse()) {
+        await ocContext
+          .moveFile(space, `${folder}/${move.to}`, `${folder}/${move.from}`)
+          .catch(() => (undone = false));
+      }
+      await refreshImages();
+      return {
+        ok: false,
+        error:
+          `Umbenennen fehlgeschlagen: ${formatCompileError(err)}` +
+          (undone ? '' : ` Achtung: „${oldName}“ heißt schon „${newName}“, die verkleinerte Kopie nicht.`),
+      };
+    }
+    // The compiler reads the moved files anew under their new paths.
+    await projectFiles?.forget(moves.flatMap((move) => [`${folder}/${move.from}`, `${folder}/${move.to}`]));
+    const changes = renameImageReferences(view.state.doc.toString(), moves);
+    if (changes.length && !destroyed) {
+      view.dispatch({
+        changes,
+        annotations: [Transaction.userEvent.of('input.rename'), isolateHistory.of('full')],
+      });
+    } else {
+      scheduleCompile();
+    }
+    await refreshImages();
+    return {ok: true, name: newName, references: changes.length};
+  } finally {
+    imageBusy.value = '';
+  }
+}
+
+const renameDialog = ref<{
+  image: StripImage;
+  name: string;
+  references: number;
+  error: string;
+  busy: boolean;
+} | null>(null);
+const renameInput = ref<HTMLInputElement>();
+
+const renameExtension = computed(() => /\.[^.]*$/.exec(renameDialog.value?.image.name ?? '')?.[0] ?? '');
+const renameTarget = computed(() =>
+  renameDialog.value ? renamedImageName(renameDialog.value.image.name, renameDialog.value.name) : '',
+);
+/** Why the typed name cannot be used ("" when it can). */
+const renameProblem = computed(() => {
+  const dialog = renameDialog.value;
+  const target = renameTarget.value;
+  if (!dialog || !target || target === dialog.image.name) return '';
+  const names = new Set(imageEntries.value.map((entry) => entry.name));
+  return imageRenameMoves(dialog.image.name, target, names)
+    ? ''
+    : `„${target}“ ist in ${IMAGE_FOLDER}/ schon vergeben.`;
+});
+
+function openRenameDialog(): void {
+  const image = imageMenu.value?.image;
+  closeImageMenu();
+  if (!image || !editorView || !canRenameImages.value) return;
+  const moves = [image.name, smallCopyName(image.name)].map((from) => ({from, to: ''}));
+  renameDialog.value = {
+    image,
+    name: image.name.replace(/\.[^.]*$/, ''),
+    references: renameImageReferences(editorView.state.doc.toString(), moves).length,
+    error: '',
+    busy: false,
+  };
+  void nextTick(() => {
+    renameInput.value?.focus();
+    renameInput.value?.select();
+  });
+}
+
+function closeRenameDialog(): void {
+  if (!renameDialog.value?.busy) renameDialog.value = null;
+}
+
+async function submitRename(): Promise<void> {
+  const dialog = renameDialog.value;
+  if (!dialog || dialog.busy) return;
+  dialog.busy = true;
+  dialog.error = '';
+  const result = await renameImage(dialog.image.name, dialog.name);
+  dialog.busy = false;
+  if ('error' in result) {
+    dialog.error = result.error;
+    return;
+  }
+  renameDialog.value = null;
+  showStripNotice(
+    `„${dialog.image.name}“ heißt jetzt „${result.name}“; ` +
+      (result.references === 1 ? '1 Verweis' : `${result.references} Verweise`) +
+      ' im Dokument angepasst.',
+  );
+  editorView?.focus();
 }
 
 function imageFilesOf(transfer: DataTransfer | null): File[] {
@@ -3043,6 +3248,17 @@ onBeforeUnmount(() => {
 .new-dialog p {
   margin: 0 0 8px;
   font-size: 12px;
+}
+
+.rename-dialog-row {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.rename-dialog-row input {
+  flex: 1;
+  min-width: 0;
 }
 
 .new-dialog-error {

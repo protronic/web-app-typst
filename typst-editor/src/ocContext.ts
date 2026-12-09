@@ -36,6 +36,8 @@ export type FolderEntry = {
 type ListFolderFn = (space: SpaceResource, path: string) => Promise<FolderEntry[]>;
 /** uploadFile writes a new file; rejects when the path exists already. */
 type UploadFileFn = (space: SpaceResource, path: string, content: ArrayBuffer) => Promise<void>;
+/** moveFile moves (renames) a file inside the space; rejects when the target exists already. */
+type MoveFileFn = (space: SpaceResource, from: string, to: string) => Promise<void>;
 type CreateFolderFn = (space: SpaceResource, path: string) => Promise<void>;
 /**
  * loadThumbnail asks OpenCloud's preview service for a small rendition of a
@@ -87,6 +89,7 @@ export const ocContext: {
   listFolder?: ListFolderFn;
   uploadFile?: UploadFileFn;
   createFolder?: CreateFolderFn;
+  moveFile?: MoveFileFn;
   loadThumbnail?: LoadThumbnailFn;
   onFilesChanged?: OnFilesChangedFn;
   userName?: UserNameFn;

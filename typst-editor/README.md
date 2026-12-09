@@ -41,6 +41,17 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
   Liegt die Datei schon in diesem `bilder/`, wird nichts kopiert; das und Fehler
   beim Lesen oder Hochladen meldet ein Hinweis in der Leiste. Den Knopf gibt es
   nur mit Schreibrecht und innerhalb von OpenCloud.
+- „Umbenennen …“ im Menü eines Bildes der Leiste gibt der Datei einen neuen
+  Namen. Der Dialog nimmt den Namen ohne Endung; die Endung bleibt, der Name
+  wird wie beim Hochladen bereinigt, ein in `bilder/` schon vergebener Name wird
+  abgelehnt. Die verkleinerte Kopie `<name>-klein.jpg` wird mit verschoben
+  (WebDAV `MOVE` ohne Überschreiben); scheitert das, bekommt das Bild seinen
+  alten Namen zurück und das Dokument bleibt unverändert. Danach werden alle
+  Verweise `"bilder/<alt>"` im geöffneten Dokument in einem Schritt ersetzt, den
+  Strg+Z zurücknimmt (die Datei behält dabei den neuen Namen). Andere
+  `.typ`-Dateien im selben Ordner bleiben unverändert; der Dialog weist darauf
+  hin. Ohne Schreibrecht gibt es die Aktion nicht. HEIC-Fotos lassen sich hier
+  nicht umbenennen.
 - Große Fotos (JPEG über 1 MB, lange Seite über 2000 Pixel) werden als
   verkleinerte Kopie `<name>-klein.jpg` eingefügt, die beim ersten Einfügen in
   `bilder/` entsteht; das Original bleibt unverändert, die Leiste zeigt nur das
