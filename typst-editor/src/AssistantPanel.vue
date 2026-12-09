@@ -457,7 +457,7 @@
                     ? 'Recherchiert …'
                     : draft.research.text
                       ? 'Neu recherchieren'
-                      : 'Recherchieren (sendet die Suchanfrage an Mistral)'
+                      : `Recherchieren (sendet die Suchanfrage an ${ownSearch ? 'die Suche des Servers' : 'Mistral'})`
                 }}
               </button>
               <button v-if="draft.research.running" type="button" class="ai-btn" data-ai="research-abort" @click="abortResearch">
@@ -515,7 +515,13 @@
                 </ul>
               </div>
             </template>
-            <p class="ai-muted">
+            <p v-if="ownSearch" class="ai-muted">
+              Recherche: Suche des Servers, ohne Modell. „Recherchieren“ schickt nur die Suchanfrage sofort an die Suche
+              des Servers, nicht erst mit „Senden“; der Server fragt damit Suchmaschinen im Internet. Die Treffer (Titel,
+              Adresse und Ausschnitt, als Markdown) lassen sich hier bearbeiten und gehen angekreuzt mit „Senden“ an das
+              gewählte Modell.
+            </p>
+            <p v-else class="ai-muted">
               {{ researchPlace }} „Recherchieren“ schickt nur die Suchanfrage sofort an Mistral, nicht erst mit „Senden“;
               die Suche berechnet Mistral zusätzlich. Das Ergebnis (Markdown mit Quellen) lässt sich hier bearbeiten und
               geht angekreuzt mit „Senden“ an das gewählte Modell.
@@ -692,10 +698,14 @@ import {
 import {type DocumentImage, documentRequest, readDocument} from './documentService';
 import {describeMistralError, loadServices, loadSkills, loadSkillText, type OfferedModel, type Skill} from './mistral';
 import {
+  buildOwnSearchRequest,
   buildResearchRequest,
+  describeOwnSearchError,
+  OWN_SEARCH_QUERY_LIMIT,
   fetchWebImage,
   researchMarkdown,
   searchRequestBody,
+  sendOwnSearch,
   sendSearchRequest,
   webImageExtension,
   webImagesIn,
@@ -750,6 +760,12 @@ const props = defineProps<{
   saveImage?: (name: string, data: ArrayBuffer) => Promise<string>;
   /** The server offers web search: the review dialog can research on the web as context. */
   webSearch?: boolean;
+  /**
+   * The server has a search of its own (service `search`): the research asks
+   * it for hits, without a model. Without it the research goes to Mistral's
+   * web search (service `web_search`, an older server).
+   */
+  ownSearch?: boolean;
   /** The server fetches images the research names (service `web_images`), for bilder/. */
   webImages?: boolean;
   /** Opens the review dialog for this action and file, once; answered with `started`. */
@@ -807,7 +823,7 @@ const pickedModel = computed(() => props.models?.find((entry) => entry.id === mo
 
 /** Where the data goes; shown in the side panel and in the review dialog. */
 const place = computed(() => placeInfo(pickedModel.value ? modelLabel(pickedModel.value) : (props.model ?? '')));
-/** Who researches: the server's search model, whatever model is picked. */
+/** Who researches without a search of the server's own: its search model, whatever model is picked. */
 const researchPlace = computed(() => `Recherche: ${placeInfo(props.searchModel ?? '')}`.replace(/([^.])$/, '$1.'));
 /** The buttons of the review dialog that send at once, named in the note of the panel. */
 const immediateNote = computed(() => {
@@ -1320,34 +1336,51 @@ async function readFile(file: DraftFile): Promise<void> {
 let researching: {handle: RunningRequest; aborted: boolean} | undefined;
 
 /**
- * Sends the search terms to the research (the server's search model) and
- * takes its result, Markdown with sources, into the dialog. A request of its
- * own, made on the click and listed in the log.
+ * Sends the search terms to the research (the server's own search, or on an
+ * older server its search model) and takes the result, Markdown with sources,
+ * into the dialog. A request of its own, made on the click and listed in the
+ * log.
  */
 async function startResearch(): Promise<void> {
   const current = draft.value;
   const research = current?.research;
   if (!current || !research || research.running || !research.query.trim()) return;
-  const request = buildResearchRequest(research.query.trim());
-  const entry = record('Recherche', searchRequestBody(request));
+  const query = research.query.trim();
+  const own = !!props.ownSearch;
+  if (own && query.length > OWN_SEARCH_QUERY_LIMIT) {
+    current.error = `Die Suchanfrage ist zu lang (${query.length} Zeichen, höchstens ${OWN_SEARCH_QUERY_LIMIT}).`;
+    return;
+  }
+  const ownRequest = buildOwnSearchRequest(query);
+  const request = buildResearchRequest(query);
+  const entry = record('Recherche', own ? ownRequest : searchRequestBody(request));
   research.running = true;
   research.text = '';
   research.searches = [];
   research.sources = [];
   dropResearchImages(research);
   current.error = '';
-  const handle = sendSearchRequest(
-    request,
-    (text) => {
-      research.text = text;
-    },
-    (query) => research.searches.push(query),
-  );
+  // The server's search runs with the terms as they are; Mistral's model names its own.
+  if (own) research.searches.push(query);
+  const handle = own
+    ? sendOwnSearch(ownRequest)
+    : sendSearchRequest(
+        request,
+        (text) => {
+          research.text = text;
+        },
+        (terms) => research.searches.push(terms),
+      );
   const running = {handle, aborted: false};
   researching = running;
   try {
     const answer = await handle.done;
     if (running.aborted) return;
+    if (own && !answer.text) {
+      entry.outcome = 'keine Treffer';
+      current.error = 'Die Suche hat keine Treffer geliefert. Andere Suchbegriffe versuchen.';
+      return;
+    }
     if (!answer.text.trim()) throw new Error('Die Recherche hat keinen Text geliefert.');
     research.sources = answer.sources ?? [];
     research.text = researchMarkdown(answer.text, research.sources);
@@ -1362,7 +1395,7 @@ async function startResearch(): Promise<void> {
     entry.outcome = 'Fehler';
     research.text = '';
     research.include = false;
-    if (draft.value === current) current.error = describeMistralError(err, 'web_search');
+    if (draft.value === current) current.error = own ? describeOwnSearchError(err) : describeMistralError(err, 'web_search');
   } finally {
     if (running.aborted) entry.outcome = 'abgebrochen';
     research.running = false;

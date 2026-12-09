@@ -9,8 +9,9 @@ import type {Plugin} from 'vite';
  * `POST /v1/chat/completions` (streamed as server-sent events),
  * `POST /v1/ocr` (the document service; `ocrTexts` sets what it reads in images),
  * `GET /v1/skills` and `GET /v1/skills/<name>` (skills, when `services` has
- * `skills`), `POST /v1/conversations` (the
- * conversations API with web search, as server-sent events) and
+ * `skills`), `POST /v1/search` (the search of the server itself, when
+ * `services` has `search`: hits as JSON, no model), `POST /v1/conversations`
+ * (the conversations API with web search, as server-sent events) and
  * `POST /v1/web_image` (an image the research names: a PNG for every
  * address on example.org but …/fehlt…, which the "site" answers with 404).
  * No real model is called and nothing is fetched from the web.
@@ -20,7 +21,10 @@ import type {Plugin} from 'vite';
  * cut the connection), DELETE resets both.
  */
 type Behaviour = {
-  /** What the server offers: `chat`, `ocr`, `web_search`, `web_images`, `skills`. */
+  /**
+   * What the server offers: `chat`, `ocr`, `web_search`, `web_images`,
+   * `skills`, `search`. The default is an older server, without `search`.
+   */
   services: string[];
   /** The chat model the server uses, whatever a request names. */
   model: string;
@@ -28,6 +32,12 @@ type Behaviour = {
   models: Array<{id: string; effort: string}>;
   /** A fixed model for web search (`search_model`); empty: none. */
   searchModel: string;
+  /** The hits `POST /v1/search` answers with. */
+  searchResults: Array<{title: string; url: string; snippet: string}>;
+  /** Milliseconds the search takes. */
+  searchDelay: number;
+  /** Answer the search with this error status instead (429 with `Retry-After: 30`). */
+  searchStatus: number;
   /** Limit the server reports for the length of an answer (`max_tokens`); 0: none. */
   maxTokens: number;
   /** Answer text, streamed in pieces. */
@@ -71,6 +81,12 @@ const defaults = (): Behaviour => ({
   model: 'mistral-large-latest',
   models: [],
   searchModel: '',
+  searchResults: [
+    {title: 'Drehmomente für Schrauben', url: 'https://example.org/drehmoment', snippet: 'M4, Festigkeitsklasse 8.8: 2,5 Nm.'},
+    {title: 'Schrauben [Tabelle]', url: 'https://example.com/tabelle?m=4', snippet: 'Anzugsmomente\nnach Norm.'},
+  ],
+  searchDelay: 40,
+  searchStatus: 0,
   maxTokens: 0,
   text: 'Antwort der nachgebildeten Mistral-Dienste.',
   finishReason: 'stop',
@@ -234,6 +250,25 @@ export function mockGateway(base = '/llm'): Plugin {
       if (behaviour.status) return refuse(behaviour.status, `mock status ${behaviour.status}`);
       if (!Array.isArray((entry.body as {messages?: unknown} | null)?.messages)) return refuse(400, 'messages must be a list');
       return complete(res, entry);
+    }
+    // The search of the server itself: the hits in one piece, no model, no stream.
+    if (route === 'POST /mistral/v1/search') {
+      if (!offered('search')) return refuse(404, 'search is not offered');
+      if (behaviour.searchStatus) {
+        if (behaviour.searchStatus === 429) res.setHeader('Retry-After', '30');
+        return refuse(behaviour.searchStatus, `mock status ${behaviour.searchStatus}`);
+      }
+      const query = (entry.body as {query?: unknown} | null)?.query;
+      if (typeof query !== 'string' || !query.trim()) return refuse(400, 'query is missing');
+      if (query.trim().length > 400) return refuse(400, 'query must be at most 400 characters');
+      let closed = false;
+      res.on('close', () => {
+        closed = true;
+        if (!entry.completed) entry.aborted = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, behaviour.searchDelay));
+      if (closed) return;
+      return answer(200, {results: behaviour.searchResults});
     }
     if (route === 'POST /mistral/v1/conversations') {
       if (!offered('web_search')) return refuse(404, 'web_search is not offered');

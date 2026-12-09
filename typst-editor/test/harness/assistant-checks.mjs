@@ -851,7 +851,9 @@ export async function checkAssistant(browser, check) {
   await page.click(ai('cancel'));
   await page.evaluate(() => (window.__pick = undefined));
 
-  // A12g. Research on the web as context, where the server offers it.
+  // A12g. Research on the web as context, where the server offers it. The
+  // mocked server is an older one here, without a search of its own
+  // (`search`, see A17a): the research falls back to Mistral's web search.
   // "Recherchieren" sends only the search terms, on the click, to the
   // server's search model; the result comes into the dialog as Markdown with
   // its sources, editable, and goes along with "Senden" to the picked model
@@ -1599,6 +1601,180 @@ export async function checkAssistant(browser, check) {
   await page.click(ai('cancel'));
   const modelErrors = await page.evaluate(() => window.__harness.errors);
   check(modelErrors.length === 0, `page errors with a choice of model: ${modelErrors.join(' | ')}`);
+
+  // A17a. A server with a search of its own (issue #48, service `search`):
+  // "Recherchieren" asks `POST /v1/search` for hits, without a model and
+  // without Mistral's conversations API, although `web_search` is offered
+  // too. The hits come into the dialog as Markdown, each with title and
+  // address as its source, and go along with "Senden" as <recherche>. (The
+  // older server without `search` is A12g, a server without any search A14a.)
+  const ownSearches = async () => (await mock()).log.filter((entry) => entry.path === '/mistral/v1/search');
+  const conversations = async () => (await mock()).log.filter((entry) => entry.path === '/mistral/v1/conversations');
+  const openResearch = async (terms) => {
+    await page.fill(ai('prompt'), terms);
+    await page.click('.cm-content');
+    await page.keyboard.press('Control+End');
+    await page.click('[data-action="recherche"]');
+    await page.waitForSelector(ai('review'));
+  };
+  const draftError = (text) =>
+    page.waitForFunction(([selector, part]) => document.querySelector(selector)?.textContent.includes(part), [ai('draft-error'), text], {
+      timeout: 15000,
+    });
+  await mock('DELETE');
+  await mock('POST', {services: ['chat', 'ocr', 'web_search', 'web_images', 'search'], searchModel: 'mistral-large-latest', searchDelay: 500});
+  await openEditor('?aiUrl=/llm');
+  await page.click('button[aria-label="Assistent"]');
+  await page.waitForSelector('.ai-panel');
+  await openResearch('Anzugsdrehmoment für Schrauben M4');
+  const ownPlace = (await page.textContent(ai('research'))).replace(/\s+/g, ' ');
+  check(
+    (await page.inputValue(ai('research-query'))) === 'Anzugsdrehmoment für Schrauben M4' &&
+      ownPlace.includes('Recherche: Suche des Servers, ohne Modell.') &&
+      ownPlace.includes('sendet die Suchanfrage an die Suche des Servers') &&
+      !ownPlace.includes('mistral-large-latest') &&
+      !ownPlace.includes('berechnet Mistral'),
+    `with a search of the server the dialog should say where the search terms go, got "${ownPlace}"`,
+  );
+  check((await ownSearches()).length === 0, 'nothing should be searched before "Recherchieren"');
+  const chatBeforeOwn = sent(await mock()).length;
+  await page.click(ai('research-start'));
+  await page.waitForSelector(ai('searching'), {timeout: 10000});
+  check(
+    (await page.textContent(ai('searching'))).includes('Sucht im Internet: Anzugsdrehmoment für Schrauben M4'),
+    'the running search should name the search terms',
+  );
+  await page.waitForSelector(ai('research-include'), {timeout: 30000});
+  const ownSearched = await ownSearches();
+  check(
+    ownSearched.length === 1 &&
+      ownSearched[0].authorization === 'Bearer harness-token' &&
+      ownSearched[0].apiKey === null &&
+      stable(ownSearched[0].body) === stable({query: 'Anzugsdrehmoment für Schrauben M4'}),
+    `only the search terms should go to the search of the server, with the token, got ${JSON.stringify(ownSearched).slice(0, 400)}`,
+  );
+  check(
+    (await conversations()).length === 0 && sent(await mock()).length === chatBeforeOwn,
+    'with a search of the server neither the conversations API nor a chat request should be used for the research',
+  );
+  const hitsText = await page.inputValue(ai('research-text'));
+  check(
+    hitsText ===
+      '- [Drehmomente für Schrauben](https://example.org/drehmoment): M4, Festigkeitsklasse 8.8: 2,5 Nm.\n' +
+        '- [Schrauben Tabelle](https://example.com/tabelle?m=4): Anzugsmomente nach Norm.',
+    `the hits should come as Markdown, each with title and address, got ${JSON.stringify(hitsText)}`,
+  );
+  check(
+    (await page.isChecked(ai('research-include'))) &&
+      (await page.textContent(`label:has(${ai('research-include')})`)).includes('2 Quellen') &&
+      (await page.locator(ai('research-save-images')).count()) === 0,
+    'the hits should be ticked to go along, with their number; no images are offered for them',
+  );
+  const ownEntry = await page.locator(ai('log-entry')).first().textContent();
+  check(
+    ownEntry.includes('Recherche') && ownEntry.includes('"query": "Anzugsdrehmoment für Schrauben M4"') && ownEntry.includes('2 Quellen'),
+    `the log should list the search with exactly what was sent, got "${ownEntry}"`,
+  );
+  const ownChat = JSON.parse(await page.textContent(ai('request')));
+  check(
+    ownChat.messages?.[1]?.content.includes(`<recherche>\n${hitsText}\n</recherche>`),
+    `the request should carry the hits as <recherche>, got ${JSON.stringify(ownChat).slice(0, 300)}`,
+  );
+  await mock('POST', {
+    text: 'Laut Recherche:\n<vorschlag>\nM4: 2,5 Nm #footnote[#link("https://example.org/drehmoment")[Drehmomente]]\n</vorschlag>',
+    delay: 15,
+  });
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('apply'), {timeout: 30000});
+  check(
+    sent(await mock()).length === chatBeforeOwn + 1 && stable(sent(await mock()).at(-1).body) === stable(ownChat),
+    '"Senden" should send the chat request the dialog showed, with the hits',
+  );
+  check((await ownSearches()).length === 1, '"Senden" should not search again');
+  const ownLinks = await page.$$eval(`${ai('sources')} a`, (links) =>
+    links.map((link) => `${link.textContent}|${link.href}|${link.target}|${link.rel}`),
+  );
+  check(
+    ownLinks.join() ===
+      'Drehmomente für Schrauben|https://example.org/drehmoment|_blank|noopener noreferrer,' +
+        'Schrauben Tabelle|https://example.com/tabelle?m=4|_blank|noopener noreferrer',
+    `the answer should list the hits as links, got ${ownLinks}`,
+  );
+  check((await page.textContent(ai('note'))).includes('Laut Recherche'), 'the answer to the request with the hits should be shown');
+  await screenshot('assistent-recherche-eigene-suche');
+  await page.click(ai('discard'));
+  // "Abbrechen" next to the search cuts the connection and drops it; the dialog stays.
+  await mock('POST', {searchDelay: 5000});
+  await openResearch('Anzugsdrehmoment für Schrauben M4');
+  await page.click(ai('research-start'));
+  await page.waitForSelector(ai('research-abort'));
+  await page.waitForTimeout(300);
+  await page.click(ai('research-abort'));
+  await page.waitForTimeout(400);
+  check((await ownSearches()).at(-1).aborted === true, 'aborting the search should cut the connection');
+  check(
+    (await page.locator(ai('review')).count()) === 1 &&
+      (await page.locator(ai('research-text')).count()) === 0 &&
+      (await page.locator(ai('searching')).count()) === 0 &&
+      (await page.locator(ai('log-entry')).first().textContent()).includes('abgebrochen'),
+    'after aborting the dialog should stay, without a result, the log naming the abort',
+  );
+  // "Abbrechen" of the dialog ends a running search as well.
+  await page.click(ai('research-start'));
+  await page.waitForSelector(ai('research-abort'));
+  await page.waitForTimeout(300);
+  await page.click(ai('cancel'));
+  await page.waitForTimeout(400);
+  check(
+    (await ownSearches()).length === 3 && (await ownSearches()).at(-1).aborted === true && (await page.locator(ai('review')).count()) === 0,
+    'closing the dialog should end a running search',
+  );
+  // What the search refuses is reported in the dialog, in words of the search, not of Mistral.
+  await mock('POST', {searchDelay: 10, searchStatus: 429});
+  await openResearch('Anzugsdrehmoment für Schrauben M4');
+  await page.click(ai('research-start'));
+  await draftError('Das Anfragelimit ist erreicht. Bitte in 30 Sekunden noch einmal versuchen.');
+  await mock('POST', {searchStatus: 502});
+  await page.click(ai('research-start'));
+  await draftError('Die Suche des Servers ist gerade nicht erreichbar (Status 502)');
+  await mock('POST', {searchStatus: 504});
+  await page.click(ai('research-start'));
+  await draftError('Die Suche des Servers hat zu lange gebraucht');
+  check((await page.locator(ai('research-text')).count()) === 0, 'a failed search should leave no result');
+  // Search terms the server would refuse as too long are not sent.
+  await mock('POST', {searchStatus: 0});
+  const ownBeforeLong = (await ownSearches()).length;
+  await page.fill(ai('research-query'), 'x'.repeat(401));
+  await page.click(ai('research-start'));
+  await draftError('Die Suchanfrage ist zu lang (401 Zeichen, höchstens 400)');
+  check((await ownSearches()).length === ownBeforeLong, 'search terms that are too long should not be sent');
+  // No hits: said so, nothing to send along.
+  await mock('POST', {searchResults: []});
+  await page.fill(ai('research-query'), 'Anzugsdrehmoment M4');
+  await page.click(ai('research-start'));
+  await draftError('Die Suche hat keine Treffer geliefert');
+  check(
+    (await page.locator(ai('research-text')).count()) === 0 && !(await page.textContent(ai('request'))).includes('<recherche>\n'),
+    'a search without hits should leave no result and nothing in the request',
+  );
+  await page.click(ai('cancel'));
+  check((await conversations()).length === 0, 'with a search of the server the conversations API should never be asked');
+  // A server with its own search only (Mistral's web search switched off) offers the research too.
+  await mock('DELETE');
+  await mock('POST', {services: ['chat', 'search']});
+  await openEditor('?aiUrl=/llm');
+  await page.click('button[aria-label="Assistent"]');
+  await page.waitForSelector('.ai-panel');
+  await openResearch('Anzugsdrehmoment M4');
+  await page.click(ai('research-start'));
+  await page.waitForSelector(ai('research-include'), {timeout: 30000});
+  check(
+    (await ownSearches()).length === 1 && (await page.inputValue(ai('research-text'))).includes('https://example.org/drehmoment'),
+    'a server with only its own search should offer the research and use it',
+  );
+  await page.click(ai('cancel'));
+  const ownSearchErrors = await page.evaluate(() => window.__harness.errors);
+  check(ownSearchErrors.length === 0, `page errors with the search of the server: ${ownSearchErrors.join(' | ')}`);
 
   // A18. A server that delivers skills (issue #46): the panel offers them in
   // place of "Dokumentart" and "Umgang mit den Dateien". The list is asked for

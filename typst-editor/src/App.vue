@@ -448,7 +448,8 @@
         :pick-file="pickAssistantFile"
         :document-service="assistantServices.includes('ocr')"
         :save-image="canUploadImages ? storeAssistantImage : undefined"
-        :web-search="assistantServices.includes('web_search')"
+        :web-search="assistantServices.includes('search') || assistantServices.includes('web_search')"
+        :own-search="assistantServices.includes('search')"
         :web-images="assistantServices.includes('web_images')"
         :start="assistantStart"
         @started="assistantStart = undefined"
@@ -2513,7 +2514,9 @@ async function createFromTemplate(): Promise<void> {
 // --- Assistant (see assistant.ts and AssistantPanel.vue) ----------------------
 
 // What the Mistral services of the server offer: `chat` (without it no
-// assistant), `ocr` ("Text auslesen") and `web_search`. Empty without them.
+// assistant), `ocr` ("Text auslesen"), `search` (research with the server's
+// own search) and `web_search` (research with Mistral's, the fallback on an
+// older server). Empty without them.
 const assistantServices = ref<string[]>([]);
 /** Name of the chat model as the server reports it, for display. */
 const assistantModel = ref('');

@@ -206,8 +206,9 @@ erste Modell des Servers ist vorgewählt, die Wahl merkt sich der Browser. Ein
 gemerktes Modell, das der Server nicht mehr anbietet, weicht seinem ersten.
 Die Anfrage nennt das gewählte Modell (`model`); der Server nimmt es nur aus
 seiner Liste und setzt den Denkaufwand selbst. Mit nur einem Modell gibt es
-kein Feld. Im Internet recherchiert immer das Suchmodell des Servers (siehe
-unten), denn nicht jedes Modell kann suchen (GLM-5.4 nicht).
+kein Feld. Die Recherche im Internet hängt nicht am gewählten Modell: Sie nutzt
+die eigene Suche des Servers, ohne Modell, und auf einem älteren Server dessen
+Suchmodell (siehe unten), denn nicht jedes Modell kann suchen (GLM-5.4 nicht).
 
 **Einschalten und abschalten.** Der Assistent ist aus, solange `apps.yaml`
 die Adresse des Dienstes nicht nennt:
@@ -314,18 +315,33 @@ beim Klick hinaus, also vor „Senden“, genau einmal und steht im Protokoll de
 Sitzung (`src/documentService.ts`).
 
 **Im Internet recherchieren (Recherche als Kontext).** Bietet der Server den
-Dienst `web_search` an, hat der Abschnitt „Kontext und Formatierung“ des
+Dienst `search` (seine eigene Suche) oder `web_search` (Mistrals Websuche) an,
+hat der Abschnitt „Kontext und Formatierung“ des
 Prüfdialogs neben „Datei“ (Dateien aus OpenCloud, wie oben), „Screenshot“
 und „Formatierung“ (siehe unten) den Tab „Web“, ähnlich wie „Text auslesen“ bei Dateien: ein Feld für die
 Suchanfrage und den Knopf „Recherchieren“. Der Dialog beginnt bei „Datei“,
 die Schnellaktion „Im Internet recherchieren …“ bei „Web“; die Tabs nennen,
 was mitgeht („Datei (2)“, „Web (Ergebnis)“), und beides kann zusammen
 mitgehen. Der Knopf schickt nur die
-Suchanfrage sofort an Mistral, nicht erst mit „Senden“; Ausschnitt, Dateien
-und Anweisung gehen nicht zur Recherche. Es recherchiert das Suchmodell des
-Servers (`LLM_MISTRAL_SEARCH_MODEL`, Vorgabe `mistral-large-latest`), gleich
-welches Modell gewählt ist; der Abschnitt nennt es. Während der Recherche
-zeigt der Dialog, wonach gesucht wird, „Abbrechen“ verwirft das Teilergebnis.
+Suchanfrage sofort los, nicht erst mit „Senden“; Ausschnitt, Dateien
+und Anweisung gehen nicht zur Recherche. Wohin, richtet sich nach dem Server
+(`GET <aiUrl>/mistral/v1/services`):
+
+- Mit `search` geht die Suchanfrage (höchstens 400 Zeichen) an die eigene
+  Suche des Servers (SearXNG, opencloud-compose: `ai/websearch.yml`). Kein
+  Modell ist beteiligt: Der Dienst liefert höchstens fünf Treffer, und der
+  Editor setzt sie als Liste in den Dialog, je Treffer Titel und Adresse als
+  Link und dahinter der Ausschnitt. Das gilt auch, wenn der Server daneben
+  `web_search` anbietet.
+- Ohne `search`, aber mit `web_search` (älterer Server) recherchiert wie
+  bisher das Suchmodell des Servers über Mistrals Conversations-API
+  (`LLM_MISTRAL_SEARCH_MODEL`, Vorgabe `mistral-large-latest`), gleich welches
+  Modell gewählt ist; der Abschnitt nennt es, und Mistral berechnet die Suchen
+  zusätzlich. Das Ergebnis ist hier eine Zusammenfassung des Suchmodells.
+
+Der Abschnitt sagt, wohin die Suchanfrage geht. Während der Recherche
+zeigt der Dialog, wonach gesucht wird; „Abbrechen“ neben dem Knopf und das
+Schließen des Dialogs beenden die laufende Suche und verwerfen ihr Ergebnis.
 Das Ergebnis kommt als Markdown mit den Quellen als Links in den Dialog
 (Quellen, die der Text nicht verlinkt, als Liste darunter), ist änderbar und
 geht angekreuzt mit „Senden“ als Block `<recherche>` an das gewählte Modell,
@@ -333,9 +349,14 @@ z. B. GLM-5.4. Die Systemvorgabe verlangt für Angaben daraus Belege im
 Vorschlag als Fußnote mit dem Link aus der Recherche; unter der Antwort stehen
 die Quellen der mitgesendeten Recherche. Die Schnellaktion „Im Internet
 recherchieren …“ öffnet den Dialog mit dem Text des Eingabefelds als
-Suchanfrage. Mistral berechnet die Suchen zusätzlich.
+Suchanfrage. Lehnt die eigene Suche ab oder ist sie nicht erreichbar (Grenze
+erreicht, Status 429 mit Wartezeit; Status 502 oder 504), steht das im Dialog;
+ohne Treffer ebenso.
 
-**Bilder aus der Recherche.** Wie „Bilder nach bilder/ legen“ bei einer
+**Bilder aus der Recherche.** Nur auf dem alten Weg über Mistrals Websuche:
+Die Treffer der eigenen Suche nennen keine Bilder, der Knopf erscheint dort
+nur, wenn jemand selbst ein `![…](https://…)` in das Ergebnis schreibt. Ob die
+Vorschaubilder der Treffer dazukommen sollen, ist offen (Issue #48). Wie „Bilder nach bilder/ legen“ bei einer
 ausgelesenen Datei: Die Vorgabe der Recherche bittet um höchstens drei
 passende Bilder aus den Quellen als `![Beschreibung](https://…)`. Nennt das
 Ergebnis solche Bilder und bietet der Server den Dienst `web_images` an, legt
@@ -393,18 +414,23 @@ herausnehmen. Die Wünsche gehen als Block „Formatierungswünsche“ mit und
 gelten laut Systemvorgabe wie die Anweisung; jeder neue Dialog beginnt ohne
 sie, „Nachbessern“ behält sie.
 
-Die Recherche geht an `POST <aiUrl>/mistral/v1/conversations`
+Die Recherche geht an `POST <aiUrl>/mistral/v1/search` mit
+`{"query": "…"}` und dem Token von OpenCloud; die Antwort ist
+`{"results": [{"title", "url", "snippet"}]}`. Auf einem Server ohne `search`
+geht sie an `POST <aiUrl>/mistral/v1/conversations`
 (Conversations-API mit dem Werkzeug `web_search`, Funktion
 `betaConversationsStartStream` des SDK) mit einer eigenen Vorgabe
-(`RESEARCH_PROMPT`: Deutsch, Markdown, jede Angabe mit Quelle). Sie steht wie
-„Text auslesen“ im Protokoll der Sitzung. `mistral-services` setzt Modell,
-Werkzeuge und Denkstufe selbst und lässt bei Mistral nichts speichern
-(`store: false`; `src/webSearch.ts`).
+(`RESEARCH_PROMPT`: Deutsch, Markdown, jede Angabe mit Quelle);
+`mistral-services` setzt dort Modell, Werkzeuge und Denkstufe selbst und lässt
+bei Mistral nichts speichern (`store: false`). Beides steht wie
+„Text auslesen“ im Protokoll der Sitzung (`src/webSearch.ts`). Der Rückfall
+hält den Code des SDK für die Conversations-API im Bundle; er kann entfallen,
+sobald kein Server ohne `search` mehr läuft.
 
 **Datenfluss.**
 
 1. Beim Öffnen des Editors fragt er einmal `GET <aiUrl>/mistral/v1/services`,
-   welche Dienste der Server anbietet (`chat`, `ocr`, `web_search`,
+   welche Dienste der Server anbietet (`chat`, `ocr`, `search`, `web_search`,
    `web_images`, `skills`) und
    welche Modelle (`model`, `models`, `search_model`). Das ist der einzige
    Abruf ohne Klick; er enthält nichts
@@ -469,7 +495,7 @@ der Dienste und der Skills, Fehlermeldungen), `src/assistant.ts` (Systemvorgabe,
 Dokumentarten, Aufbau der Anfrage, Senden), `src/AssistantPanel.vue`
 (Seitenleiste, Prüfdialog), `src/officeText.ts` (Text aus Word- und
 OpenDocument-Dateien), `src/documentService.ts` (Mistrals Dokumentendienst)
-und `src/webSearch.ts` (Recherche mit Mistrals Websuche).
+und `src/webSearch.ts` (Recherche mit der Suche des Servers oder Mistrals Websuche).
 
 ## Entwicklung
 
@@ -554,8 +580,13 @@ und mit Token; danach geht der Text mit statt der Datei; Bilder nach
 Recherche (Tabs „Datei“ und „Web“, nichts vor dem Klick, nur die Suchanfrage geht hin, Suchbegriff
 während der Recherche, Ergebnis als Markdown mit Quellen, bearbeitet und
 angekreuzt als `<recherche>` im Chat, abgewählt nicht, Abbrechen, Fehlermeldung
-im Dialog, Quellen unter der Antwort, ohne den Dienst `web_search` kein
-Abschnitt und keine Schnellaktion; Bilder des Ergebnisses erst beim Klick über
+im Dialog, Quellen unter der Antwort, ohne die Dienste `search` und `web_search` kein
+Abschnitt und keine Schnellaktion; gegen einen Server mit `search` die eigene
+Suche: nur `{"query"}` an `/v1/search`, kein Aufruf der Conversations-API,
+Treffer als Markdown und als `<recherche>` im Chat, Quellen als Links unter
+der Antwort, Abbrechen neben dem Knopf und über den Dialog, Meldungen bei
+429, 502 und 504, zu lange Suchanfrage, keine Treffer, Server nur mit
+`search`; gegen den älteren Server der Rückfall auf `web_search`; Bilder des Ergebnisses erst beim Klick über
 den Server geholt, nach `bilder/` gelegt und im Ergebnis umbenannt, ein
 fehlendes mit Grund und als Adresse belassen); Screenshots (Strg+V im Dialog,
 Text mit Bild in einem Textfeld bleibt Text, Ziehen, Aufnahme des Bildschirms
