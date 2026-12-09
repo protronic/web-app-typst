@@ -245,6 +245,27 @@ Dokuments“ mit; der Text steht im Prüfdialog und ist dort änderbar. Die Wahl
 merkt sich der Browser (`localStorage`). Die Texte stehen in
 `DOCUMENT_CONTEXTS` (`src/assistant.ts`).
 
+**Skills vom Server.** Bietet der Server Skills an (Dienst `skills` in
+`GET <aiUrl>/mistral/v1/services`; in opencloud-compose die Dateien
+`config/skills/<name>/SKILL.md`), steht in der Seitenleiste und im Prüfdialog
+statt „Dokumentart“ die Auswahl „Skill“: Anweisungen für wiederkehrende
+Aufgaben, mit Name und Beschreibung vom Server, oder „Ohne Skill“. Die Liste
+(`GET …/v1/skills`, ohne Texte) holt der Editor beim Öffnen des Assistenten,
+den Text eines Skills (`GET …/v1/skills/<name>`) erst bei dessen Auswahl,
+beides mit dem Token von OpenCloud. Der Text steht im Prüfdialog, ist dort
+änderbar und geht als eigener Absatz „Skill „…“ (Anweisungen für diese
+Aufgabe)“ mit; der Server selbst setzt nichts in die Anfrage. Die Wahl merkt
+sich der Browser (`localStorage`); die Auswahl im Prüfdialog gilt nur für
+diese Anfrage. Mit Skills entfallen die festen Texte für „Dokumentart“ und
+„Umgang mit den Dateien“: Es geht genau ein Skill mit, eine Dokumentart oder
+ein Umgang mit Dateien. „Datei nach Typst umwandeln …“ beginnt ohne gewählten
+Skill mit `dateien-formatierung-erhalten`, wenn der Server ihn anbietet.
+Bietet der Server keine Skills an (ältere Server) oder ist die Liste leer,
+bleibt alles bei den festen Texten. Schlägt der Abruf der Liste fehl, sagt
+die Seitenleiste das, und es gelten ebenfalls die festen Texte; lässt sich
+der Text eines Skills nicht laden, sagt der Prüfdialog das, und die Anfrage
+geht ohne ihn.
+
 **Dateien aus OpenCloud als Kontext.** Im Dialog „Anfrage prüfen“ öffnet
 „Datei aus OpenCloud hinzufügen …“ den Dateidialog von OpenCloud (derselbe
 wie hinter „Öffnen“ im Dateimenü der Editoren, `FilePickerModal`), beginnend
@@ -384,10 +405,12 @@ Werkzeuge und Denkstufe selbst und lässt bei Mistral nichts speichern
 
 1. Beim Öffnen des Editors fragt er einmal `GET <aiUrl>/mistral/v1/services`,
    welche Dienste der Server anbietet (`chat`, `ocr`, `web_search`,
-   `web_images`) und
+   `web_images`, `skills`) und
    welche Modelle (`model`, `models`, `search_model`). Das ist der einzige
    Abruf ohne Klick; er enthält nichts
-   aus dem Dokument.
+   aus dem Dokument. Bietet der Server Skills an, holt das Öffnen des
+   Assistenten ihre Liste und die Auswahl eines Skills dessen Text; auch
+   diese Abrufe enthalten nichts aus dem Dokument.
 2. Jede Aktion öffnet zuerst den Dialog „Anfrage prüfen“. Er zeigt, wohin die
    Daten gehen (Mistral, EU, mit dem Namen des Modells), die Anweisung, die
    Dokumentart mit ihrem Kontext und den Ausschnitt des Dokuments (alle
@@ -442,7 +465,7 @@ Nachdenken des Modells mitzählt. Setzt der Server eine (`LLM_MISTRAL_MAX_TOKENS
 in opencloud-compose), nennt der Prüfdialog sie.
 
 Der Code liegt in `src/mistral.ts` (Adresse und Token, Client des SDK, Abruf
-der Dienste, Fehlermeldungen), `src/assistant.ts` (Systemvorgabe, Aktionen,
+der Dienste und der Skills, Fehlermeldungen), `src/assistant.ts` (Systemvorgabe, Aktionen,
 Dokumentarten, Aufbau der Anfrage, Senden), `src/AssistantPanel.vue`
 (Seitenleiste, Prüfdialog), `src/officeText.ts` (Text aus Word- und
 OpenDocument-Dateien), `src/documentService.ts` (Mistrals Dokumentendienst)
@@ -545,7 +568,12 @@ Protokoll, die gemerkte Dokumentart und kein Assistent ohne den Dienst
 `chat`; die Modellauswahl (kein Feld ohne Liste, das erste Modell vorgewählt,
 das gewählte im Chat, die Recherche ohne Modellwahl, gemerkt, Rückfall bei
 einem nicht mehr angebotenen Modell, das Suchmodell im Abschnitt der
-Recherche). Zu „Namen vorschlagen …“ (`checkImageNames`) prüft er: keine Aktion
+Recherche); die Skills (Liste erst beim Öffnen des Assistenten und mit Token,
+Text erst bei der Auswahl und nur einmal, Skill statt Dokumentart und Umgang
+mit den Dateien, Text im Dialog und als Absatz der Anfrage, geändert gesendet,
+gemerkt, „Ohne Skill“, Vorgabe bei „Datei nach Typst umwandeln …“, Hinweis
+ohne Blockade bei einem Fehler des Texts und der Liste, ohne den Dienst
+`skills` kein Abruf und die festen Texte wie bisher). Zu „Namen vorschlagen …“ (`checkImageNames`) prüft er: keine Aktion
 ohne `ocr`, ohne `chat` und ohne Schreibrecht; Vorauswahl der kryptischen
 Namen; nichts gesendet vor dem Klick; ein Aufruf des Dokumentendienstes je Bild
 und eine Chat-Anfrage ohne Bilddaten; kein Vorschlag für ein Bild ohne Text;

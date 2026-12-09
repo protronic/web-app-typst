@@ -276,6 +276,9 @@ export function decodeText(data: ArrayBuffer): string {
  * Kinds of documents with the conventions that go along as context. The text
  * is shown in the review dialog and can be changed there. (Not to be confused
  * with DOCUMENT_KINDS in template.ts, the kinds of a new document.)
+ *
+ * These fixed texts and FILE_MODES are for servers without skills: where the
+ * server delivers skills, the chosen skill goes along instead.
  */
 export const DOCUMENT_CONTEXTS: Array<{id: string; label: string; context: string}> = [
   {id: '', label: 'Ohne Angabe', context: ''},
@@ -321,10 +324,12 @@ export const DOCUMENT_CONTEXTS: Array<{id: string; label: string; context: strin
  * How files that go along are to be converted. The text is shown in the review
  * dialog, can be changed there and goes along as its own block.
  */
-export const FILE_MODES: Array<{id: string; label: string; text: string}> = [
+export const FILE_MODES: Array<{id: string; label: string; text: string; skill?: string}> = [
   {id: '', label: 'Ohne Vorgabe', text: ''},
   {
     id: 'erhalten',
+    // The skill of the server that stands for this mode where it delivers skills.
+    skill: 'dateien-formatierung-erhalten',
     label: 'Formatierung erhalten',
     text:
       'Erhalte Aufbau und Formatierung der Datei so genau, wie Typst es zulässt: Gliederung, Reihenfolge, Listen, Tabellen mit ihren Spalten und Kopfzeilen, Hervorhebungen, Formeln und Fußnoten. Der Wortlaut bleibt unverändert; nichts wird gekürzt, ergänzt oder umgestellt.',
@@ -332,12 +337,14 @@ export const FILE_MODES: Array<{id: string; label: string; text: string}> = [
   {
     id: 'verbessern',
     label: 'Verbessern',
+    skill: 'dateien-verbessern',
     text:
       'Übernimm den Inhalt vollständig und verbessere dabei die Form: klare Gliederung, kurze Sätze, einheitliche Begriffe und Schreibweisen, korrigierte Rechtschreibung und Grammatik; Aufzählungen und Tabellen dort, wo sie den Inhalt übersichtlicher machen. Ist eine Dokumentart angegeben, gelten ihre Gepflogenheiten. Fakten, Zahlen, Einheiten und Bezeichner bleiben unverändert; nichts wird erfunden oder weggelassen. Nenne in der Erläuterung kurz, was du geändert hast.',
   },
   {
     id: 'text',
     label: 'Nur Text',
+    skill: 'dateien-nur-text',
     text:
       'Übernimm nur den Text: Überschriften und Absätze im Wortlaut, ohne Tabellen, Hervorhebungen, Bilder und Platzhalter für Bilder. Inhalte von Tabellen werden einfache Listen.',
   },
@@ -387,6 +394,11 @@ export type RequestParts = {
   context?: string;
   /** How the files are to be converted (see FILE_MODES), may be empty. */
   fileMode?: string;
+  /**
+   * A skill of the server (mistral.ts) with its text as the dialog shows it.
+   * Where the server delivers skills, it stands in for `context` and `fileMode`.
+   */
+  skill?: {name: string; text: string};
   /** The result of a research on the web (Markdown with sources), may be empty. */
   research?: string;
   /** Screenshots pasted or taken in the dialog; each goes along as an image after its name. */
@@ -417,6 +429,7 @@ const SCOPE_INTRO: Record<Exclude<Scope, 'none'>, string> = {
 export function composeMessage(parts: RequestParts): string {
   const blocks = [parts.instruction.trim()];
   if (parts.formatting?.trim()) blocks.push(`Formatierungswünsche:\n${parts.formatting.trim()}`);
+  if (parts.skill?.text.trim()) blocks.push(`Skill „${parts.skill.name}“ (Anweisungen für diese Aufgabe):\n${parts.skill.text.trim()}`);
   if (parts.context?.trim()) blocks.push(`Kontext zur Art des Dokuments:\n${parts.context.trim()}`);
   if (parts.scope === 'none') {
     blocks.push('Es geht kein Ausschnitt mit; der Vorschlag wird an der Schreibmarke eingefügt.');

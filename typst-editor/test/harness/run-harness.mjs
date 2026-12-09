@@ -1321,6 +1321,9 @@ try {
   const enabledCount = await page.evaluate(
     () => document.querySelectorAll('.toolbar button:enabled').length,
   );
+  // Switching to the editor focuses it one frame later; wait for that, or it
+  // takes the focus from the toolbar again.
+  await page.waitForFunction(() => document.activeElement?.classList.contains('cm-content'));
   await page.focus('.toolbar button:enabled');
   for (let i = 1; i < enabledCount; i++) await page.keyboard.press('Tab');
   const lastFocused = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'));

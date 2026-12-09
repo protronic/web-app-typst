@@ -1600,6 +1600,188 @@ export async function checkAssistant(browser, check) {
   const modelErrors = await page.evaluate(() => window.__harness.errors);
   check(modelErrors.length === 0, `page errors with a choice of model: ${modelErrors.join(' | ')}`);
 
+  // A18. A server that delivers skills (issue #46): the panel offers them in
+  // place of "Dokumentart" and "Umgang mit den Dateien". The list is asked for
+  // when the assistant opens, the text of a skill when it is chosen; the text
+  // stands in the review dialog, editable, and goes along as a block of its own.
+  const SKILL_SERVICES = ['chat', 'ocr', 'web_search', 'web_images', 'skills'];
+  const skillRequests = async () =>
+    (await mock()).log.filter((entry) => entry.path.startsWith('/mistral/v1/skills')).map((entry) => entry.path.slice('/mistral/v1/'.length));
+  const openAssistant = async () => {
+    await openEditor('?aiUrl=/llm');
+    await page.click('button[aria-label="Assistent"]');
+    await page.waitForSelector('.ai-panel');
+  };
+  await mock('DELETE');
+  await mock('POST', {services: SKILL_SERVICES});
+  await page.evaluate(() => {
+    window.localStorage.removeItem('typst-editor.aiSkill');
+    window.localStorage.setItem('typst-editor.aiDocumentKind', 'pruefanweisung');
+  });
+  await openEditor('?aiUrl=/llm');
+  await page.waitForSelector('button[aria-label="Assistent"]', {timeout: 10000});
+  await page.waitForTimeout(500);
+  check((await skillRequests()).length === 0, 'opening the editor should not ask for skills');
+  await page.click('button[aria-label="Assistent"]');
+  await page.waitForSelector(ai('skill'), {timeout: 10000});
+  const offeredSkills = await page.$$eval(`${ai('skill')} option`, (options) => options.map((option) => option.value));
+  check(
+    offeredSkills.join() === ',pruefanweisung,dateien-formatierung-erhalten,dateien-nur-text',
+    `the panel should offer the skills of the server and "Ohne Skill", got ${offeredSkills}`,
+  );
+  check(
+    (await page.locator(ai('kind')).count()) === 0 && (await page.inputValue(ai('skill'))) === '',
+    'with skills the kind of document should give way, and no skill should be chosen unasked',
+  );
+  state = await mock();
+  check(
+    (await skillRequests()).join() === 'skills' &&
+      state.log.every((entry) => entry.authorization === 'Bearer harness-token' && entry.apiKey === null),
+    `opening the assistant should ask for the list only, with the token, got ${await skillRequests()}`,
+  );
+  await page.selectOption(ai('skill'), 'pruefanweisung');
+  check(
+    (await page.textContent(ai('skill-description'))).includes('Gepflogenheiten einer Prüfanweisung'),
+    'the panel should show the description of the chosen skill',
+  );
+  await page.fill(ai('prompt'), '');
+  await review('korrigieren');
+  await page.waitForSelector(ai('skill-text'));
+  check((await skillRequests()).join() === 'skills,skills/pruefanweisung', `choosing a skill should ask for its text once, got ${await skillRequests()}`);
+  check(
+    (await page.inputValue(ai('review-skill'))) === 'pruefanweisung' &&
+      (await page.inputValue(ai('skill-text'))).startsWith('# Prüfanweisung') &&
+      (await page.locator(ai('review-kind')).count()) === 0,
+    'the dialog should show the chosen skill with its text, and no kind of document',
+  );
+  const skillBlock = 'Skill „pruefanweisung“ (Anweisungen für diese Aufgabe):';
+  let shownSkill = JSON.parse(await page.textContent(ai('request'))).messages[1].content;
+  check(
+    shownSkill.includes(`${skillBlock}\n# Prüfanweisung\n\nJeder Prüfschritt`) && !shownSkill.includes('Kontext zur Art des Dokuments'),
+    `the skill should be a block of the request in place of the fixed context, got ${shownSkill}`,
+  );
+  await screenshot('assistent-skill');
+  await page.fill(ai('skill-text'), 'Sollwerte nie schätzen.');
+  shownSkill = JSON.parse(await page.textContent(ai('request'))).messages[1].content;
+  check(
+    shownSkill.includes(`${skillBlock}\nSollwerte nie schätzen.`) && !shownSkill.includes('Jeder Prüfschritt'),
+    'the changed text of the skill should be in the shown request',
+  );
+  // A file brings no "Umgang mit den Dateien": the skills stand in for it.
+  await page.evaluate(() => {
+    window.__files.set('/alt/anleitung.md', '# Montage\n\n1. Deckel aufsetzen.\n');
+    window.__pick = '/alt/anleitung.md';
+  });
+  await page.click(ai('add-file'));
+  await page.waitForSelector(ai('file-text'));
+  check((await page.locator(ai('file-mode')).count()) === 0, 'with skills there should be no fixed file mode');
+  shownSkill = JSON.parse(await page.textContent(ai('request'))).messages[1].content;
+  await mock('POST', {text: 'Gern.\n<vorschlag>\nKorrigiert.\n</vorschlag>'});
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('apply'), {timeout: 30000});
+  check(
+    sent(await mock()).at(-1)?.body.messages[1].content === shownSkill && shownSkill.includes(`${skillBlock}\nSollwerte nie schätzen.`),
+    'the request should carry the changed text of the skill, as the dialog showed it',
+  );
+  await page.click(ai('discard'));
+  check(
+    (await page.evaluate(() => window.localStorage.getItem('typst-editor.aiSkill'))) === 'pruefanweisung',
+    'the chosen skill should be remembered',
+  );
+  // A new dialog starts with the text of the server again; "Ohne Skill" in
+  // the dialog sends none and leaves the remembered choice.
+  await review('korrigieren');
+  await page.waitForSelector(ai('skill-text'));
+  check((await page.inputValue(ai('skill-text'))).startsWith('# Prüfanweisung'), 'a new dialog should start with the text of the server');
+  await page.selectOption(ai('review-skill'), '');
+  check(
+    (await page.locator(ai('skill-text')).count()) === 0 && !(await page.textContent(ai('request'))).includes('Skill „'),
+    'without a skill no block should go along',
+  );
+  await page.click(ai('cancel'));
+  check((await page.inputValue(ai('skill'))) === 'pruefanweisung', 'the choice in the dialog should not change the remembered skill');
+  check((await skillRequests()).join() === 'skills,skills/pruefanweisung', 'a text that is loaded should not be asked for again');
+  // Without a chosen skill "Datei nach Typst umwandeln" starts with the skill
+  // that stands for "Formatierung erhalten".
+  await page.selectOption(ai('skill'), '');
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.click('[data-action="datei-umwandeln"]');
+  await page.waitForSelector(ai('skill-text'));
+  check(
+    (await page.inputValue(ai('review-skill'))) === 'dateien-formatierung-erhalten' &&
+      (await page.textContent(ai('request'))).includes('Skill „dateien-formatierung-erhalten“'),
+    'converting a file should start with the skill for keeping the formatting',
+  );
+  // A text that cannot be fetched: a hint, and the request goes without the skill.
+  await mock('POST', {skillStatus: 503});
+  await page.selectOption(ai('review-skill'), 'dateien-nur-text');
+  await page.waitForSelector(ai('skill-error'));
+  check(
+    (await page.textContent(ai('skill-error'))).includes('konnte nicht geladen werden') &&
+      (await page.locator(ai('skill-text')).count()) === 0 &&
+      !(await page.textContent(ai('request'))).includes('Skill „') &&
+      !(await page.isDisabled(ai('send'))),
+    'a skill that cannot be fetched should show a hint and not block the request',
+  );
+  await mock('POST', {text: '<vorschlag>\n= Montage\n</vorschlag>'});
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('apply'), {timeout: 30000});
+  check(!sent(await mock()).at(-1)?.body.messages[1].content.includes('Skill „'), 'the request should go without the skill that failed');
+  await page.click(ai('discard'));
+  await page.evaluate(() => (window.__pick = undefined));
+  // Loaded again the choice is still there; the list that cannot be fetched
+  // shows a hint and leaves the fixed texts.
+  await mock('POST', {skillStatus: 0});
+  await page.selectOption(ai('skill'), 'pruefanweisung');
+  await openAssistant();
+  await page.waitForSelector(ai('skill'), {timeout: 10000});
+  check((await page.inputValue(ai('skill'))) === 'pruefanweisung', 'the chosen skill should be there after loading again');
+  await mock('POST', {skillsStatus: 500});
+  await openAssistant();
+  await page.waitForSelector(ai('skills-error'), {timeout: 10000});
+  check(
+    (await page.textContent(ai('skills-error'))).includes('Skills des Servers konnten nicht geladen werden') &&
+      (await page.locator(ai('skill')).count()) === 0 &&
+      (await page.inputValue(ai('kind'))) === 'pruefanweisung',
+    'a list of skills that cannot be fetched should show a hint and leave the kind of document',
+  );
+  await review('korrigieren');
+  check(
+    (await page.inputValue(ai('context'))).includes('Prüfanweisung') &&
+      (await page.textContent(ai('request'))).includes('Kontext zur Art des Dokuments') &&
+      !(await page.isDisabled(ai('send'))),
+    'without the list the fixed context should go along and the assistant should work',
+  );
+  await page.click(ai('cancel'));
+  // A server without skills is not asked for them: the fixed texts as before.
+  await mock('DELETE');
+  await openAssistant();
+  await page.waitForSelector(ai('kind'));
+  await page.evaluate(() => (window.__pick = '/alt/anleitung.md'));
+  await page.evaluate(() => window.__files.set('/alt/anleitung.md', '# Montage\n'));
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.click('[data-action="datei-umwandeln"]');
+  await page.waitForSelector(ai('file-text'));
+  check(
+    (await page.locator(ai('skill')).count()) === 0 &&
+      (await page.locator(ai('skills-error')).count()) === 0 &&
+      (await page.locator(ai('review-skill')).count()) === 0 &&
+      (await page.inputValue(ai('review-kind'))) === 'pruefanweisung' &&
+      (await page.inputValue(ai('file-mode'))) === 'erhalten' &&
+      (await skillRequests()).length === 0,
+    'without skills at the server the kind of document and the file mode should be offered as before, and no skill asked for',
+  );
+  await page.click(ai('cancel'));
+  await page.evaluate(() => {
+    window.__pick = undefined;
+    window.localStorage.removeItem('typst-editor.aiSkill');
+    window.localStorage.removeItem('typst-editor.aiDocumentKind');
+  });
+  const skillErrors = await page.evaluate(() => window.__harness.errors);
+  check(skillErrors.length === 0, `page errors with skills: ${skillErrors.join(' | ')}`);
+
   await mock('DELETE');
   await context.close();
 }

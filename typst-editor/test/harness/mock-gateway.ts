@@ -7,7 +7,9 @@ import type {Plugin} from 'vite';
  * page. Everything is below `/llm/mistral`, in Mistral's own format:
  * `GET /v1/services` (what is offered and the name of the chat model),
  * `POST /v1/chat/completions` (streamed as server-sent events),
- * `POST /v1/ocr` (the document service; `ocrTexts` sets what it reads in images), `POST /v1/conversations` (the
+ * `POST /v1/ocr` (the document service; `ocrTexts` sets what it reads in images),
+ * `GET /v1/skills` and `GET /v1/skills/<name>` (skills, when `services` has
+ * `skills`), `POST /v1/conversations` (the
  * conversations API with web search, as server-sent events) and
  * `POST /v1/web_image` (an image the research names: a PNG for every
  * address on example.org but …/fehlt…, which the "site" answers with 404).
@@ -18,7 +20,7 @@ import type {Plugin} from 'vite';
  * cut the connection), DELETE resets both.
  */
 type Behaviour = {
-  /** What the server offers: `chat`, `ocr`, `web_search`, `web_images`. */
+  /** What the server offers: `chat`, `ocr`, `web_search`, `web_images`, `skills`. */
   services: string[];
   /** The chat model the server uses, whatever a request names. */
   model: string;
@@ -44,6 +46,12 @@ type Behaviour = {
   ocrTexts: string[];
   /** Answer the document service with this error status instead. */
   ocrStatus: number;
+  /** The skills the server delivers when `services` has `skills`. */
+  skills: Array<{name: string; description: string; text: string}>;
+  /** Answer the list of skills with this error status instead. */
+  skillsStatus: number;
+  /** Answer the text of a skill with this error status instead. */
+  skillStatus: number;
 };
 
 type Entry = {
@@ -70,6 +78,25 @@ const defaults = (): Behaviour => ({
   status: 0,
   ocrTexts: [],
   ocrStatus: 0,
+  skills: [
+    {
+      name: 'pruefanweisung',
+      description: 'Gepflogenheiten einer Prüfanweisung mit Protokoll. Passt, wenn ein Prüfablauf beschrieben wird.',
+      text: '# Prüfanweisung\n\nJeder Prüfschritt nennt Prüfmerkmal, Sollwert mit Toleranz und Einheit.',
+    },
+    {
+      name: 'dateien-formatierung-erhalten',
+      description: 'Dateien mit Aufbau und Formatierung übernehmen.',
+      text: 'Erhalte Aufbau und Formatierung der Datei so genau, wie Typst es zulässt.',
+    },
+    {
+      name: 'dateien-nur-text',
+      description: 'Aus Dateien nur den Text übernehmen.',
+      text: 'Übernimm nur den Text der Datei.',
+    },
+  ],
+  skillsStatus: 0,
+  skillStatus: 0,
 });
 
 // What Mistral's OCR answers for a document of two pages with one image
@@ -170,6 +197,18 @@ export function mockGateway(base = '/llm'): Plugin {
       });
     }
     const offered = (service: string): boolean => behaviour.services.includes(service);
+    // Skills as mistral-services delivers them: the list without texts, one skill with its text.
+    if (route === 'GET /mistral/v1/skills') {
+      if (!offered('skills')) return refuse(404, 'skills are not offered');
+      if (behaviour.skillsStatus) return refuse(behaviour.skillsStatus, `mock status ${behaviour.skillsStatus}`);
+      return answer(200, {skills: behaviour.skills.map(({name, description}) => ({name, description}))});
+    }
+    if (req.method === 'GET' && path.startsWith('/mistral/v1/skills/')) {
+      if (!offered('skills')) return refuse(404, 'skills are not offered');
+      if (behaviour.skillStatus) return refuse(behaviour.skillStatus, `mock status ${behaviour.skillStatus}`);
+      const skill = behaviour.skills.find(({name}) => name === path.slice('/mistral/v1/skills/'.length));
+      return skill ? answer(200, skill) : refuse(404, 'unknown skill');
+    }
     if (route === 'POST /mistral/v1/ocr') {
       if (!offered('ocr')) return refuse(404, 'ocr is not offered');
       if (behaviour.ocrStatus) return refuse(behaviour.ocrStatus, `mock status ${behaviour.ocrStatus}`);

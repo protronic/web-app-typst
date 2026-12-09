@@ -18,7 +18,20 @@
         <option v-for="entry in models" :key="entry.id" :value="entry.id">{{ modelLabel(entry) }}</option>
       </select>
     </label>
-    <label class="ai-kind">
+    <label v-if="skills" class="ai-kind">
+      Skill
+      <select
+        v-model="skillName"
+        data-ai="skill"
+        :disabled="busy"
+        title="Gibt die Anweisungen dieses Skills vom Server mit; der Text steht im Prüfdialog und ist dort änderbar"
+      >
+        <option value="">Ohne Skill</option>
+        <option v-for="entry in skills" :key="entry.name" :value="entry.name" :title="entry.description">{{ entry.name }}</option>
+      </select>
+    </label>
+    <p v-if="skills && pickedSkill?.description" class="ai-muted" data-ai="skill-description">{{ pickedSkill.description }}</p>
+    <label v-if="!skills" class="ai-kind">
       Dokumentart
       <select
         v-model="documentKind"
@@ -29,6 +42,8 @@
         <option v-for="entry in DOCUMENT_CONTEXTS" :key="entry.id" :value="entry.id">{{ entry.label }}</option>
       </select>
     </label>
+
+    <p v-if="skillsError" class="ai-notice error" data-ai="skills-error" role="status">{{ skillsError }}</p>
 
     <textarea
       v-model="prompt"
@@ -163,7 +178,24 @@
           <textarea ref="instructionField" v-model="draft.instruction" class="ai-field" data-ai="instruction" rows="4" />
         </label>
 
-        <label>
+        <label v-if="skills">
+          Skill (Anweisungen vom Server, die mitgehen)
+          <select :value="draft.skill" data-ai="review-skill" @change="setSkill(($event.target as HTMLSelectElement).value)">
+            <option value="">Ohne Skill</option>
+            <option v-for="entry in skills" :key="entry.name" :value="entry.name" :title="entry.description">{{ entry.name }}</option>
+          </select>
+          <span v-if="draft.skillLoading" class="ai-muted" data-ai="skill-loading">Der Text des Skills wird geladen …</span>
+          <span v-else-if="draft.skillError" class="ai-warning" data-ai="skill-error" role="alert">{{ draft.skillError }}</span>
+          <textarea
+            v-else-if="draft.skill"
+            v-model="draft.skillText"
+            class="ai-field"
+            data-ai="skill-text"
+            aria-label="Text des Skills"
+            rows="6"
+          />
+        </label>
+        <label v-else>
           Dokumentart (Kontext, der mitgeht)
           <select :value="draft.documentKind" data-ai="review-kind" @change="setKind(($event.target as HTMLSelectElement).value)">
             <option v-for="entry in DOCUMENT_CONTEXTS" :key="entry.id" :value="entry.id">{{ entry.label }}</option>
@@ -363,7 +395,7 @@
                 rows="6"
               />
             </div>
-            <label v-if="draft.files.length" class="ai-file-mode">
+            <label v-if="draft.files.length && !skills" class="ai-file-mode">
               Umgang mit den Dateien
               <select
                 :value="draft.fileMode"
@@ -658,7 +690,7 @@ import {
   toBase64,
 } from './assistant';
 import {type DocumentImage, documentRequest, readDocument} from './documentService';
-import {describeMistralError, type OfferedModel} from './mistral';
+import {describeMistralError, loadServices, loadSkills, loadSkillText, type OfferedModel, type Skill} from './mistral';
 import {
   buildResearchRequest,
   fetchWebImage,
@@ -727,6 +759,7 @@ const props = defineProps<{
 const emit = defineEmits<{(event: 'close'): void; (event: 'started'): void}>();
 
 const KIND_SETTING = 'typst-editor.aiDocumentKind';
+const SKILL_SETTING = 'typst-editor.aiSkill';
 const MODEL_SETTING = 'typst-editor.aiModel';
 const SCOPES: Scope[] = ['selection', 'section', 'document', 'none'];
 // Long side the models work with; larger photos only cost tokens.
@@ -816,6 +849,75 @@ watch(documentKind, (id) => {
   } catch {
     // See rememberedKind.
   }
+});
+
+// --- Skills of the server ---------------------------------------------------------
+
+/**
+ * The skills the server delivers, asked for when the assistant opens. While
+ * there are none (an older server, a failed request, an empty list) the fixed
+ * texts of "Dokumentart" and "Umgang mit den Dateien" stay.
+ */
+const skills = ref<Skill[] | null>(null);
+const skillsError = ref('');
+
+function rememberedSkill(): string {
+  try {
+    return window.localStorage.getItem(SKILL_SETTING) ?? '';
+  } catch {
+    // Without storage the choice lasts for this session.
+    return '';
+  }
+}
+
+const storedSkill = ref(rememberedSkill());
+/** The chosen skill: the one remembered in the browser while the server still lists it. */
+const skillName = computed({
+  get: () => (skills.value?.some((entry) => entry.name === storedSkill.value) ? storedSkill.value : ''),
+  set: (name: string) => {
+    storedSkill.value = name;
+    try {
+      window.localStorage.setItem(SKILL_SETTING, name);
+    } catch {
+      // See rememberedSkill.
+    }
+  },
+});
+const pickedSkill = computed(() => skills.value?.find((entry) => entry.name === skillName.value));
+
+const skillTexts = new Map<string, Promise<string>>();
+/** The text of a skill, asked for once; a failed request is made again with the next choice. */
+function skillText(name: string): Promise<string> {
+  let loading = skillTexts.get(name);
+  if (!loading) {
+    loading = loadSkillText(name);
+    skillTexts.set(name, loading);
+    loading.catch(() => skillTexts.delete(name));
+  }
+  return loading;
+}
+const skillFailure = (name: string, err: unknown): string =>
+  `Der Skill „${name}“ konnte nicht geladen werden (${err instanceof Error ? err.message : String(err)}). Die Anfrage geht ohne ihn; mit einer neuen Auswahl wird er noch einmal abgerufen.`;
+
+void loadServices()
+  .then(async ({services}) => {
+    if (!services.includes('skills')) return;
+    const list = await loadSkills();
+    if (list.length) skills.value = list;
+  })
+  .catch((err: unknown) => {
+    skillsError.value = `Die Skills des Servers konnten nicht geladen werden (${
+      err instanceof Error ? err.message : String(err)
+    }). Es gelten die festen Texte für „Dokumentart“ und „Umgang mit den Dateien“.`;
+  });
+
+// The text is asked for when a skill is chosen, so the dialog has it at hand.
+watch(skillName, (name) => {
+  skillsError.value = '';
+  if (!name) return;
+  skillText(name).catch((err: unknown) => {
+    if (skillName.value === name) skillsError.value = skillFailure(name, err);
+  });
 });
 
 const prompt = ref('');
@@ -930,6 +1032,11 @@ type Draft = {
   /** How the files are to be converted (FILE_MODES) and its text, editable. */
   fileMode: string;
   fileModeText: string;
+  /** The skill of the server (its name, "" for none) and its text, editable; only where the server delivers skills. */
+  skill: string;
+  skillText: string;
+  skillLoading: boolean;
+  skillError: string;
   previous?: string;
   error: string;
 };
@@ -1022,8 +1129,15 @@ function prepare(action?: QuickAction, picked?: PickedFile): void {
     files: [],
     fileMode: action?.fileMode ?? '',
     fileModeText: fileModeText(action?.fileMode ?? ''),
+    skill: '',
+    skillText: '',
+    skillLoading: false,
+    skillError: '',
     error: '',
   };
+  // The remembered skill; without one, the skill that stands for the file mode of the action.
+  const modeSkill = FILE_MODES.find((mode) => mode.id && mode.id === action?.fileMode)?.skill;
+  setSkill(skillName.value || (skills.value?.find((entry) => entry.name === modeSkill)?.name ?? ''));
   offerImages(draft.value, scope === 'none' ? '' : excerpt);
   say('');
   void nextTick(() => (action?.search && props.webSearch ? researchField : instructionField).value?.focus());
@@ -1036,6 +1150,28 @@ function setKind(id: string): void {
   if (!current) return;
   current.documentKind = id;
   current.context = kindContext(id);
+}
+
+/** Chooses the skill of the dialog and fetches its text. */
+function setSkill(name: string): void {
+  const current = draft.value;
+  if (!current) return;
+  current.skill = name;
+  current.skillText = '';
+  current.skillError = '';
+  current.skillLoading = !!name;
+  if (!name) return;
+  const chosen = (): boolean => draft.value === current && current.skill === name;
+  skillText(name)
+    .then((text) => {
+      if (chosen()) current.skillText = text;
+    })
+    .catch((err: unknown) => {
+      if (chosen()) current.skillError = skillFailure(name, err);
+    })
+    .finally(() => {
+      if (chosen()) current.skillLoading = false;
+    });
 }
 
 const fileModeText = (id: string): string => FILE_MODES.find((mode) => mode.id === id)?.text ?? '';
@@ -1566,9 +1702,14 @@ const draftParts = computed((): RequestParts | null => {
     documents: sentFiles(current, 'pdf')
       .filter((file) => !file.read)
       .map((file) => file.loaded!),
-    context: current.documentKind ? current.context : '',
+    // The fixed texts only where the server delivers no skills.
+    context: !skills.value && current.documentKind ? current.context : '',
     // Only with a file that goes along.
-    fileMode: current.fileMode && current.files.some((file) => file.include && !!file.loaded) ? current.fileModeText : '',
+    fileMode:
+      !skills.value && current.fileMode && current.files.some((file) => file.include && !!file.loaded)
+        ? current.fileModeText
+        : '',
+    skill: skills.value && current.skill && !current.skillLoading ? {name: current.skill, text: current.skillText} : undefined,
     research: current.research?.include && !current.research.running ? current.research.text : '',
     screenshots: current.shots
       .filter((shot) => shot.include && !!shot.loaded)
@@ -1602,6 +1743,7 @@ const canSend = computed(
   () =>
     !!draft.value &&
     !!draft.value.instruction.trim() &&
+    !draft.value.skillLoading &&
     ![...draft.value.images, ...draft.value.more].some((image) => image.loading) &&
     !draft.value.files.some((file) => file.loading || file.reading) &&
     !draft.value.research?.running &&
