@@ -42,6 +42,10 @@ const doc = params.get('doc') ?? '';
 // like the app option in apps.yaml; the mirror wants the user's token.
 configurePackageSource(params.get('packageUrl') ?? undefined, () => 'harness-token');
 const added = new Map<string, number>();
+// ?present=1: opened with "Präsentation vorführen" (the second route of the
+// app); ?readonly=1: without write permission.
+if (params.get('present') === '1') ocContext.presentRequested = () => true;
+const isReadOnly = params.get('readonly') === '1';
 
 // ?templateSpace=Vorlagen: the app option of that name. The user then sees a
 // second space "Vorlagen" that holds /vorlagen; the space of the document has
@@ -141,7 +145,7 @@ const Host = defineComponent({
     return () =>
       h(App, {
         currentContent: currentContent.value,
-        isReadOnly: false,
+        isReadOnly,
         resource: resource.value,
         space,
         'onUpdate:currentContent': (value: string) => {

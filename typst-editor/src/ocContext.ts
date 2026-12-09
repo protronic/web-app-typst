@@ -81,6 +81,11 @@ type PickFileFn = (
  * templateSpace.ts); undefined when none is set or the user cannot see it.
  */
 type TemplateSpaceFn = () => SpaceResource | undefined;
+/**
+ * presentRequested: the document was opened with "Präsentation vorführen"
+ * (its own route), so the editor offers to start the presentation.
+ */
+type PresentRequestedFn = () => boolean;
 
 export const ocContext: {
   savePdf?: SavePdfFn;
@@ -95,4 +100,5 @@ export const ocContext: {
   userName?: UserNameFn;
   pickFile?: PickFileFn;
   templateSpace?: TemplateSpaceFn;
+  presentRequested?: PresentRequestedFn;
 } = {};

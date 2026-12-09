@@ -29,6 +29,8 @@ export default defineWebApplication({
   setup({applicationConfig}) {
     const {$gettext} = useGettext();
     const routeName = 'typst-editor-file';
+    // "Öffnen mit" > "Präsentation vorführen": the same editor on its own route.
+    const presentRouteName = 'typst-editor-present';
 
     // Typst packages: packages.typst.org, or a mirror on the OpenCloud server
     // set in apps.yaml (`typst-editor: config: packageUrl: /typst-packages`).
@@ -193,6 +195,15 @@ export default defineWebApplication({
     }
 
     try {
+      // Opened to present: the editor shows the document for reading and
+      // offers the start (fullscreen needs a click of the user).
+      const router = useRouter();
+      ocContext.presentRequested = () => router.currentRoute.value.name === presentRouteName;
+    } catch {
+      ocContext.presentRequested = undefined;
+    }
+
+    try {
       // Shared templates: /vorlagen is read from the space named in apps.yaml
       // (`typst-editor: config: templateSpace: Vorlagen`, name or id) or at
       // build time (TYPST_TEMPLATE_SPACE), in every space the user works in.
@@ -275,6 +286,21 @@ export default defineWebApplication({
           patchCleanPath: true,
         },
       },
+      {
+        path: '/present/:driveAliasAndItem(.*)?',
+        name: presentRouteName,
+        component: AppWrapperRoute(App, {
+          applicationId: appId,
+          fileContentOptions: {
+            responseType: 'text',
+          },
+        }),
+        meta: {
+          authContext: 'hybrid',
+          title: $gettext('Präsentation vorführen'),
+          patchCleanPath: true,
+        },
+      },
     ];
 
     const appInfo: ApplicationInformation = {
@@ -292,6 +318,12 @@ export default defineWebApplication({
           newFileMenu: {
             menuTitle: () => $gettext('Typst-Dokument'),
           },
+        },
+        {
+          extension: 'typ',
+          routeName: presentRouteName,
+          label: () => $gettext('Präsentation vorführen'),
+          icon: 'slideshow-3',
         },
       ],
     };

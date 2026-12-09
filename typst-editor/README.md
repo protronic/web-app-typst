@@ -125,6 +125,29 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
     Foto, Foto im Vollbild, Abschlussfolie), und die Kurzhilfe erklärt sie.
     Bei den beiden Foto-Folien ist der Dateiname markiert; dort den Namen
     eines Bildes aus `bilder/` eintragen.
+  - „Vorführen“ in der Werkzeugleiste (nur bei Dokumenten mit der
+    Präsentationsvorlage, auch im Lesemodus und bei schreibgeschützten
+    Dateien) zeigt die Folien im Vollbild, eine Folie pro Bildschirm auf
+    schwarzem Grund, im Seitenverhältnis der Folie. Gezeigt wird das schon
+    kompilierte Dokument der Vorschau, beginnend mit der Folie, die dort
+    gerade zu sehen ist. Verweigert der Browser das Vollbild, liegt die
+    Vorführung über dem ganzen Fenster.
+    - Weiter: Pfeil rechts, Pfeil runter, Leertaste, Bild runter, Klick oder
+      Wischen nach links. Zurück: Pfeil links, Pfeil hoch, Bild hoch oder
+      Wischen nach rechts. Pos1 und Ende springen zur ersten und letzten
+      Folie, Zahl + Enter zur Folie mit dieser Nummer.
+    - `B` oder `.` schaltet den Bildschirm schwarz; dieselbe Taste oder eine
+      Taste zum Blättern holt die Folie zurück (ohne weiterzublättern).
+      Escape beendet. Die üblichen Presenter-Fernbedienungen senden genau
+      diese Tasten.
+    - Folienzähler („3 / 7“) und Steuerleiste (zurück, weiter, schwarz,
+      beenden) erscheinen nur, solange sich der Zeiger bewegt.
+    - „Öffnen mit“ → „Präsentation vorführen“ in OpenCloud öffnet das Dokument
+      im Lesemodus mit dem Knopf „Vorführung starten“ (Vollbild verlangt einen
+      Klick). Ein Dokument ohne die Präsentationsvorlage bekommt einen Hinweis
+      und die normale Leseansicht.
+    - Nicht enthalten: Referentenansicht mit Notizen und schrittweises
+      Aufdecken.
 - Typst-Pakete aus [Typst Universe](https://typst.app/universe)
   (`#import "@preview/cetz:0.3.4"`): Der Editor sucht vor dem Kompilieren die
   Paket-Importe im Dokument, in den eingebundenen Dateien und in den Paketen
@@ -538,6 +561,14 @@ Zu den Präsentationen prüft er: „Neu aus Vorlage“ mit der Art „Präsenta
 (kein Feld für die Dokument-Nr., Vorlage im Space angelegt, Deckblatt und eine
 Inhaltsfolie im Format 16:9), die Folienarten im Einfügen-Menü (je Baustein
 eine Folie) und die Kurzhilfe.
+
+Die Vorführung prüft `run-examples.mjs` mit `examples/praesentation/`: Start
+bei der sichtbaren Folie, alle Tasten (auch Pos1, Ende, Zahl + Enter), Klick,
+Wischen, Zähler, Schwarzschaltung, Steuerleiste nur bei Mausbewegung, die
+Folie füllt Fenster in 16:10 und 4:3 im eigenen Seitenverhältnis, Escape
+beendet; dazu die Überlagerung ohne Vollbild bei einer schreibgeschützten
+Datei, der Einstieg „Präsentation vorführen“ und dass es den Knopf bei den
+anderen Beispielen nicht gibt.
 
 Zu den eigenen Vorlagen prüft er: Ohne `/vorlagen/muster/` bietet der Dialog
 genau die drei mitgelieferten Arten ohne Gruppen an; mit Musterdokumenten

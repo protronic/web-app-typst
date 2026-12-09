@@ -191,6 +191,20 @@
           <span class="tb-label">Assistent</span>
         </button>
       </div>
+      <!-- Presentations only; also for reading and for read-only files. -->
+      <div v-if="presentationActive" class="toolbar-group" role="group" aria-label="Vorführen">
+        <button
+          type="button"
+          class="tb-btn-text present-button"
+          title="Präsentation im Vollbild vorführen, eine Folie pro Bildschirm"
+          aria-label="Vorführen"
+          :disabled="!previewPages"
+          @click="startPresentation"
+        >
+          <ToolbarIcon name="present" />
+          <span class="tb-label">Vorführen</span>
+        </button>
+      </div>
       <!-- A toggle for the image strip (#9) belongs into this group. -->
       <div v-if="!isReadOnly" class="toolbar-group" role="group" aria-label="Ansicht">
         <button
@@ -403,6 +417,31 @@
       />
       <div class="preview-pane" :class="{reading: viewMode}">
         <div v-if="compileError" class="error-banner">{{ compileError }}</div>
+        <!-- Opened with "Präsentation vorführen": fullscreen needs a click. -->
+        <div v-if="presentOffer && ready" class="present-offer" role="status">
+          <template v-if="presentationActive">
+            <button
+              type="button"
+              class="tb-btn-text primary present-start"
+              :disabled="!previewPages"
+              @click="startPresentation"
+            >
+              <ToolbarIcon name="present" />
+              Vorführung starten
+            </button>
+            <span>
+              Vollbild, eine Folie pro Bildschirm. Weiter mit Pfeiltasten, Leertaste oder Klick,
+              Ende mit Esc.
+            </span>
+          </template>
+          <template v-else>
+            <span>
+              Dieses Dokument verwendet die Präsentationsvorlage ({{ PRESENTATION_PATH }}) nicht
+              und lässt sich nicht vorführen. Es wird in der Leseansicht gezeigt.
+            </span>
+            <button type="button" class="tb-btn-text" @click="presentOffer = false">Schließen</button>
+          </template>
+        </div>
         <div v-if="!ready" class="boot-hint">
           <span class="boot-spinner" aria-hidden="true" />
           <strong>Typst wird vorbereitet …</strong>
@@ -454,6 +493,12 @@
         :start="assistantStart"
         @started="assistantStart = undefined"
         @close="assistantOpen = false"
+      />
+      <PresentMode
+        v-if="presentation"
+        :svg="presentation.svg"
+        :start="presentation.start"
+        @close="presentation = null"
       />
       <div v-if="aboutOpen" class="about-backdrop" @pointerdown.self="aboutOpen = false">
         <div class="about-dialog" role="dialog" aria-label="Über Typst Editor">
@@ -794,6 +839,7 @@ import {
   wrapperSource,
 } from './projectFiles';
 import {PackageStore} from './packages';
+import PresentMode from './PresentMode.vue';
 import {
   type Block,
   BLOCK_HELP,
@@ -870,9 +916,17 @@ const arrival = takeHandover(documentPath(props.resource?.path));
 // Wiki reading mode: existing documents open as rendered page, empty (new)
 // documents jump straight into the editor, and so does a document just
 // created from a template. Read-only always stays in view.
+// Opened with "Präsentation vorführen": always for reading, with the offer
+// to start (or the hint that the document is no presentation).
+const presentOffer = ref(!!ocContext.presentRequested?.());
 const viewMode = ref(
-  props.isReadOnly || (!arrival && contentToString(props.currentContent).trim().length > 0),
+  props.isReadOnly ||
+    presentOffer.value ||
+    (!arrival && contentToString(props.currentContent).trim().length > 0),
 );
+// Pages of the preview; the presentation shows them one per screen.
+const previewPages = ref(0);
+const presentation = shallowRef<{svg: SVGSVGElement; start: number} | null>(null);
 
 let editorView: EditorView | undefined;
 let previewContainer: HTMLDivElement | undefined;
@@ -1006,6 +1060,32 @@ function separatePages(container: HTMLElement): void {
   svg.setAttribute('height', String(top));
 }
 
+/** The page of the preview that shows most in the pane (0 when none does). */
+function visiblePage(): number {
+  const pane = previewElement.value?.parentElement?.getBoundingClientRect();
+  if (!pane || !previewContainer) return 0;
+  let best = 0;
+  let bestShare = 0;
+  previewContainer.querySelectorAll('.page-sheet').forEach((sheet, i) => {
+    const box = sheet.getBoundingClientRect();
+    const shown = Math.min(box.bottom, pane.bottom) - Math.max(box.top, pane.top);
+    const share = box.height > 0 ? shown / box.height : 0;
+    // Of several pages equally in view the first one wins.
+    if (share > bestShare + 0.01) {
+      best = i;
+      bestShare = share;
+    }
+  });
+  return best;
+}
+
+/** Presents the compiled document as it stands in the preview (PresentMode.vue). */
+function startPresentation(): void {
+  const svg = previewContainer?.querySelector('svg');
+  if (!svg || !previewPages.value) return;
+  presentation.value = {svg, start: visiblePage()};
+}
+
 function configureTypstOnce(recorder: RequestRecorder): void {
   const instance = $typst as unknown as Record<string, unknown>;
   // All assets are bundled and served same-origin: the instance CSP has no
@@ -1058,6 +1138,7 @@ async function compileNow(): Promise<void> {
       if (!destroyed && previewContainer) {
         previewContainer.innerHTML = svg ?? '';
         separatePages(previewContainer);
+        previewPages.value = previewContainer.querySelectorAll('svg > g.typst-page').length;
       }
     }
     ready.value = true;
@@ -2781,7 +2862,7 @@ watch(
       // writing - as does a document just created from the template, with
       // the cursor below its last heading.
       const handover = takeHandover(documentPath(props.resource?.path));
-      viewMode.value = props.isReadOnly || (text.trim().length > 0 && !handover);
+      viewMode.value = props.isReadOnly || presentOffer.value || (text.trim().length > 0 && !handover);
       if (handover) editorView?.dispatch({selection: {anchor: text.length}});
       // The messages of the compiler belong to the document that was open.
       assistantDiagnostics = [];
@@ -3423,6 +3504,30 @@ onBeforeUnmount(() => {
   max-width: 100%;
   margin: 0 auto;
   padding-top: 16px;
+}
+
+.present-offer {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 8px 16px 0;
+  padding: 12px 16px;
+  border: 1px solid var(--te-border);
+  border-radius: var(--te-radius-lg);
+  background: var(--te-bg);
+  color: var(--te-text);
+  font-size: 13px;
+}
+
+.present-start {
+  height: 40px;
+  padding: 0 18px;
+  font-size: 15px;
+  font-weight: 600;
 }
 
 .error-banner {
