@@ -425,6 +425,7 @@
         :check-source="checkSource"
         :apply-change="applyAssistantChange"
         :read-image="readAssistantImage"
+        :folder-images="assistantImages"
         :pick-file="pickAssistantFile"
         :document-service="assistantServices.includes('ocr')"
         :save-image="canUploadImages ? storeAssistantImage : undefined"
@@ -588,6 +589,7 @@ import AssistantPanel, {
   type AssistantContext,
   type AssistantDiagnostic,
   type AssistantStart,
+  type FolderImage,
 } from './AssistantPanel.vue';
 import ToolbarIcon from './ToolbarIcon.vue';
 import {CONTEXT_FILE_TYPES, IMAGE_FILE_TYPES, TRANSFER_ACTION} from './assistant';
@@ -2128,6 +2130,24 @@ const pickAssistantFile = ocContext.pickFile
   ? (fileTypes: string[], onPicked: (file: PickedFile) => void): void =>
       ocContext.pickFile?.(props.resource, fileTypes, onPicked)
   : undefined;
+
+/**
+ * The images of the strip a request can take along (raster formats the model
+ * reads), each with its small copy as the file to send if there is one.
+ */
+const assistantImages = computed((): FolderImage[] => {
+  const names = new Set(imageEntries.value.map((entry) => entry.name));
+  return images.value
+    .filter((image) => IMAGE_FILE_TYPES.includes(image.name.toLowerCase().split('.').pop() ?? ''))
+    .map((image) => {
+      const small = smallCopyName(image.name);
+      return {
+        name: image.name,
+        path: `${IMAGE_FOLDER}/${names.has(small) ? small : image.name}`,
+        preview: thumbnails[thumbnailKey(image)],
+      };
+    });
+});
 
 /** An image by its path as written in the document, for a request that takes it along. */
 async function readAssistantImage(path: string): Promise<ArrayBuffer> {

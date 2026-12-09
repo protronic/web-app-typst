@@ -378,6 +378,8 @@ export type RequestParts = {
   /** A suggestion that is to be improved ("Nachbessern"). */
   previous?: string;
   images: AssistantImage[];
+  /** Images of bilder/ the excerpt does not name, by their path (`bilder/foto.jpg`); each goes along after its name. */
+  folderImages?: AssistantImage[];
   /** Files picked in OpenCloud's file dialog: text (also of Word and ODF files) and PDFs. */
   files?: AssistantFile[];
   documents?: AssistantImage[];
@@ -425,6 +427,13 @@ export function composeMessage(parts: RequestParts): string {
   for (const file of parts.files ?? []) {
     blocks.push(`Mitgesendete Datei „${file.name}“:\n<datei name="${file.name.replace(/"/g, "'")}">\n${file.text}\n</datei>`);
   }
+  if (parts.folderImages?.length) {
+    blocks.push(
+      `Mitgesendete Bilder aus dem Ordner bilder/ neben dem Dokument (die Bilder nach ihrem Namen oben). Sie liegen im Space; wo eines in das Ergebnis gehört, binde es mit image("bilder/…") unter genau diesem Namen ein:\n${parts.folderImages
+        .map((image) => `- ${image.name}`)
+        .join('\n')}`,
+    );
+  }
   if (parts.screenshots?.length) {
     blocks.push(
       `Mitgesendete Screenshots (die Bilder nach ihrem Namen oben):\n${parts.screenshots
@@ -460,6 +469,10 @@ export function messageContent(parts: RequestParts): string | MessageChunk[] {
       type: 'image_url' as const,
       imageUrl: `data:${image.mediaType};base64,${image.data}`,
     })),
+    ...(parts.folderImages ?? []).flatMap((image): MessageChunk[] => [
+      {type: 'text', text: `${image.name}:`},
+      {type: 'image_url', imageUrl: `data:${image.mediaType};base64,${image.data}`},
+    ]),
     ...(parts.screenshots ?? []).flatMap((shot): MessageChunk[] => [
       {type: 'text', text: `${shot.image.name}:`},
       {type: 'image_url', imageUrl: `data:${shot.image.mediaType};base64,${shot.image.data}`},
@@ -549,6 +562,13 @@ export function estimateTokens(characters: number): number {
 export const LARGE_REQUEST = 60_000;
 
 /**
+ * Mistral takes this many images in one request ("The maximum number images
+ * per request via API is 8", https://docs.mistral.ai/capabilities/vision/);
+ * above it the dialog warns.
+ */
+export const MAX_IMAGES = 8;
+
+/**
  * Things worth a second look before sending. No hints on contact data: the
  * editor is for trained staff and documents meant for publication, where
  * e-mail addresses and phone numbers are intended.
@@ -558,8 +578,15 @@ export function findHints(parts: RequestParts, size: number, documentService = f
   if (size > LARGE_REQUEST) {
     hints.push(`Sehr großer Umfang: ${size.toLocaleString('de-DE')} Zeichen Text. Reicht ein kleinerer Ausschnitt?`);
   }
-  if (parts.images.length) {
-    hints.push(`${parts.images.length === 1 ? 'Ein Bild geht' : `${parts.images.length} Bilder gehen`} mit: ${parts.images.map((image) => image.name).join(', ')}`);
+  const images = [...parts.images, ...(parts.folderImages ?? [])];
+  if (images.length) {
+    hints.push(`${images.length === 1 ? 'Ein Bild geht' : `${images.length} Bilder gehen`} mit: ${images.map((image) => image.name).join(', ')}`);
+  }
+  const pictures = images.length + (parts.screenshots?.length ?? 0);
+  if (pictures > MAX_IMAGES) {
+    hints.push(
+      `Zu viele Bilder: ${pictures} gehen mit (Screenshots mitgezählt), Mistral nimmt höchstens ${MAX_IMAGES} je Anfrage an. Bitte Bilder abwählen, sonst lehnt der Dienst die Anfrage ab.`,
+    );
   }
   if (parts.screenshots?.length) {
     hints.push(

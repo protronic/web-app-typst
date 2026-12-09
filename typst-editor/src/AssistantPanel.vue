@@ -235,6 +235,27 @@
           <p class="ai-muted">Bilder gehen nur mit, wenn sie hier angekreuzt sind.</p>
         </fieldset>
 
+        <fieldset v-if="draft.more.length" data-ai="more-images">
+          <legend>Weitere Bilder aus bilder/</legend>
+          <div class="ai-picks">
+            <label v-for="image in draft.more" :key="image.path" class="ai-check ai-pick" :title="image.path">
+              <input v-model="image.include" type="checkbox" :disabled="image.loading" @change="loadImage(image)" />
+              <img v-if="image.preview" :src="image.preview" alt="" />
+              <span v-else class="ai-pick-blank" aria-hidden="true"><ToolbarIcon name="image" /></span>
+              <span>
+                {{ image.name }}
+                <template v-if="image.loading"> (wird gelesen …)</template>
+                <template v-else-if="image.error"> ({{ image.error }})</template>
+                <template v-else-if="image.loaded"> ({{ Math.round(image.loaded.bytes / 1024) }} kB)</template>
+              </span>
+            </label>
+          </div>
+          <p class="ai-muted">
+            Ein angekreuztes Bild geht mit seinem Namen mit, auch wenn der Ausschnitt es nicht nennt; der Vorschlag kann
+            es dann mit image("bilder/…") einbinden. Gibt es eine kleine Kopie, geht sie mit.
+          </p>
+        </fieldset>
+
         <fieldset class="ai-context" data-ai="context-sources">
           <legend>Kontext und Formatierung</legend>
           <div class="ai-tabs" role="tablist" aria-label="Art des Kontexts">
@@ -647,7 +668,7 @@ import {
   webImageExtension,
   webImagesIn,
 } from './webSearch';
-import {downscaleImage, safeFileName} from './images';
+import {IMAGE_FOLDER, downscaleImage, safeFileName} from './images';
 import type {PickedFile} from './ocContext';
 import {officeText} from './officeText';
 
@@ -658,6 +679,15 @@ export type AssistantContext = {
   from: number;
   to: number;
   diagnostics: AssistantDiagnostic[];
+};
+/** An image of bilder/ a request can take along although the excerpt does not name it. */
+export type FolderImage = {
+  /** File name as the image strip shows it. */
+  name: string;
+  /** The file that is sent, as a document names it: `bilder/foto.jpg`, or its small copy. */
+  path: string;
+  /** URL of a thumbnail, if there is one. */
+  preview?: string;
 };
 /** A quick action (by its id) to start with a file that is picked already. */
 export type AssistantStart = {action: string; file: PickedFile};
@@ -678,6 +708,8 @@ const props = defineProps<{
   applyChange: (from: number, to: number, expected: string, insert: string) => boolean;
   /** Reads an image by its path as written in the document. */
   readImage?: (path: string) => Promise<ArrayBuffer>;
+  /** The images of bilder/ as the image strip shows them; offered as further context. */
+  folderImages?: FolderImage[];
   /** Opens OpenCloud's file dialog; `onPicked` gets the chosen file. Without it no files are offered. */
   pickFile?: (fileTypes: string[], onPicked: (file: PickedFile) => void) => void;
   /** The server offers Mistral's document service: "Text auslesen" for PDFs and scans. */
@@ -797,7 +829,16 @@ function say(text: string, isError = false): void {
 
 // --- The review dialog -----------------------------------------------------------
 
-type DraftImage = {path: string; include: boolean; loading: boolean; error: string; loaded?: AssistantImage};
+type DraftImage = {
+  path: string;
+  include: boolean;
+  loading: boolean;
+  error: string;
+  loaded?: AssistantImage;
+  /** Only for an image of bilder/ the excerpt does not name: its name in the strip and a thumbnail. */
+  name?: string;
+  preview?: string;
+};
 /** A file picked in OpenCloud's file dialog. */
 type DraftFile = {
   name: string;
@@ -883,6 +924,8 @@ type Draft = {
   anchor: number;
   diagnostics: Array<{text: string; include: boolean}>;
   images: DraftImage[];
+  /** Images of bilder/ the excerpt does not name; they go along only when ticked. */
+  more: DraftImage[];
   files: DraftFile[];
   /** How the files are to be converted (FILE_MODES) and its text, editable. */
   fileMode: string;
@@ -902,11 +945,34 @@ function scopeRange(scope: Scope, source: string, selection: Range, anchor: numb
   return {from: selection.to, to: selection.to};
 }
 
-function draftImages(excerpt: string, previous: DraftImage[] = []): DraftImage[] {
-  if (!props.readImage) return [];
-  return imagesIn(excerpt).map(
-    (path) => previous.find((image) => image.path === path) ?? {path, include: false, loading: false, error: ''},
+/**
+ * The images the dialog offers: those the excerpt names, ticked from the
+ * start, and the others of bilder/, to be ticked. An image keeps its state
+ * when the excerpt changes.
+ */
+function offerImages(current: Pick<Draft, 'images' | 'more'>, excerpt: string): void {
+  if (!props.readImage) return;
+  const previous = [...current.images, ...current.more];
+  const kept = (path: string): DraftImage | undefined => previous.find((image) => image.path === path);
+  const named = imagesIn(excerpt);
+  // An image the excerpt names newly is ticked, also one that was offered among the others before.
+  const images = named.map(
+    (path) =>
+      current.images.find((image) => image.path === path) ??
+      Object.assign(kept(path) ?? {path, loading: false, error: ''}, {include: true}),
   );
+  const inExcerpt = new Set(named.map((path) => path.replace(/^\.\//, '')));
+  const more = (props.folderImages ?? [])
+    .filter((image) => !inExcerpt.has(image.path) && !inExcerpt.has(`${IMAGE_FOLDER}/${image.name}`))
+    .map((image) => {
+      const entry = kept(image.path) ?? {path: image.path, include: false, loading: false, error: ''};
+      return Object.assign(entry, {name: image.name, preview: image.preview});
+    });
+  const paths = (list: DraftImage[]): string => list.map((image) => image.path).join('\n');
+  if (paths(images) !== paths(current.images)) current.images = images;
+  if (paths(more) !== paths(current.more)) current.more = more;
+  // Through the draft, so the dialog follows the reading.
+  for (const image of current.images) void loadImage(image);
 }
 
 /**
@@ -951,12 +1017,14 @@ function prepare(action?: QuickAction, picked?: PickedFile): void {
     selection,
     anchor,
     diagnostics: context.diagnostics.map((entry) => ({text: entry.text, include: entry.error || kind === 'fix'})),
-    images: draftImages(excerpt),
+    images: [],
+    more: [],
     files: [],
     fileMode: action?.fileMode ?? '',
     fileModeText: fileModeText(action?.fileMode ?? ''),
     error: '',
   };
+  offerImages(draft.value, scope === 'none' ? '' : excerpt);
   say('');
   void nextTick(() => (action?.search && props.webSearch ? researchField : instructionField).value?.focus());
   if (picked) attachFile(picked);
@@ -987,11 +1055,11 @@ function setScope(scope: Scope): void {
   current.range = scopeRange(scope, source, current.selection, current.anchor);
   current.original = source.slice(current.range.from, current.range.to);
   current.excerpt = current.original;
-  current.images = draftImages(current.excerpt, current.images);
+  offerImages(current, scope === 'none' ? '' : current.excerpt);
 }
 
 async function loadImage(image: DraftImage): Promise<void> {
-  if (!image.include || image.loaded || !props.readImage) return;
+  if (!image.include || image.loaded || image.loading || !props.readImage) return;
   image.loading = true;
   image.error = '';
   try {
@@ -1491,6 +1559,7 @@ const draftParts = computed((): RequestParts | null => {
         .filter((file) => !file.read)
         .map((file) => file.loaded!),
     ],
+    folderImages: current.more.flatMap((image) => (image.include && image.loaded ? [image.loaded] : [])),
     files: current.files
       .filter((file) => file.include && !!file.loaded && (file.kind === 'text' || file.kind === 'office' || !!file.read))
       .map((file) => ({name: file.name, text: file.text})),
@@ -1533,25 +1602,18 @@ const canSend = computed(
   () =>
     !!draft.value &&
     !!draft.value.instruction.trim() &&
-    !draft.value.images.some((image) => image.loading) &&
+    ![...draft.value.images, ...draft.value.more].some((image) => image.loading) &&
     !draft.value.files.some((file) => file.loading || file.reading) &&
     !draft.value.research?.running &&
     !draft.value.research?.savingImages &&
     !draft.value.shots.some((shot) => shot.loading || shot.saving),
 );
 
-// The images offered are those the excerpt names, also after it was edited.
-watch(
-  () => draft.value?.excerpt,
-  (excerpt) => {
-    const current = draft.value;
-    if (!current || excerpt === undefined) return;
-    const images = draftImages(current.scope === 'none' ? '' : excerpt, current.images);
-    if (images.map((image) => image.path).join('\n') !== current.images.map((image) => image.path).join('\n')) {
-      current.images = images;
-    }
-  },
-);
+// The images offered follow the excerpt, also after it was edited, and the folder bilder/.
+watch([() => draft.value?.excerpt, () => props.folderImages], ([excerpt]) => {
+  const current = draft.value;
+  if (current && excerpt !== undefined) offerImages(current, current.scope === 'none' ? '' : excerpt);
+});
 
 /** The files that go along, for the label of the tab "Datei". */
 const includedFiles = computed(() => draft.value?.files.filter((file) => file.include && !file.error).length ?? 0);
@@ -2240,6 +2302,35 @@ ul.ai-warning,
   display: flex;
   align-items: flex-start;
   gap: 4px;
+}
+
+.ai-picks {
+  display: flex;
+  flex: 0 0 100%;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+.ai-pick {
+  align-items: center;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ai-pick img,
+.ai-pick-blank {
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border: 1px solid var(--te-border);
+  border-radius: 3px;
+  flex: none;
+}
+.ai-pick-blank {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--te-muted);
 }
 
 .ai-file {

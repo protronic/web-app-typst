@@ -414,34 +414,130 @@ export async function checkAssistant(browser, check) {
   check((await docText()) === beforeConvert, 'the conversion should not change the document before "Übernehmen"');
   await page.click(ai('discard'));
 
-  // A12b. Images of the excerpt go along only when ticked in the dialog.
+  // A12b. Images as context. Without raster images in bilder/ (the space
+  // starts with logo.svg only) the dialog offers none.
+  await review('korrigieren');
+  check((await page.locator(ai('more-images')).count()) === 0, 'without images in bilder/ there should be no choice of further images');
+  await page.click(ai('cancel'));
+  // Images of the excerpt are ticked from the start; the other images of
+  // bilder/ can be ticked and go along with their name, the small copy where
+  // there is one. Above eight images (Mistral's limit) the dialog warns.
   await page.evaluate(async () => {
     const canvas = document.createElement('canvas');
     canvas.width = 40;
     canvas.height = 30;
     canvas.getContext('2d').fillRect(5, 5, 20, 10);
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-    window.__files.set('/bilder/foto.png', await blob.arrayBuffer());
+    const bytes = async (type) => (await new Promise((resolve) => canvas.toBlob(resolve, type))).arrayBuffer();
+    const png = await bytes('image/png');
+    const jpeg = await bytes('image/jpeg');
+    window.__files.set('/bilder/foto.png', png);
+    window.__files.set('/bilder/werkzeug.jpg', jpeg);
+    window.__files.set('/bilder/werkzeug-klein.jpg', jpeg);
+    for (let index = 1; index <= 8; index++) window.__files.set(`/bilder/reihe-${index}.png`, png);
   });
+  await page.click('button[aria-label="Bilderliste neu laden"]');
+  await page.waitForSelector('.image-tile[data-name="werkzeug.jpg"]');
+  const imageCount = async () => ((await page.textContent(ai('request'))).match(/"type":\s*"image_url"/g) ?? []).length;
+  const waitForImages = (count) =>
+    page.waitForFunction(
+      ([selector, wanted]) => (document.querySelector(selector)?.textContent.match(/"type":\s*"image_url"/g) ?? []).length === wanted,
+      [ai('request'), count],
+    );
+  const imageReads = () => page.evaluate(() => window.__harness.reads.filter((path) => path.startsWith('/bilder/') && !path.endsWith('.svg')));
+  const more = (name) => page.locator(`${ai('more-images')} label`, {hasText: name}).locator('input');
   await review('korrigieren');
+  check((await imageCount()) === 0 && (await imageReads()).length === 0, 'without an image in the excerpt none should be read or go along');
   await page.fill(ai('excerpt'), '#image("bilder/foto.png")\n#image("bilder/logo.svg")');
   await page.waitForSelector(ai('images'));
   const offered = await page.textContent(ai('images'));
   check(offered.includes('bilder/foto.png') && !offered.includes('logo.svg'), `raster images of the excerpt should be offered, got "${offered}"`);
-  check(!(await page.textContent(ai('request'))).includes('"image_url"'), 'an image should not go along unasked');
-  await page.check(`${ai('images')} input`);
-  await page.waitForFunction((selector) => document.querySelector(selector)?.textContent.includes('"image_url"'), ai('request'));
+  await waitForImages(1);
+  check(await page.isChecked(`${ai('images')} input`), 'the image of the excerpt should be ticked from the start');
   check((await page.textContent(ai('hints'))).includes('bilder/foto.png'), 'the hints should name the image that goes along');
+  const further = (await page.textContent(ai('more-images'))).replace(/\s+/g, ' ');
+  check(
+    further.includes('Weitere Bilder aus bilder/') &&
+      further.includes('werkzeug.jpg') &&
+      further.includes('reihe-8.png') &&
+      !further.includes('foto.png') &&
+      !further.includes('logo.svg') &&
+      !further.includes('werkzeug-klein.jpg ('),
+    `the other raster images of bilder/ should be offered, small copies behind their original, got "${further}"`,
+  );
+  check(
+    (await page.locator(`${ai('more-images')} label`).count()) === 9 &&
+      (await page.locator(`${ai('more-images')} label img`).count()) === 9 &&
+      (await page.locator(`${ai('more-images')} input:checked`).count()) === 0,
+    'each further image should show a thumbnail and not be ticked',
+  );
+  check(!(await imageReads()).some((path) => !path.endsWith('/foto.png')), 'a further image should not be read before it is ticked');
+  await more('werkzeug.jpg').check();
+  await waitForImages(2);
+  check(
+    /und 2 Bilder \(\d+ kB\)/.test(await page.textContent(ai('size'))) &&
+      (await page.textContent(ai('hints'))).includes('2 Bilder gehen mit: bilder/foto.png, bilder/werkzeug-klein.jpg'),
+    'size and hints should count the further image',
+  );
+  await screenshot('assistent-weitere-bilder');
   await mock('POST', {text: 'Antwort.'});
   await page.click(ai('send'));
   await page.waitForSelector(ai('result'), {timeout: 15000});
   const withImage = sent(await mock()).at(-1).body.messages[1].content;
   check(
     Array.isArray(withImage) &&
-      withImage[0]?.type === 'image_url' &&
+      withImage.map((chunk) => chunk.type).join() === 'image_url,text,image_url,text' &&
       /^data:image\/png;base64,.{50,}$/.test(withImage[0].image_url) &&
-      withImage[1]?.type === 'text',
-    `the ticked image should be sent with the text, got ${JSON.stringify(withImage).slice(0, 200)}`,
+      withImage[1].text === 'bilder/werkzeug-klein.jpg:' &&
+      /^data:image\/jpeg;base64,.{50,}$/.test(withImage[2].image_url),
+    `the image of the excerpt and the ticked further image, after its name, should be sent, got ${JSON.stringify(withImage).slice(0, 300)}`,
+  );
+  check(
+    withImage[3].text.includes('Mitgesendete Bilder aus dem Ordner bilder/') &&
+      withImage[3].text.includes('image("bilder/…")') &&
+      withImage[3].text.includes('- bilder/werkzeug-klein.jpg') &&
+      !withImage[3].text.includes('reihe-1.png'),
+    'the message should say where the further image lies and how to use it',
+  );
+  const readForImages = await imageReads();
+  check(
+    readForImages.includes('/bilder/werkzeug-klein.jpg') && !readForImages.includes('/bilder/werkzeug.jpg') && readForImages.length === 2,
+    `the small copy should be read in place of the photo, and no image that is not ticked, got ${readForImages.join()}`,
+  );
+  await page.click(ai('discard'));
+
+  // An image of the excerpt that is unticked stays out; many images raise a hint.
+  await review('korrigieren');
+  await page.fill(ai('excerpt'), '#image("bilder/foto.png")');
+  await waitForImages(1);
+  await page.uncheck(`${ai('images')} input`);
+  await waitForImages(0);
+  for (const box of await page.locator(`${ai('more-images')} input`).all()) await box.check();
+  await waitForImages(9);
+  const manyHints = await page.textContent(ai('hints'));
+  check(
+    manyHints.includes('Zu viele Bilder: 9') && manyHints.includes('höchstens 8'),
+    `more than eight images should raise a hint, got "${manyHints}"`,
+  );
+  await more('reihe-8.png').uncheck();
+  await waitForImages(8);
+  check(!(await page.textContent(ai('hints'))).includes('Zu viele Bilder'), 'eight images should raise no hint');
+  const shownChunks = JSON.parse(await page.textContent(ai('request'))).messages[1].content;
+  await mock('POST', {text: 'Antwort.'});
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('result'), {timeout: 15000});
+  const withMany = sent(await mock()).at(-1).body.messages[1].content;
+  const texts = (chunks) => chunks.filter((chunk) => chunk.type === 'text').map((chunk) => chunk.text);
+  check(
+    withMany.filter((chunk) => chunk.type === 'image_url').length === 8 &&
+      withMany.every((chunk, index) => chunk.type !== 'image_url' || /^bilder\/(werkzeug-klein\.jpg|reihe-[1-7]\.png):$/.test(withMany[index - 1]?.text)) &&
+      !withMany.at(-1).text.includes('- bilder/foto.png') &&
+      !withMany.at(-1).text.includes('reihe-8.png'),
+    `the unticked images should not be sent, got ${JSON.stringify(texts(withMany)).slice(0, 400)}`,
+  );
+  check(
+    shownChunks.map((chunk) => chunk.type).join() === withMany.map((chunk) => chunk.type).join() &&
+      texts(shownChunks).join('\n') === texts(withMany).join('\n'),
+    'the request should carry exactly what the dialog showed',
   );
   await page.click(ai('discard'));
 

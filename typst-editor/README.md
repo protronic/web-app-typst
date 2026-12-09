@@ -304,6 +304,21 @@ Dialog zeigt jedes geholte Bild klein und nennt den Grund, wenn eines nicht
 setzt dafür einen Platzhalter. Jeder Abruf steht im Protokoll. Die
 Nutzungsrechte eines Bildes aus dem Internet sind bei der Quelle zu prüfen.
 
+**Weitere Bilder aus `bilder/`.** Der Prüfdialog bietet neben den Bildern, die
+der Ausschnitt nennt (vorgewählt), die übrigen Rasterbilder der Bilderleiste
+an (PNG, JPEG, GIF, WebP), mit Vorschaubild und Namen und zunächst nicht
+angekreuzt; ohne solche Bilder fehlt die Auswahl. Ein angekreuztes Bild wird
+erst dann gelesen, verkleinert wie die anderen und geht hinter seinem Namen
+(`bilder/foto.jpg:`) als `image_url` mit. Gibt es zu einem Foto die kleine
+Kopie (`foto-klein.jpg`), geht sie mit, unter ihrem Namen. Die Nachricht nennt
+die Namen und sagt dem Modell, dass die Bilder im Space liegen und mit
+`image("bilder/…")` eingebunden werden können. Anzahl und Größe stehen wie
+bei allen Anhängen beim Umfang. Mistral nimmt höchstens 8 Bilder je Anfrage
+an („The maximum number images per request via API is 8“,
+<https://docs.mistral.ai/capabilities/vision/>, `MAX_IMAGES` in
+`src/assistant.ts`); gehen mehr mit (Screenshots mitgezählt), erscheint ein
+Hinweis. Gesendet wird trotzdem genau, was der Dialog zeigt.
+
 **Screenshots als Kontext.** Der Tab „Screenshot“ nimmt Bilder auf, die nicht
 in OpenCloud liegen: Strg+V irgendwo im Prüfdialog fügt ein Bild aus der
 Zwischenablage ein (in ein Textfeld eingefügt bleibt Text mit Bild, etwa aus
@@ -349,8 +364,9 @@ Werkzeuge und Denkstufe selbst und lässt bei Mistral nichts speichern
    Daten gehen (Mistral, EU, mit dem Namen des Modells), die Anweisung, die
    Dokumentart mit ihrem Kontext und den Ausschnitt des Dokuments (alle
    änderbar; Auswahl, Abschnitt, ganzes Dokument oder nichts), die Meldungen
-   des Compilers und die Bilder des Ausschnitts (einzeln wählbar; Bilder
-   gehen nur angekreuzt mit), die im Dateidialog von OpenCloud gewählten
+   des Compilers, die Bilder des Ausschnitts (vorgewählt, einzeln abwählbar)
+   und unter „Weitere Bilder aus bilder/“ die übrigen Bilder des Ordners
+   (siehe unten; Bilder gehen nur angekreuzt mit), die im Dateidialog von OpenCloud gewählten
    Dateien, die feste Systemvorgabe, die Anfrage im Wortlaut, den Umfang und
    Hinweise auf mitgehende Bilder und Dateien und auf sehr große Anfragen.
    Kontaktdaten lösen keinen Hinweis aus: Der Editor ist für geschultes
@@ -473,7 +489,10 @@ Verwerfen; Abbrechen während der Antwort (der Server sieht die getrennte
 Verbindung); Warnung und „Nachbessern“ bei einem Vorschlag, der nicht
 kompiliert; die Meldungen zu 401, 422, 400, 429 und 503; abgeschnittene und
 unerwartet beendete Antworten; „Fehler beheben“ mit abwählbaren
-Compiler-Meldungen; Bilder nur angekreuzt; Dateien aus dem (nachgebildeten)
+Compiler-Meldungen; Bilder nur angekreuzt (die des Ausschnitts vorgewählt
+und abwählbar, weitere aus `bilder/` wählbar und mit Namen im Request, die
+kleine Kopie statt des Fotos, Hinweis ab neun Bildern, ohne Bilder in
+`bilder/` keine Auswahl); Dateien aus dem (nachgebildeten)
 Dateidialog von OpenCloud als Text, Bild und PDF, abwählbar und im Request
 wie im Dialog gezeigt; eine Word-Datei mit ihrem Text und die Dokumentart mit
 änderbarem Kontext; der Umgang mit den Dateien (Vorgabe in der Anfrage,
