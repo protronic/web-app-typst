@@ -191,6 +191,38 @@
           <span class="tb-label">Assistent</span>
         </button>
       </div>
+      <!-- Editing together: only with a session that has a connection to
+           report or people in the room. -->
+      <div
+        v-if="connection || collaborators.length"
+        class="toolbar-group collab-status"
+        role="group"
+        aria-label="Zusammenarbeit"
+      >
+        <span
+          v-if="connection"
+          class="collab-connection"
+          :class="connection.state"
+          :data-collab-status="connection.state"
+          :title="connection.hint"
+          role="status"
+        >
+          <span class="collab-dot" aria-hidden="true"></span>
+          <span class="tb-label">{{ connection.label }}</span>
+        </span>
+        <ul v-if="collaborators.length" class="collab-people" aria-label="Anwesende">
+          <li
+            v-for="person in collaborators"
+            :key="person.id"
+            class="collab-person"
+            :style="{backgroundColor: person.color}"
+            :title="person.isSelf ? `${person.name} (Sie)` : person.name"
+            :aria-label="person.isSelf ? `${person.name} (Sie)` : person.name"
+          >
+            {{ collaboratorInitials(person.name) }}
+          </li>
+        </ul>
+      </div>
       <!-- Presentations only; also for reading and for read-only files. -->
       <div v-if="presentationActive" class="toolbar-group" role="group" aria-label="Vorführen">
         <button
@@ -782,7 +814,7 @@ import compilerWasmUrl from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_w
 import rendererWasmUrl from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url';
 import {basicSetup} from 'codemirror';
 import {EditorView, keymap} from '@codemirror/view';
-import {EditorState, StateEffect, StateField, type Text, Transaction} from '@codemirror/state';
+import {Compartment, EditorState, StateEffect, StateField, type Text, Transaction} from '@codemirror/state';
 import {indentWithTab, isolateHistory, redo, undo} from '@codemirror/commands';
 import {
   defaultHighlightStyle,
@@ -803,7 +835,7 @@ import AssistantPanel, {
   type FolderImage,
 } from './AssistantPanel.vue';
 import ToolbarIcon from './ToolbarIcon.vue';
-import {bindCollab, type CollabBinding} from './yjs';
+import {bindCollab, type CollabBinding, type Collaborator, connectionInfo, watchCollaborators} from './yjs';
 import {CONTEXT_FILE_TYPES, IMAGE_FILE_TYPES, imageMediaType, toBase64, TRANSFER_ACTION} from './assistant';
 import {readDocument} from './documentService';
 import {type Handover, handOver, takeHandover, withdrawHandover} from './handover';
@@ -885,7 +917,7 @@ const props = withDefaults(
     // currentContent alone.
     ydoc?: Y.Doc | null;
     awareness?: Awareness | null;
-    // Shown from work package 4.3 on.
+    // Whether the session is connected to the others, shown in the bar.
     yjsStatus?: YjsStatus | null;
   }>(),
   {isReadOnly: false, ydoc: null, awareness: null, yjsStatus: null},
@@ -926,7 +958,17 @@ const editorPct = ref(50);
 const arrival = takeHandover(documentPath(props.resource?.path));
 // With a Yjs session the source lives in the shared document: CodeMirror is
 // bound to it, and the AppWrapper reads content and dirty state from there.
-let collab: CollabBinding | undefined = props.ydoc ? bindCollab(props.ydoc, props.awareness) : undefined;
+// A read-only file only follows: nothing of this editor goes into the shared
+// document, and no cursor of its own is reported (neither in the reading mode).
+function bindShared(): CollabBinding | undefined {
+  if (!props.ydoc) return undefined;
+  return bindCollab(props.ydoc, props.awareness, {
+    readOnly: () => props.isReadOnly,
+    // Before the first run viewMode does not exist yet; it is set right below.
+    silent: props.isReadOnly,
+  });
+}
+let collab: CollabBinding | undefined = bindShared();
 const initialSource = (): string => (collab ? collab.text.toString() : contentToString(props.currentContent));
 // Wiki reading mode: existing documents open as rendered page, empty (new)
 // documents jump straight into the editor, and so does a document just
@@ -939,6 +981,27 @@ const viewMode = ref(
     presentOffer.value ||
     (!arrival && initialSource().trim().length > 0),
 );
+collab?.setSilent(viewMode.value);
+// The bar: whether the session is connected, and who else is in the room.
+// Without a session, and with a local one, there is nothing to show.
+const connection = computed(() => connectionInfo(props.yjsStatus));
+const collaborators = shallowRef<Collaborator[]>([]);
+let stopCollaborators: (() => void) | undefined;
+function followCollaborators(): void {
+  stopCollaborators?.();
+  stopCollaborators = undefined;
+  collaborators.value = [];
+  const awareness = props.awareness;
+  if (awareness) stopCollaborators = watchCollaborators(awareness, (people) => (collaborators.value = people));
+}
+followCollaborators();
+const collaboratorInitials = (name: string): string =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]!.toUpperCase())
+    .join('') || '?';
 // Pages of the preview; the presentation shows them one per screen.
 const previewPages = ref(0);
 const presentation = shallowRef<{svg: SVGSVGElement; start: number} | null>(null);
@@ -2884,6 +2947,28 @@ watch(
   },
 );
 
+/**
+ * Another document has arrived in this editor (its text is in place): what
+ * belonged to the previous one goes, and the mode follows the wiki flow.
+ */
+function enterDocument(text: string): void {
+  pendingDocSwitch = false;
+  lastEmitted = text;
+  dirty.value = false;
+  imageEntries.value = [];
+  void refreshImages();
+  // Wiki flow: existing pages open for reading, new (empty) pages for
+  // writing - as does a document just created from the template, with
+  // the cursor below its last heading.
+  const handover = takeHandover(documentPath(props.resource?.path));
+  viewMode.value = props.isReadOnly || presentOffer.value || (text.trim().length > 0 && !handover);
+  if (handover) editorView?.dispatch({selection: {anchor: text.length}});
+  // The messages of the compiler belong to the document that was open.
+  assistantDiagnostics = [];
+  assistantStart.value = transferStart(handover);
+  scheduleCompile();
+}
+
 watch(
   () => props.currentContent,
   (value) => {
@@ -2892,22 +2977,8 @@ watch(
     if (value === undefined || value === null) return;
     const text = contentToString(value);
     if (pendingDocSwitch) {
-      pendingDocSwitch = false;
-      lastEmitted = text;
-      dirty.value = false;
       setEditorContent(text);
-      imageEntries.value = [];
-      void refreshImages();
-      // Wiki flow: existing pages open for reading, new (empty) pages for
-      // writing - as does a document just created from the template, with
-      // the cursor below its last heading.
-      const handover = takeHandover(documentPath(props.resource?.path));
-      viewMode.value = props.isReadOnly || presentOffer.value || (text.trim().length > 0 && !handover);
-      if (handover) editorView?.dispatch({selection: {anchor: text.length}});
-      // The messages of the compiler belong to the document that was open.
-      assistantDiagnostics = [];
-      assistantStart.value = transferStart(handover);
-      scheduleCompile();
+      enterDocument(text);
       return;
     }
     // Ignore the echo of our own update:currentContent emissions.
@@ -2917,6 +2988,18 @@ watch(
     scheduleCompile();
   },
 );
+
+// A session can take the write permission away while the editor is open
+// (the AppWrapper locks it for a reload).
+const readOnlyState = new Compartment();
+watch(
+  () => props.isReadOnly,
+  (isReadOnly) => {
+    editorView?.dispatch({effects: readOnlyState.reconfigure(EditorState.readOnly.of(isReadOnly))});
+    collab?.setSilent(isReadOnly || viewMode.value);
+  },
+);
+watch(viewMode, (isViewing) => collab?.setSilent(props.isReadOnly || isViewing));
 
 /** The state of the editor; with a Yjs session bound to the shared document. */
 function createEditorState(doc: string, cursor?: number): EditorState {
@@ -2937,7 +3020,7 @@ function createEditorState(doc: string, cursor?: number): EditorState {
           update.transactions.some((tr) => tr.effects.some((e) => e.is(setCompilerMarkers))),
       }),
       lintGutter(),
-      EditorState.readOnly.of(props.isReadOnly),
+      readOnlyState.of(EditorState.readOnly.of(props.isReadOnly)),
       EditorView.domEventHandlers({paste: onEditorImages, drop: onEditorImages}),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
@@ -2985,18 +3068,26 @@ function createEditorState(doc: string, cursor?: number): EditorState {
 }
 
 // The session can replace the shared document (or hand over the first one)
-// while the editor stays mounted: the editor is bound anew.
+// while the editor stays mounted, also for another file (wiki navigation in
+// a wrapper that keeps the editor; OpenCloud's AppWrapper shows its loading
+// screen in between and mounts a new editor). The old binding ends first:
+// its cursor is withdrawn and its undo history dropped, and the editor gets
+// a new state, so nothing of the old document reaches the new one.
 watch(
   () => [props.ydoc, props.awareness] as const,
-  ([ydoc, awareness]) => {
+  () => {
     collab?.destroy();
-    collab = ydoc ? bindCollab(ydoc, awareness) : undefined;
+    collab = bindShared();
+    collab?.setSilent(props.isReadOnly || viewMode.value);
+    followCollaborators();
     if (!editorView) return;
     const text = collab ? collab.text.toString() : editorView.state.doc.toString();
     lastEmitted = text;
     editorView.setState(createEditorState(text));
     sourceRevision.value++;
-    scheduleCompile();
+    // With a session the text of another file arrives here, not as currentContent.
+    if (collab && pendingDocSwitch) enterDocument(text);
+    else scheduleCompile();
   },
 );
 
@@ -3079,6 +3170,7 @@ onBeforeUnmount(() => {
   editorView = undefined;
   collab?.destroy();
   collab = undefined;
+  stopCollaborators?.();
 });
 </script>
 
@@ -3235,6 +3327,65 @@ onBeforeUnmount(() => {
   color: var(--te-muted);
   font-size: 12px;
   white-space: nowrap;
+}
+
+/* Editing together: the connection and the people in the room. */
+.collab-status {
+  gap: 6px;
+}
+
+.collab-connection {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--te-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.collab-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--te-muted);
+}
+
+.collab-connection.connected .collab-dot {
+  background: #2e7d32;
+}
+
+.collab-connection.connecting .collab-dot {
+  opacity: 0.5;
+}
+
+.collab-connection.disconnected {
+  color: var(--te-error);
+}
+
+.collab-connection.disconnected .collab-dot {
+  background: var(--te-error);
+}
+
+.collab-people {
+  display: inline-flex;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.collab-person {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  text-shadow: 0 0 2px rgba(0, 0, 0, 0.6);
+  cursor: default;
 }
 
 .status-hint.error {

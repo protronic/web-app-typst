@@ -1418,6 +1418,10 @@ try {
     (await page.locator('.image-tile').count()) === 0,
     'a read-only document should not offer the pictures of the strip (insert, rename)',
   );
+  check(
+    (await page.locator('.collab-status').count()) === 0,
+    'without a Yjs session the bar should show nothing about editing together',
+  );
 
   // 16. The assistant (#7) against the mocked Mistral services, see assistant-checks.mjs.
   await checkAssistant(browser, check);
@@ -1425,7 +1429,7 @@ try {
   // 17. "Namen vorschlagen …" of the image strip (#52) against the same mock.
   await checkImageNames(browser, check);
 
-  // 18. Editing together (#38): a shared Y.Doc with a second side, see yjs-checks.mjs.
+  // 18. Editing together (#38, #39): a shared Y.Doc with a second side, see yjs-checks.mjs.
   await checkYjs(browser, check);
 } catch (error) {
   problems.push(`harness run failed: ${error.message}`);

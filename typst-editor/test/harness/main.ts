@@ -37,6 +37,25 @@ declare global {
       peerCursor: (name: string, color: string, at: number) => void;
       /** The session replaces the shared document while the editor stays. */
       replace: (content: string) => void;
+      /** The text of the document that was shared before the last change of room. */
+      previousText: () => string;
+      /** Whether the own cursor was still reported in the room before. */
+      previousCursor: () => boolean;
+      /** What the editor itself wrote into its shared document (number of updates). */
+      ownUpdates: () => number;
+      /** Whether the other person sees a cursor of this editor. */
+      peerSeesCursor: () => boolean;
+      /** The own user, as the Yjs server stamps it on the awareness. */
+      selfUser: (name: string, color: string) => void;
+      /** The other person joins without a cursor, or leaves the room. */
+      peerUser: (name: string, color: string) => void;
+      peerLeave: () => void;
+      /** The transport state the session reports (yjsStatus). */
+      setStatus: (status: 'connecting' | 'connected' | 'disconnected' | 'local') => void;
+      /** The connection breaks: nothing is passed on any more, the status says so. */
+      disconnect: () => void;
+      /** The session takes the write permission away (locked for reload). */
+      setReadOnly: (readOnly: boolean) => void;
       /** Runs the adapter on a document of its own. */
       adapter: (content: string) => Record<string, unknown>;
     };
@@ -235,7 +254,7 @@ const resource = ref({
 // 8.3.0): the editor goes away while the file loads (the wrapper shows its
 // loading spinner) and a new one is mounted for the loaded file.
 // ?readonly=1 opens the document without write permission.
-const isReadOnly = new URLSearchParams(location.search).get('readonly') === '1';
+const isReadOnly = ref(new URLSearchParams(location.search).get('readonly') === '1');
 const remountOnNavigation = new URLSearchParams(location.search).get('wrapper') === 'remount';
 ocContext.openTyp = async (space, targetResourcePath) => {
   window.__harness.wikiNav.push({
@@ -255,6 +274,7 @@ ocContext.openTyp = async (space, targetResourcePath) => {
     app.unmount();
     resource.value = target;
     currentContent.value = content;
+    openRoomFor?.(content);
     window.setTimeout(() => {
       app = createApp(Host);
       app.mount('#host');
@@ -263,7 +283,9 @@ ocContext.openTyp = async (space, targetResourcePath) => {
   }
   resource.value = target;
   await Promise.resolve();
-  currentContent.value = content;
+  // With a session the file gets a room of its own (a second pair of Y.Doc).
+  if (openRoomFor) openRoomFor(content);
+  else currentContent.value = content;
 };
 
 // ?yjs=1 mimics the Yjs session of the AppWrapper (web-pkg 8.3.0): the editor
@@ -272,22 +294,35 @@ ocContext.openTyp = async (space, targetResourcePath) => {
 // both directions, as the Yjs server would.
 const ydoc = shallowRef<Y.Doc | null>(null);
 const awareness = shallowRef<Awareness | null>(null);
+const yjsStatus = ref<'connecting' | 'connected' | 'disconnected' | 'local'>('local');
+// Set with ?yjs=1: opens the room of the file the wiki navigation leads to.
+let openRoomFor: ((content: string) => void) | undefined;
 if (new URLSearchParams(location.search).get('yjs') === '1') {
   const adapter = makeTypstAdapter();
   let peerDoc: Y.Doc;
   let peerAwareness: Awareness;
+  let previousDoc: Y.Doc | undefined;
+  let previousAwareness: Awareness | undefined;
+  let ownUpdates = 0;
+  let connected = true;
   const openRoom = (content: string): void => {
+    previousDoc = ydoc.value ?? undefined;
+    previousAwareness = awareness.value ?? undefined;
+    ownUpdates = 0;
     const own = new Y.Doc();
     const peer = new Y.Doc();
     adapter.hydrate(own, content);
     Y.applyUpdate(peer, Y.encodeStateAsUpdate(own));
     own.on('update', (update: Uint8Array, origin: unknown) => {
-      if (origin !== 'relay') Y.applyUpdate(peer, update, 'relay');
+      if (origin !== 'relay') {
+        ownUpdates += 1;
+        if (connected) Y.applyUpdate(peer, update, 'relay');
+      }
       // The session reports the serialized document as currentContent.
       currentContent.value = adapter.serialize(own);
     });
     peer.on('update', (update: Uint8Array, origin: unknown) => {
-      if (origin !== 'relay') Y.applyUpdate(own, update, 'relay');
+      if (origin !== 'relay' && connected) Y.applyUpdate(own, update, 'relay');
     });
     const ownAwareness = new Awareness(own);
     const otherAwareness = new Awareness(peer);
@@ -295,7 +330,7 @@ if (new URLSearchParams(location.search).get('yjs') === '1') {
       from.on(
         'update',
         ({added, updated, removed}: Record<string, number[]>, origin: unknown) => {
-          if (origin === 'relay') return;
+          if (origin === 'relay' || !connected) return;
           applyAwarenessUpdate(to, encodeAwarenessUpdate(from, [...added, ...updated, ...removed]), 'relay');
         },
       );
@@ -308,7 +343,23 @@ if (new URLSearchParams(location.search).get('yjs') === '1') {
     awareness.value = ownAwareness;
   };
   openRoom(sampleTypst);
+  openRoomFor = openRoom;
   window.__yjs = {
+    previousText: () => (previousDoc ? sourceText(previousDoc).toString() : ''),
+    previousCursor: () => previousAwareness?.getLocalState()?.cursor != null,
+    ownUpdates: () => ownUpdates,
+    peerSeesCursor: () => peerAwareness.getStates().get(ydoc.value!.clientID)?.cursor != null,
+    selfUser: (name, color) => awareness.value!.setLocalStateField('user', {id: name, name, color}),
+    // setLocalStateField does nothing once the state was removed (peerLeave).
+    peerUser: (name, color) =>
+      peerAwareness.setLocalState({...(peerAwareness.getLocalState() ?? {}), user: {id: name, name, color}}),
+    peerLeave: () => peerAwareness.setLocalState(null),
+    setStatus: (status) => (yjsStatus.value = status),
+    disconnect: () => {
+      connected = false;
+      yjsStatus.value = 'disconnected';
+    },
+    setReadOnly: (readOnly) => (isReadOnly.value = readOnly),
     reported: () => (ydoc.value ? adapter.serialize(ydoc.value) : ''),
     peerText: () => sourceText(peerDoc).toString(),
     peerInsert: (text, at) => {
@@ -349,12 +400,12 @@ const Host = defineComponent({
     return () =>
       h(App, {
         currentContent: currentContent.value,
-        isReadOnly,
+        isReadOnly: isReadOnly.value,
         resource: resource.value,
         space,
         ydoc: ydoc.value,
         awareness: awareness.value,
-        yjsStatus: ydoc.value ? 'local' : null,
+        yjsStatus: ydoc.value ? yjsStatus.value : null,
         onSave: () => {
           window.__harness.saves += 1;
         },

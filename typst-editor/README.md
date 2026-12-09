@@ -551,6 +551,60 @@ an den Editor.
 - Der Harness (`?yjs=1`, `test/harness/yjs-checks.mjs`) stellt die Sitzung
   mit zwei verbundenen `Y.Doc` nach.
 
+### Voraussetzung auf dem Server
+
+Gemeinsam bearbeitet wird nur, wenn der Yjs-Dienst von OpenCloud läuft: In
+opencloud-compose muss `yjs/yjs.yml` in `COMPOSE_FILE` stehen (das setzt auch
+`yjsServerUrl` in der Konfiguration von OpenCloud Web). Im Editor ist nichts
+einzustellen. Ohne den Dienst arbeitet jeder für sich wie bisher.
+
+### Anzeige in der Leiste
+
+- Verbindung aus `yjsStatus`: „Verbunden“, „Verbindet …“ oder „Getrennt“, mit
+  Erklärung im Tooltip. Bei einer lokalen Sitzung (`local`: kein Yjs-Dienst,
+  öffentlicher Link, Tresor) und ohne Sitzung erscheint nichts, wie in den
+  Editoren von OpenCloud selbst.
+- Anwesende aus `awareness` (Feld `user`, das der Yjs-Dienst jedem Teilnehmer
+  aufprägt): ein Kreis je Person in ihrer Farbe (dieselbe wie ihr Cursor) mit
+  den Initialen, der Name im Tooltip, die eigene Person zuerst. Mehrere Fenster
+  derselben Person zählen einmal.
+- Verbindungsabbruch oder nicht erreichbarer Dienst: Die Anzeige steht auf
+  „Getrennt“, der Editor bleibt benutzbar und speichert wie gewohnt über den
+  AppWrapper; die anderen sehen die Änderungen dann nicht sofort.
+
+### Lesemodus und schreibgeschützte Dateien
+
+- Im Lesemodus und bei schreibgeschützten Dateien wird kein eigener Cursor
+  gemeldet, ein vorher gemeldeter wird zurückgezogen; Änderungen und Cursor der
+  anderen kommen weiter an (`setSilent` in `src/yjs.ts`).
+- Eine schreibgeschützte Instanz liest nur mit: CodeMirror ist schreibgeschützt,
+  und ein Filter lässt nur Änderungen durch, die aus dem gemeinsamen Dokument
+  kommen. Das gilt auch, wenn die Sitzung das Schreibrecht nachträglich nimmt
+  (der AppWrapper sperrt den Editor, bis neu geladen wird).
+- Nachgeladene Dateien des Projekts (`#import`, Bilder, Daten, Schriften)
+  laufen nicht über Yjs: Sie werden wie bisher aus dem Space gelesen
+  (`src/projectFiles.ts`).
+
+### Wiki-Navigation
+
+Der AppWrapper von OpenCloud (web-pkg 8.3.0) zeigt beim Wechsel der Route
+seinen Ladebildschirm, baut die Sitzung für die neue Datei neu auf (neues
+`Y.Doc`, neue `Awareness`; die alten werden zerstört) und hängt danach einen
+neuen Editor ein. Der Editor verträgt außerdem den Wechsel bei laufender
+Instanz: Die alte Bindung endet (Cursor zurückgezogen, Undo-Verlauf verworfen),
+CodeMirror bekommt einen neuen Zustand aus dem neuen `Y.Doc`, und die Liste der
+Anwesenden folgt der neuen `Awareness`. Der Harness prüft beide Wege.
+
+### Öffentliche Links
+
+Für Besucher eines öffentlichen Links läuft die Sitzung immer lokal
+(`useYjsSession`: Der Yjs-Dienst prüft Benutzer-Tokens und kennt keine
+Link-Tokens). Sie sehen den Stand der Datei beim Öffnen, keine Live-Änderungen
+und keine Anwesenden; mit Schreibrecht speichern sie wie ohne Yjs-Dienst.
+Was sie speichern, erreicht eine laufende Sitzung der angemeldeten Benutzer als
+Änderung von außen, die der AppWrapper behandelt (übernehmen oder Konflikt
+melden).
+
 ## Entwicklung
 
 ```sh
