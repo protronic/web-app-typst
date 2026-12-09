@@ -520,6 +520,37 @@ Dokumentarten, Aufbau der Anfrage, Senden), `src/AssistantPanel.vue`
 OpenDocument-Dateien), `src/documentService.ts` (Mistrals Dokumentendienst)
 und `src/webSearch.ts` (Recherche mit der Suche des Servers oder Mistrals Websuche).
 
+## Gemeinsames Bearbeiten (Yjs)
+
+Die Route meldet den Editor beim AppWrapper für Yjs an
+(`AppWrapperRoute(App, {yjs: {makeAdapter}})`, `src/index.ts`). Der AppWrapper
+führt je Datei eine Yjs-Sitzung und reicht `ydoc`, `awareness` und `yjsStatus`
+an den Editor.
+
+- `src/yjs.ts`: Der Adapter legt den Typst-Quelltext in ein einziges `Y.Text`
+  (`typst-source`); ein Merker (`typst-state`) hält fest, dass der Text aus der
+  Datei gefüllt wurde, damit eine leere Datei nicht als ungefüllter Raum gilt.
+  CodeMirror ist über `y-codemirror.next` an Text und `awareness` gebunden:
+  Cursor und Auswahl der anderen erscheinen mit Namen. Rückgängig und
+  Wiederholen (Knöpfe, Tastatur) laufen über den Yjs-UndoManager und nehmen
+  nur die eigenen Eingaben zurück; ein übernommener Vorschlag des Assistenten
+  ist ein eigener Schritt.
+- Mit Sitzung meldet die Sitzung Inhalt und Dirty-Zustand an den AppWrapper;
+  der Editor sendet dann kein `update:currentContent`. Ohne `ydoc` (null)
+  arbeitet er wie bisher über `currentContent` und `update:currentContent`.
+- Ohne `yjsServerUrl` in der Konfiguration von OpenCloud Web (kein Yjs-Dienst)
+  läuft die Sitzung lokal (`useYjsSession`, web-pkg 8.3.0): Der AppWrapper
+  legt trotzdem ein `Y.Doc` und eine `Awareness` an und füllt das Dokument
+  sofort aus der Datei, es verbindet sich nur niemand. Dasselbe gilt für
+  öffentliche Links und Dateien im Tresor. Der Editor läuft in OpenCloud also
+  immer über das `Y.Doc`.
+- `yjs` und `y-protocols/awareness` stellt der Host bereit (`externalModules`
+  des Extension-SDK); sie werden nicht mitgebündelt, `y-codemirror.next`
+  benutzt dieselbe Instanz. Im Repository stehen sie nur als
+  Entwicklungsabhängigkeiten (Typen, Test-Harness).
+- Der Harness (`?yjs=1`, `test/harness/yjs-checks.mjs`) stellt die Sitzung
+  mit zwei verbundenen `Y.Doc` nach.
+
 ## Entwicklung
 
 ```sh

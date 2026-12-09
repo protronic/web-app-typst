@@ -10,6 +10,7 @@
 import {readFileSync} from 'node:fs';
 import {chromium} from 'playwright-core';
 import {checkAssistant, checkImageNames} from './assistant-checks.mjs';
+import {checkYjs} from './yjs-checks.mjs';
 
 const browser = await chromium.launch({
   executablePath: process.env.HARNESS_CHROMIUM ?? '/opt/pw-browsers/chromium',
@@ -1423,6 +1424,9 @@ try {
 
   // 17. "Namen vorschlagen …" of the image strip (#52) against the same mock.
   await checkImageNames(browser, check);
+
+  // 18. Editing together (#38): a shared Y.Doc with a second side, see yjs-checks.mjs.
+  await checkYjs(browser, check);
 } catch (error) {
   problems.push(`harness run failed: ${error.message}`);
 }
@@ -1431,7 +1435,7 @@ if (problems.length) {
   console.error(`✗ typst-editor harness\n  ${problems.join('\n  ')}`);
   console.error(consoleLines.slice(-30).join('\n'));
 } else {
-  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, image-fetch, image-rename, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, own-templates, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant, image-names');
+  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, image-fetch, image-rename, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, own-templates, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant, image-names, yjs');
 }
 
 await browser.close();

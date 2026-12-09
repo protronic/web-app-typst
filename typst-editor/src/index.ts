@@ -22,6 +22,7 @@ import {configureAssistant} from './mistral';
 import {ocContext} from './ocContext';
 import {configurePackageSource} from './packages';
 import {configuredTemplateSpace, findTemplateSpace, routeTemplateSpace} from './templateSpace';
+import {makeTypstAdapter} from './yjs';
 
 const appId = 'typst-editor';
 
@@ -270,6 +271,11 @@ export default defineWebApplication({
       ocContext.pickFile = undefined;
     }
 
+    // Editing together: the AppWrapper runs a Yjs session per file and hands
+    // `ydoc` and `awareness` to the editor. Without `yjsServerUrl` in the
+    // configuration of the host the session stays local (nobody else joins).
+    const yjs = {makeAdapter: makeTypstAdapter};
+
     const routes = [
       {
         path: '/:driveAliasAndItem(.*)?',
@@ -279,6 +285,7 @@ export default defineWebApplication({
           fileContentOptions: {
             responseType: 'text',
           },
+          yjs,
         }),
         meta: {
           authContext: 'hybrid',
@@ -294,6 +301,7 @@ export default defineWebApplication({
           fileContentOptions: {
             responseType: 'text',
           },
+          yjs,
         }),
         meta: {
           authContext: 'hybrid',

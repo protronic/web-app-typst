@@ -1,8 +1,11 @@
-import {createApp, defineComponent, h, ref} from 'vue';
+import {createApp, defineComponent, h, ref, shallowRef} from 'vue';
+import {applyAwarenessUpdate, Awareness, encodeAwarenessUpdate} from 'y-protocols/awareness';
+import * as Y from 'yjs';
 import type {Resource} from '@opencloud-eu/web-client';
 import App from '../../src/App.vue';
 import {configureAssistant} from '../../src/mistral';
 import {ocContext} from '../../src/ocContext';
+import {makeTypstAdapter, sourceText} from '../../src/yjs';
 
 type HarnessState = {
   emitted: string[];
@@ -23,6 +26,20 @@ declare global {
   interface Window {
     __harness: HarnessState;
     __remount: () => void;
+    /** Only with ?yjs=1: the other side of the shared document. */
+    __yjs?: {
+      /** What the session would report to the AppWrapper (serialized document). */
+      reported: () => string;
+      peerText: () => string;
+      /** Types as the other person; without a position at the end. */
+      peerInsert: (text: string, at?: number) => void;
+      /** Shows the other person with name and cursor at this position. */
+      peerCursor: (name: string, color: string, at: number) => void;
+      /** The session replaces the shared document while the editor stays. */
+      replace: (content: string) => void;
+      /** Runs the adapter on a document of its own. */
+      adapter: (content: string) => Record<string, unknown>;
+    };
     __files: Map<string, string | ArrayBuffer>;
     __folders: Set<string>;
     __mtimes: Map<string, number>;
@@ -249,6 +266,78 @@ ocContext.openTyp = async (space, targetResourcePath) => {
   currentContent.value = content;
 };
 
+// ?yjs=1 mimics the Yjs session of the AppWrapper (web-pkg 8.3.0): the editor
+// gets a hydrated Y.Doc and an Awareness. A second pair stands for another
+// person in the room; updates of document and awareness are passed on in
+// both directions, as the Yjs server would.
+const ydoc = shallowRef<Y.Doc | null>(null);
+const awareness = shallowRef<Awareness | null>(null);
+if (new URLSearchParams(location.search).get('yjs') === '1') {
+  const adapter = makeTypstAdapter();
+  let peerDoc: Y.Doc;
+  let peerAwareness: Awareness;
+  const openRoom = (content: string): void => {
+    const own = new Y.Doc();
+    const peer = new Y.Doc();
+    adapter.hydrate(own, content);
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(own));
+    own.on('update', (update: Uint8Array, origin: unknown) => {
+      if (origin !== 'relay') Y.applyUpdate(peer, update, 'relay');
+      // The session reports the serialized document as currentContent.
+      currentContent.value = adapter.serialize(own);
+    });
+    peer.on('update', (update: Uint8Array, origin: unknown) => {
+      if (origin !== 'relay') Y.applyUpdate(own, update, 'relay');
+    });
+    const ownAwareness = new Awareness(own);
+    const otherAwareness = new Awareness(peer);
+    const relay = (from: Awareness, to: Awareness): void => {
+      from.on(
+        'update',
+        ({added, updated, removed}: Record<string, number[]>, origin: unknown) => {
+          if (origin === 'relay') return;
+          applyAwarenessUpdate(to, encodeAwarenessUpdate(from, [...added, ...updated, ...removed]), 'relay');
+        },
+      );
+    };
+    relay(ownAwareness, otherAwareness);
+    relay(otherAwareness, ownAwareness);
+    peerDoc = peer;
+    peerAwareness = otherAwareness;
+    ydoc.value = own;
+    awareness.value = ownAwareness;
+  };
+  openRoom(sampleTypst);
+  window.__yjs = {
+    reported: () => (ydoc.value ? adapter.serialize(ydoc.value) : ''),
+    peerText: () => sourceText(peerDoc).toString(),
+    peerInsert: (text, at) => {
+      const shared = sourceText(peerDoc);
+      shared.insert(at ?? shared.length, text);
+    },
+    peerCursor: (name, color, at) => {
+      const position = Y.createRelativePositionFromTypeIndex(sourceText(peerDoc), at);
+      peerAwareness.setLocalStateField('user', {id: name, name, color});
+      peerAwareness.setLocalStateField('cursor', {anchor: position, head: position});
+    },
+    replace: openRoom,
+    adapter: (content) => {
+      const doc = new Y.Doc();
+      const before = adapter.hasContent(doc);
+      adapter.hydrate(doc, content);
+      const hydrated = adapter.hasContent(doc);
+      // A second hydrate must not touch a document that has its content.
+      adapter.hydrate(doc, 'anderer Inhalt');
+      const serialized = adapter.serialize(doc);
+      adapter.reset(doc);
+      const afterReset = adapter.hasContent(doc);
+      const emptied = adapter.serialize(doc);
+      adapter.hydrate(doc, 'neu');
+      return {before, hydrated, serialized, afterReset, emptied, rehydrated: adapter.serialize(doc)};
+    },
+  };
+}
+
 // Mimics @opencloud-eu/web-pkg AppWrapper for text files: currentContent is
 // the fetched string; update:currentContent flows back; save triggers PUT.
 const Host = defineComponent({
@@ -263,6 +352,9 @@ const Host = defineComponent({
         isReadOnly,
         resource: resource.value,
         space,
+        ydoc: ydoc.value,
+        awareness: awareness.value,
+        yjsStatus: ydoc.value ? 'local' : null,
         onSave: () => {
           window.__harness.saves += 1;
         },

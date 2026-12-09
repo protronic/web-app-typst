@@ -793,6 +793,9 @@ import {
 import {type Diagnostic, linter, lintGutter} from '@codemirror/lint';
 import {typst_lezer, typstLezerLinter, TypstHighlightSytle} from 'codemirror-lang-typst/lezer';
 import type {Resource, SpaceResource} from '@opencloud-eu/web-client';
+import type {YjsStatus} from '@opencloud-eu/web-pkg';
+import type {Awareness} from 'y-protocols/awareness';
+import type * as Y from 'yjs';
 import AssistantPanel, {
   type AssistantContext,
   type AssistantDiagnostic,
@@ -800,6 +803,7 @@ import AssistantPanel, {
   type FolderImage,
 } from './AssistantPanel.vue';
 import ToolbarIcon from './ToolbarIcon.vue';
+import {bindCollab, type CollabBinding} from './yjs';
 import {CONTEXT_FILE_TYPES, IMAGE_FILE_TYPES, imageMediaType, toBase64, TRANSFER_ACTION} from './assistant';
 import {readDocument} from './documentService';
 import {type Handover, handOver, takeHandover, withdrawHandover} from './handover';
@@ -876,8 +880,15 @@ const props = withDefaults(
     isReadOnly?: boolean;
     resource: Resource;
     space?: SpaceResource;
+    // Editing together: the AppWrapper hands over the shared document once
+    // its Yjs session is ready. Without them (null) the editor works on
+    // currentContent alone.
+    ydoc?: Y.Doc | null;
+    awareness?: Awareness | null;
+    // Shown from work package 4.3 on.
+    yjsStatus?: YjsStatus | null;
   }>(),
-  {isReadOnly: false},
+  {isReadOnly: false, ydoc: null, awareness: null, yjsStatus: null},
 );
 
 const emit = defineEmits<{
@@ -913,6 +924,10 @@ const editorPct = ref(50);
 // What "Neu aus Vorlage" handed to the document this editor starts with:
 // OpenCloud mounts a new editor for the document it navigates to (handover.ts).
 const arrival = takeHandover(documentPath(props.resource?.path));
+// With a Yjs session the source lives in the shared document: CodeMirror is
+// bound to it, and the AppWrapper reads content and dirty state from there.
+let collab: CollabBinding | undefined = props.ydoc ? bindCollab(props.ydoc, props.awareness) : undefined;
+const initialSource = (): string => (collab ? collab.text.toString() : contentToString(props.currentContent));
 // Wiki reading mode: existing documents open as rendered page, empty (new)
 // documents jump straight into the editor, and so does a document just
 // created from a template. Read-only always stays in view.
@@ -922,7 +937,7 @@ const presentOffer = ref(!!ocContext.presentRequested?.());
 const viewMode = ref(
   props.isReadOnly ||
     presentOffer.value ||
-    (!arrival && contentToString(props.currentContent).trim().length > 0),
+    (!arrival && initialSource().trim().length > 0),
 );
 // Pages of the preview; the presentation shows them one per screen.
 const previewPages = ref(0);
@@ -1463,6 +1478,11 @@ function scheduleEmit(): void {
 
 function emitContent(): void {
   if (!editorView || props.isReadOnly) return;
+  if (collab) {
+    // The Yjs session reports the content of the shared document itself.
+    dirty.value = false;
+    return;
+  }
   const source = editorView.state.doc.toString();
   if (source === lastEmitted) {
     dirty.value = false;
@@ -2025,10 +2045,12 @@ async function renameImage(oldName: string, wanted: string): Promise<RenameResul
     await projectFiles?.forget(moves.flatMap((move) => [`${folder}/${move.from}`, `${folder}/${move.to}`]));
     const changes = renameImageReferences(view.state.doc.toString(), moves);
     if (changes.length && !destroyed) {
-      view.dispatch({
-        changes,
-        annotations: [Transaction.userEvent.of('input.rename'), isolateHistory.of('full')],
-      });
+      asOneUndoStep(() =>
+        view.dispatch({
+          changes,
+          annotations: [Transaction.userEvent.of('input.rename'), isolateHistory.of('full')],
+        }),
+      );
     } else {
       scheduleCompile();
     }
@@ -2688,12 +2710,15 @@ function applyAssistantChange(from: number, to: number, expected: string, insert
     from = at;
     to = at + expected.length;
   }
-  editorView.dispatch({
-    changes: {from, to, insert},
-    selection: {anchor: from, head: from + insert.length},
-    annotations: [Transaction.userEvent.of('input.assistant'), isolateHistory.of('full')],
-    scrollIntoView: true,
-  });
+  const view = editorView;
+  asOneUndoStep(() =>
+    view.dispatch({
+      changes: {from, to, insert},
+      selection: {anchor: from, head: from + insert.length},
+      annotations: [Transaction.userEvent.of('input.assistant'), isolateHistory.of('full')],
+      scrollIntoView: true,
+    }),
+  );
   editorView.focus();
   return true;
 }
@@ -2784,14 +2809,27 @@ function insertLinePrefix(prefix: string): void {
   editorView.focus();
 }
 
+// Undo and redo: the history of CodeMirror, with a Yjs session the Yjs
+// UndoManager, which takes back only what was typed in this editor.
 function runUndo(): void {
-  if (editorView) undo(editorView);
+  if (collab) collab.undo();
+  else if (editorView) undo(editorView);
   editorView?.focus();
 }
 
 function runRedo(): void {
-  if (editorView) redo(editorView);
+  if (collab) collab.redo();
+  else if (editorView) redo(editorView);
   editorView?.focus();
+}
+
+/**
+ * An edit that a single "Rückgängig" takes back as a whole. CodeMirror reads
+ * the isolateHistory annotation of the edit, the Yjs UndoManager is told here.
+ */
+function asOneUndoStep(edit: () => void): void {
+  if (collab) collab.isolate(edit);
+  else edit();
 }
 
 // --- Preview zoom and pane divider ------------------------------------------
@@ -2849,6 +2887,8 @@ watch(
 watch(
   () => props.currentContent,
   (value) => {
+    // With a Yjs session the text arrives through the shared document.
+    if (collab) return;
     if (value === undefined || value === null) return;
     const text = contentToString(value);
     if (pendingDocSwitch) {
@@ -2878,6 +2918,88 @@ watch(
   },
 );
 
+/** The state of the editor; with a Yjs session bound to the shared document. */
+function createEditorState(doc: string, cursor?: number): EditorState {
+  return EditorState.create({
+    doc,
+    selection: cursor === undefined ? undefined : {anchor: cursor},
+    extensions: [
+      // Ahead of basicSetup: its history keeps running underneath, but undo
+      // and redo reach the Yjs UndoManager first.
+      collab ? collab.extension : [],
+      basicSetup,
+      keymap.of([indentWithTab]),
+      typstLanguage(),
+      compilerMarkers,
+      linter((view) => view.state.field(compilerMarkers), {
+        delay: 0,
+        needsRefresh: (update) =>
+          update.transactions.some((tr) => tr.effects.some((e) => e.is(setCompilerMarkers))),
+      }),
+      lintGutter(),
+      EditorState.readOnly.of(props.isReadOnly),
+      EditorView.domEventHandlers({paste: onEditorImages, drop: onEditorImages}),
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged) {
+          sourceRevision.value++;
+          scheduleCompile();
+          scheduleEmit();
+        }
+      }),
+      // Colours come from the OpenCloud theme (see --te-* in the style
+      // block), so the editor follows the light and the dark mode.
+      EditorView.theme({
+        '&': {
+          height: '100%',
+          fontSize: '13px',
+          color: 'var(--te-text)',
+          backgroundColor: 'var(--te-field-bg)',
+        },
+        '.cm-scroller': {overflow: 'auto', fontFamily: "'DejaVu Sans Mono', monospace"},
+        '.cm-content': {caretColor: 'var(--te-text)'},
+        '.cm-cursor, .cm-dropCursor': {borderLeftColor: 'var(--te-text)'},
+        '.cm-gutters': {
+          backgroundColor: 'var(--te-bg)',
+          color: 'var(--te-muted)',
+          borderRight: '1px solid var(--te-border)',
+        },
+        '.cm-activeLine': {backgroundColor: 'var(--te-active-line)'},
+        '.cm-activeLineGutter': {backgroundColor: 'var(--te-hover)', color: 'var(--te-text)'},
+        '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground':
+          {backgroundColor: 'var(--te-selection)'},
+        '.cm-tooltip': {
+          border: '1px solid var(--te-border)',
+          backgroundColor: 'var(--te-bg)',
+          color: 'var(--te-text)',
+        },
+        '.cm-tooltip-autocomplete ul li[aria-selected]': {
+          backgroundColor: 'var(--te-accent)',
+          color: 'var(--te-on-accent)',
+        },
+        '.cm-panels': {backgroundColor: 'var(--te-bg)', color: 'var(--te-text)'},
+        ...themedSyntaxColours(defaultHighlightStyle),
+        ...themedSyntaxColours(TypstHighlightSytle),
+      }),
+    ],
+  });
+}
+
+// The session can replace the shared document (or hand over the first one)
+// while the editor stays mounted: the editor is bound anew.
+watch(
+  () => [props.ydoc, props.awareness] as const,
+  ([ydoc, awareness]) => {
+    collab?.destroy();
+    collab = ydoc ? bindCollab(ydoc, awareness) : undefined;
+    if (!editorView) return;
+    const text = collab ? collab.text.toString() : editorView.state.doc.toString();
+    lastEmitted = text;
+    editorView.setState(createEditorState(text));
+    sourceRevision.value++;
+    scheduleCompile();
+  },
+);
+
 onMounted(() => {
   configureTypst();
   window.addEventListener('focus', onWindowFocus);
@@ -2902,70 +3024,12 @@ onMounted(() => {
   // instead of opening a new tab.
   previewContainer.addEventListener('click', onPreviewClick);
 
-  const initial = contentToString(props.currentContent);
+  const initial = initialSource();
   lastEmitted = initial;
   editorView = new EditorView({
     parent: editorElement.value!,
-    state: EditorState.create({
-      doc: initial,
-      // A document just created from a template: the cursor below its last heading.
-      selection: arrival ? {anchor: initial.length} : undefined,
-      extensions: [
-        basicSetup,
-        keymap.of([indentWithTab]),
-        typstLanguage(),
-        compilerMarkers,
-        linter((view) => view.state.field(compilerMarkers), {
-          delay: 0,
-          needsRefresh: (update) =>
-            update.transactions.some((tr) => tr.effects.some((e) => e.is(setCompilerMarkers))),
-        }),
-        lintGutter(),
-        EditorState.readOnly.of(props.isReadOnly),
-        EditorView.domEventHandlers({paste: onEditorImages, drop: onEditorImages}),
-        EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
-            sourceRevision.value++;
-            scheduleCompile();
-            scheduleEmit();
-          }
-        }),
-        // Colours come from the OpenCloud theme (see --te-* in the style
-        // block), so the editor follows the light and the dark mode.
-        EditorView.theme({
-          '&': {
-            height: '100%',
-            fontSize: '13px',
-            color: 'var(--te-text)',
-            backgroundColor: 'var(--te-field-bg)',
-          },
-          '.cm-scroller': {overflow: 'auto', fontFamily: "'DejaVu Sans Mono', monospace"},
-          '.cm-content': {caretColor: 'var(--te-text)'},
-          '.cm-cursor, .cm-dropCursor': {borderLeftColor: 'var(--te-text)'},
-          '.cm-gutters': {
-            backgroundColor: 'var(--te-bg)',
-            color: 'var(--te-muted)',
-            borderRight: '1px solid var(--te-border)',
-          },
-          '.cm-activeLine': {backgroundColor: 'var(--te-active-line)'},
-          '.cm-activeLineGutter': {backgroundColor: 'var(--te-hover)', color: 'var(--te-text)'},
-          '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground':
-            {backgroundColor: 'var(--te-selection)'},
-          '.cm-tooltip': {
-            border: '1px solid var(--te-border)',
-            backgroundColor: 'var(--te-bg)',
-            color: 'var(--te-text)',
-          },
-          '.cm-tooltip-autocomplete ul li[aria-selected]': {
-            backgroundColor: 'var(--te-accent)',
-            color: 'var(--te-on-accent)',
-          },
-          '.cm-panels': {backgroundColor: 'var(--te-bg)', color: 'var(--te-text)'},
-          ...themedSyntaxColours(defaultHighlightStyle),
-          ...themedSyntaxColours(TypstHighlightSytle),
-        }),
-      ],
-    }),
+    // A document just created from a template: the cursor below its last heading.
+    state: createEditorState(initial, arrival ? initial.length : undefined),
   });
 
   sourceRevision.value++;
@@ -3013,6 +3077,8 @@ onBeforeUnmount(() => {
   unsubscribeFileEvents?.();
   editorView?.destroy();
   editorView = undefined;
+  collab?.destroy();
+  collab = undefined;
 });
 </script>
 
