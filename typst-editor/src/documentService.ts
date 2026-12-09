@@ -19,8 +19,11 @@ const DOCUMENT_MODEL = 'mistral-ocr';
 export type DocumentImage = {id: string; mediaType: string; data: string; bytes: number};
 export type DocumentText = {markdown: string; pages: number; images: DocumentImage[]};
 
-/** The request to the document service; the file goes along as a data URL. */
-export function documentRequest(name: string, mediaType: string, base64: string): {
+/**
+ * The request to the document service; the file goes along as a data URL.
+ * `includeImages`: the answer carries the images the document contains.
+ */
+export function documentRequest(name: string, mediaType: string, base64: string, includeImages = true): {
   model: string;
   document: {type: 'document_url'; documentUrl: string; documentName: string} | {type: 'image_url'; imageUrl: string};
   includeImageBase64: boolean;
@@ -31,7 +34,7 @@ export function documentRequest(name: string, mediaType: string, base64: string)
     document: mediaType.startsWith('image/')
       ? {type: 'image_url', imageUrl: url}
       : {type: 'document_url', documentUrl: url, documentName: name},
-    includeImageBase64: true,
+    includeImageBase64: includeImages,
   };
 }
 
@@ -45,9 +48,18 @@ function documentImage(id: string, value: string): DocumentImage {
   return {id, mediaType, data, bytes: Math.floor((data.length * 3) / 4)};
 }
 
-/** Reads a PDF or an image (Base64) with the document service. */
-export async function readDocument(name: string, mediaType: string, base64: string): Promise<DocumentText> {
-  const result = await ocrProcess(mistralClient(), documentRequest(name, mediaType, base64), {
+/**
+ * Reads a PDF or an image (Base64) with the document service. Where only the
+ * text counts (the name suggestions for images, imageNames.ts),
+ * `includeImages` is false.
+ */
+export async function readDocument(
+  name: string,
+  mediaType: string,
+  base64: string,
+  includeImages = true,
+): Promise<DocumentText> {
+  const result = await ocrProcess(mistralClient(), documentRequest(name, mediaType, base64, includeImages), {
     retries: {strategy: 'none'},
     timeoutMs: 300_000,
   });

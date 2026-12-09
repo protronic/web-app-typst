@@ -292,6 +292,16 @@
             >
               Aus OpenCloud holen …
             </button>
+            <button
+              v-if="!stripCollapsed && canSuggestNames && nameableImages.length"
+              type="button"
+              class="tb-btn image-strip-fetch image-strip-names"
+              title="Sprechende Namen für Bilder mit Kamera- oder Bildschirmfoto-Namen, aus dem Text im Bild (Dokumentendienst)"
+              :disabled="!!imageBusy"
+              @click="openNameDialog"
+            >
+              Namen vorschlagen …
+            </button>
             <label
               v-if="!stripCollapsed"
               class="image-strip-option"
@@ -622,6 +632,98 @@
           </div>
         </form>
       </div>
+      <div v-if="nameDialog" class="about-backdrop" @pointerdown.self="closeNameDialog">
+        <form
+          class="about-dialog new-dialog names-dialog"
+          role="dialog"
+          aria-label="Namen vorschlagen"
+          :data-phase="nameDialog.phase"
+          @submit.prevent="nameDialog.phase === 'result' ? applyNames() : suggestNames()"
+          @keydown.esc.stop="closeNameDialog"
+        >
+          <h2>Namen vorschlagen</h2>
+          <template v-if="nameDialog.phase !== 'result'">
+            <p class="new-dialog-hint">
+              Der Dokumentendienst (Mistral, EU) liest den Text in den gewählten Bildern. An das Chat-Modell
+              gehen danach nur die alten Namen, der gelesene Text und die Titel der Schritte, nicht die
+              Bilder. Vorgewählt sind Bilder mit Kamera- oder Bildschirmfoto-Namen.
+            </p>
+            <ul class="names-list">
+              <li v-for="row in nameDialog.rows" :key="row.image.name" class="names-row" :data-name="row.image.name">
+                <input
+                  v-model="row.chosen"
+                  type="checkbox"
+                  :aria-label="`Namen vorschlagen für ${row.image.name}`"
+                  :disabled="nameDialog.phase === 'busy'"
+                />
+                <code>{{ row.image.name }}</code>
+              </li>
+            </ul>
+            <p v-if="nameDialog.phase === 'busy'" class="new-dialog-hint names-progress" role="status">
+              {{ nameDialog.progress }}
+            </p>
+          </template>
+          <template v-else>
+            <p class="new-dialog-hint">
+              Jeder Vorschlag lässt sich ändern oder abwählen. „Übernehmen“ benennt die Dateien um und passt
+              die Verweise in diesem Dokument an (je Bild ein Schritt für Strg+Z; die Dateien behalten den
+              neuen Namen). Andere .typ-Dateien im selben Ordner bleiben unverändert.
+            </p>
+            <ul class="names-list">
+              <li
+                v-for="(row, index) in nameDialog.rows"
+                :key="row.image.name"
+                class="names-row"
+                :data-name="row.image.name"
+              >
+                <input v-model="row.chosen" type="checkbox" :aria-label="`${row.image.name} umbenennen`" />
+                <code class="names-old">{{ row.image.name }}</code>
+                <span aria-hidden="true">→</span>
+                <input
+                  v-model="row.name"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  :aria-label="`Neuer Name für ${row.image.name}`"
+                  :placeholder="row.note"
+                  :disabled="nameDialog.busy"
+                  @input="row.chosen = !!row.name.trim()"
+                />
+                <span>{{ fileExtension(row.image.name) }}</span>
+                <span
+                  v-if="row.error || nameProblems[index] || (row.note && !row.name)"
+                  class="names-note"
+                  :class="{'new-dialog-error': !!(row.error || nameProblems[index])}"
+                >
+                  {{ row.error || nameProblems[index] || row.note }}
+                </span>
+              </li>
+            </ul>
+          </template>
+          <p v-if="nameDialog.error" class="new-dialog-error" role="alert">{{ nameDialog.error }}</p>
+          <div class="about-actions">
+            <button type="button" :disabled="nameDialog.busy" @click="closeNameDialog">
+              {{ nameDialog.phase === 'busy' ? 'Abbrechen' : 'Schließen' }}
+            </button>
+            <button
+              v-if="nameDialog.phase !== 'result'"
+              type="submit"
+              :disabled="nameDialog.phase === 'busy' || !nameDialog.rows.some((row) => row.chosen)"
+            >
+              Vorschlagen
+            </button>
+            <button
+              v-else
+              type="submit"
+              :disabled="
+                nameDialog.busy || !nameDialog.rows.some((row) => row.chosen) || nameProblems.some(Boolean)
+              "
+            >
+              Übernehmen
+            </button>
+          </div>
+        </form>
+      </div>
     </main>
   </div>
 </template>
@@ -652,9 +754,11 @@ import AssistantPanel, {
   type FolderImage,
 } from './AssistantPanel.vue';
 import ToolbarIcon from './ToolbarIcon.vue';
-import {CONTEXT_FILE_TYPES, IMAGE_FILE_TYPES, TRANSFER_ACTION} from './assistant';
+import {CONTEXT_FILE_TYPES, IMAGE_FILE_TYPES, imageMediaType, toBase64, TRANSFER_ACTION} from './assistant';
+import {readDocument} from './documentService';
 import {type Handover, handOver, takeHandover, withdrawHandover} from './handover';
-import {assistantConfigured, loadServices, type OfferedModel} from './mistral';
+import {assistantConfigured, describeMistralError, loadServices, type OfferedModel} from './mistral';
+import {imagePlace, isCrypticImageName, type NameItem, readableText, requestNames} from './imageNames';
 import {FontLibrary, SPACE_FONT_FOLDER, STARTUP_FONTS, unknownFontFamilies} from './fonts';
 import {type FolderEntry, ocContext, type PickedFile} from './ocContext';
 import {
@@ -1919,6 +2023,205 @@ async function submitRename(): Promise<void> {
   editorView?.focus();
 }
 
+// --- "Namen vorschlagen …": telling names from the text in the images ---------
+// (imageNames.ts). Offered where the server reads text (`ocr`) and answers
+// requests (`chat`) and the images can be renamed.
+
+const fileExtension = (name: string): string => /\.[^.]*$/.exec(name)?.[0] ?? '';
+
+/** The images of the strip the document service reads. */
+const nameableImages = computed(() =>
+  images.value.filter((image) => IMAGE_FILE_TYPES.includes(fileExtension(image.name).slice(1).toLowerCase())),
+);
+const canSuggestNames = computed(
+  () =>
+    canRenameImages.value &&
+    !!ocContext.readFile &&
+    assistantServices.value.includes('ocr') &&
+    assistantServices.value.includes('chat'),
+);
+
+type NameRow = {
+  image: StripImage;
+  chosen: boolean;
+  /** The new name without extension. */
+  name: string;
+  /** Why there is no suggestion. */
+  note: string;
+  /** Why renaming failed. */
+  error: string;
+};
+const nameDialog = ref<{
+  /** Choosing the images, reading and asking, the suggestions. */
+  phase: 'pick' | 'busy' | 'result';
+  rows: NameRow[];
+  progress: string;
+  error: string;
+  /** Renaming runs. */
+  busy: boolean;
+} | null>(null);
+/** The requests of the open dialog; closing it cuts them off. */
+let nameRun: {cancelled: boolean; abort?: () => void} | undefined;
+
+function openNameDialog(): void {
+  if (!canSuggestNames.value || imageBusy.value) return;
+  nameDialog.value = {
+    phase: 'pick',
+    rows: nameableImages.value.map((image) => ({
+      image,
+      chosen: isCrypticImageName(image.name),
+      name: '',
+      note: '',
+      error: '',
+    })),
+    progress: '',
+    error: '',
+    busy: false,
+  };
+}
+
+function closeNameDialog(): void {
+  if (nameDialog.value?.busy) return;
+  if (nameRun) {
+    nameRun.cancelled = true;
+    nameRun.abort?.();
+    nameRun = undefined;
+  }
+  nameDialog.value = null;
+}
+
+/**
+ * Reads the text of every chosen image with the document service, then asks
+ * the chat model once for all names. An image without readable text that the
+ * document does not use is not part of that request and gets no suggestion.
+ * Nothing is renamed here.
+ */
+async function suggestNames(): Promise<void> {
+  const dialog = nameDialog.value;
+  if (!dialog || dialog.phase !== 'pick') return;
+  const chosen = dialog.rows.filter((row) => row.chosen);
+  if (!chosen.length) return;
+  const run: NonNullable<typeof nameRun> = {cancelled: false};
+  nameRun = run;
+  dialog.phase = 'busy';
+  dialog.error = '';
+  try {
+    const source = editorView?.state.doc.toString() ?? '';
+    const names = new Set(imageEntries.value.map((entry) => entry.name));
+    const items: NameItem[] = [];
+    for (const [index, row] of chosen.entries()) {
+      dialog.progress = `Text wird gelesen (${index + 1} von ${chosen.length}) …`;
+      // The small copy of a large photo is enough to read its text.
+      const small = smallCopyName(row.image.name);
+      const file = names.has(small) ? small : row.image.name;
+      let data: ArrayBuffer;
+      try {
+        data = await readAssistantImage(`${IMAGE_FOLDER}/${file}`);
+      } catch (err) {
+        throw new Error(`„${row.image.name}“ konnte nicht gelesen werden: ${formatCompileError(err)}`);
+      }
+      let text: string;
+      try {
+        text = readableText((await readDocument(file, imageMediaType(file), toBase64(data), false)).markdown);
+      } catch (err) {
+        throw new Error(describeMistralError(err, 'ocr'));
+      }
+      if (run.cancelled) return;
+      const place = imagePlace(source, row.image.name);
+      if (text || place) items.push({name: row.image.name, text, place});
+    }
+    let suggestions = new Map<string, string>();
+    if (items.length) {
+      dialog.progress = 'Namen werden vorgeschlagen …';
+      const request = requestNames(items);
+      run.abort = request.abort;
+      try {
+        suggestions = await request.done;
+      } catch (err) {
+        throw new Error(describeMistralError(err, 'chat'));
+      }
+    }
+    if (run.cancelled) return;
+    // Every suggestion is free in bilder/ and among the others.
+    const taken = new Set(names);
+    const asked = new Set(items.map((item) => item.name));
+    dialog.rows = chosen.map((row) => {
+      const suggestion = suggestions.get(row.image.name);
+      let name = '';
+      if (suggestion) {
+        const extension = fileExtension(row.image.name);
+        const free = uniqueName(`${suggestion}${extension}`, taken);
+        taken.add(free);
+        taken.add(smallCopyName(free));
+        name = free.slice(0, free.length - extension.length);
+      }
+      const note = name
+        ? ''
+        : asked.has(row.image.name)
+          ? 'kein Vorschlag'
+          : 'kein lesbarer Text, im Dokument nicht verwendet';
+      return {...row, chosen: !!name, name, note, error: ''};
+    });
+    dialog.phase = 'result';
+  } catch (err) {
+    if (run.cancelled) return;
+    dialog.phase = 'pick';
+    dialog.error = err instanceof Error ? err.message : String(err);
+  } finally {
+    if (nameRun === run) nameRun = undefined;
+  }
+}
+
+/** Per row of the suggestions: why the chosen name cannot be used ("" when it can). */
+const nameProblems = computed((): string[] => {
+  const dialog = nameDialog.value;
+  if (!dialog || dialog.phase !== 'result') return [];
+  const names = new Set(imageEntries.value.map((entry) => entry.name));
+  const targets = dialog.rows.map((row) => (row.chosen ? renamedImageName(row.image.name, row.name) : ''));
+  return dialog.rows.map((row, index) => {
+    if (!row.chosen) return '';
+    const target = targets[index]!;
+    if (!target) return 'Name fehlt';
+    if (target === row.image.name) return 'unverändert';
+    if (targets.indexOf(target) !== index || targets.lastIndexOf(target) !== index) return 'doppelt vergeben';
+    return imageRenameMoves(row.image.name, target, names) ? '' : `in ${IMAGE_FOLDER}/ schon vergeben`;
+  });
+});
+
+/** Renames the chosen images one after the other (renameImage); what fails stays in the dialog. */
+async function applyNames(): Promise<void> {
+  const dialog = nameDialog.value;
+  if (!dialog || dialog.phase !== 'result' || dialog.busy || nameProblems.value.some(Boolean)) return;
+  dialog.busy = true;
+  dialog.error = '';
+  let renamed = 0;
+  let references = 0;
+  const left: NameRow[] = [];
+  for (const row of dialog.rows) {
+    if (!row.chosen) continue;
+    const result = await renameImage(row.image.name, row.name);
+    if ('error' in result) {
+      row.error = result.error;
+      left.push(row);
+    } else {
+      renamed += 1;
+      references += result.references;
+    }
+  }
+  dialog.busy = false;
+  const done =
+    `${renamed === 1 ? '1 Bild' : `${renamed} Bilder`} umbenannt, ` +
+    `${references === 1 ? '1 Verweis' : `${references} Verweise`} im Dokument angepasst.`;
+  if (left.length) {
+    dialog.rows = left;
+    dialog.error = `${done} ${left.length === 1 ? '1 Bild' : `${left.length} Bilder`} nicht umbenannt.`;
+    return;
+  }
+  nameDialog.value = null;
+  showStripNotice(done);
+  editorView?.focus();
+}
+
 function imageFilesOf(transfer: DataTransfer | null): File[] {
   return [...(transfer?.files ?? [])].filter(
     (file) => file.type.startsWith('image/') || isUnsupportedImage(file.name),
@@ -2612,6 +2915,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   destroyed = true;
+  if (nameRun) {
+    nameRun.cancelled = true;
+    nameRun.abort?.();
+  }
   window.removeEventListener('focus', onWindowFocus);
   previewContainer?.removeEventListener('click', onPreviewClick);
   previewContainer = undefined;
@@ -3259,6 +3566,42 @@ onBeforeUnmount(() => {
 .rename-dialog-row input {
   flex: 1;
   min-width: 0;
+}
+
+.names-dialog {
+  width: min(620px, 92%);
+}
+
+.names-list {
+  max-height: 50vh;
+  margin: 0 0 8px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.names-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 0;
+  font-size: 12px;
+}
+
+.names-row input[type='text'] {
+  flex: 1;
+  min-width: 120px;
+}
+
+.names-old {
+  flex: 0 1 200px;
+}
+
+.names-note {
+  flex-basis: 100%;
+  padding-left: 22px;
+  color: var(--te-muted);
 }
 
 .new-dialog-error {

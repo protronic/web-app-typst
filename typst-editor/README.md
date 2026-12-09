@@ -52,6 +52,23 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
   `.typ`-Dateien im selben Ordner bleiben unverändert; der Dialog weist darauf
   hin. Ohne Schreibrecht gibt es die Aktion nicht. HEIC-Fotos lassen sich hier
   nicht umbenennen.
+- „Namen vorschlagen …“ im Kopf der Bilderleiste ersetzt kryptische Bildnamen
+  wie `IMG_20261201_0941.jpg` durch sprechende wie `klemmleiste-x1.jpg`
+  (`src/imageNames.ts`). Den Knopf gibt es nur, wenn der Server die Dienste
+  `ocr` und `chat` meldet und Schreibrecht besteht. Der Dialog listet die
+  Bilder der Leiste (PNG, JPEG, GIF, WebP); vorgewählt sind Namen von Kameras,
+  Messengern und Bildschirmfoto-Werkzeugen sowie reine Ziffern. Erst
+  „Vorschlagen“ sendet etwas: Je gewähltem Bild liest der Dokumentendienst den
+  Text (`POST <aiUrl>/mistral/v1/ocr`, bei großen Fotos die verkleinerte Kopie),
+  danach macht eine einzige Chat-Anfrage aus altem Namen, gelesenem Text und
+  dem Titel des Schritts (ersatzweise der Überschrift), in dem das Bild steht,
+  kurze Namen in Kleinbuchstaben mit Bindestrichen. Die Bilder selbst gehen
+  nicht an das Chat-Modell. Ein Bild ohne lesbaren Text, das im Dokument nicht
+  verwendet wird, bekommt keinen Vorschlag; ein schon vergebener Name bekommt
+  eine Nummer. Der Dialog zeigt alt und neu nebeneinander, jeder Vorschlag ist
+  änderbar und abwählbar; „Übernehmen“ benennt über „Umbenennen“ um (Datei,
+  verkleinerte Kopie, Verweise; je Bild ein Schritt für Strg+Z). Ein Fehler
+  eines Dienstes zeigt einen Hinweis im Dialog und ändert nichts.
 - Große Fotos (JPEG über 1 MB, lange Seite über 2000 Pixel) werden als
   verkleinerte Kopie `<name>-klein.jpg` eingefügt, die beim ersten Einfügen in
   `bilder/` entsteht; das Original bleibt unverändert, die Leiste zeigt nur das
@@ -528,7 +545,14 @@ Protokoll, die gemerkte Dokumentart und kein Assistent ohne den Dienst
 `chat`; die Modellauswahl (kein Feld ohne Liste, das erste Modell vorgewählt,
 das gewählte im Chat, die Recherche ohne Modellwahl, gemerkt, Rückfall bei
 einem nicht mehr angebotenen Modell, das Suchmodell im Abschnitt der
-Recherche). Zu „Neu aus Vorlage“ mit einer Datei prüft er: Die Zeile gibt es nur
+Recherche). Zu „Namen vorschlagen …“ (`checkImageNames`) prüft er: keine Aktion
+ohne `ocr`, ohne `chat` und ohne Schreibrecht; Vorauswahl der kryptischen
+Namen; nichts gesendet vor dem Klick; ein Aufruf des Dokumentendienstes je Bild
+und eine Chat-Anfrage ohne Bilddaten; kein Vorschlag für ein Bild ohne Text;
+ein geänderter Vorschlag wird übernommen, Datei und Verweis heißen neu, ein
+abgewählter bleibt; Fehler von Dokumentendienst und Chat und eine Antwort ohne
+Namensliste zeigen einen Hinweis und ändern nichts; Schließen trennt die
+laufende Anfrage. Zu „Neu aus Vorlage“ mit einer Datei prüft er: Die Zeile gibt es nur
 mit Assistent, die Datei lässt sich wählen und entfernen, und nach dem Anlegen
 steht der Prüfdialog mit der Aktion „Datei in dieses Dokument übertragen“, dem
 ganzen neuen Dokument und der Datei, ohne zweiten Dateidialog und ohne

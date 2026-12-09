@@ -9,7 +9,7 @@
 // (update:currentContent + save).
 import {readFileSync} from 'node:fs';
 import {chromium} from 'playwright-core';
-import {checkAssistant} from './assistant-checks.mjs';
+import {checkAssistant, checkImageNames} from './assistant-checks.mjs';
 
 const browser = await chromium.launch({
   executablePath: process.env.HARNESS_CHROMIUM ?? '/opt/pw-browsers/chromium',
@@ -1417,6 +1417,9 @@ try {
 
   // 16. The assistant (#7) against the mocked Mistral services, see assistant-checks.mjs.
   await checkAssistant(browser, check);
+
+  // 17. "Namen vorschlagen …" of the image strip (#52) against the same mock.
+  await checkImageNames(browser, check);
 } catch (error) {
   problems.push(`harness run failed: ${error.message}`);
 }
@@ -1425,7 +1428,7 @@ if (problems.length) {
   console.error(`✗ typst-editor harness\n  ${problems.join('\n  ')}`);
   console.error(consoleLines.slice(-30).join('\n'));
 } else {
-  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, image-fetch, image-rename, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, own-templates, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant');
+  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, image-fetch, image-rename, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, own-templates, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant, image-names');
 }
 
 await browser.close();

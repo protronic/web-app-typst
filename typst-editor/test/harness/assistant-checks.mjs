@@ -1603,3 +1603,283 @@ export async function checkAssistant(browser, check) {
   await mock('DELETE');
   await context.close();
 }
+
+/**
+ * "Namen vorschlagen …" of the image strip (issue #52): the document service
+ * reads the text of the chosen images, one chat request makes the names, the
+ * dialog renames through "Umbenennen" (#51).
+ */
+export async function checkImageNames(browser, check) {
+  const context = await browser.newContext({viewport: {width: 1400, height: 1000}});
+  const page = await context.newPage();
+  const dialog = '.names-dialog';
+  const button = '.image-strip-names';
+  const CAMERA = 'IMG_20261201_0941.png';
+  const SCREEN = 'bildschirmfoto-2026-12-01-0941.png';
+  const DIGITS = '20261202_101500.jpg';
+  const NAMED = 'klemmen-alt.png';
+  const STEP = `#schritt(bild: image("bilder/${CAMERA}", width: 1cm))[Klemmleiste X1 anschließen][Adern auflegen.]`;
+  /** Opens the editor with four images in bilder/; the first one stands in a step. */
+  const openEditor = async (query) => {
+    await page.goto(`${BASE}/${query}`, {waitUntil: 'networkidle'});
+    await page.waitForSelector('.typst-preview svg', {timeout: 60000});
+    await page.click('button:has-text("Bearbeiten")');
+    await page.waitForSelector('.cm-content', {timeout: 20000});
+    await page.evaluate(
+      async ([camera, screen, digits, named]) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 40;
+        canvas.height = 30;
+        canvas.getContext('2d').fillRect(5, 5, 20, 10);
+        const bytes = async (type) => (await new Promise((resolve) => canvas.toBlob(resolve, type))).arrayBuffer();
+        const png = await bytes('image/png');
+        const jpeg = await bytes('image/jpeg');
+        // Newest first in the strip: camera, screenshot, digits, named.
+        const files = [[named, png], [`${digits.replace('.jpg', '')}-klein.jpg`, jpeg], [digits, jpeg], [screen, png], [camera, png]];
+        files.forEach(([name, data], index) => {
+          window.__files.set(`/bilder/${name}`, data);
+          window.__mtimes.set(`/bilder/${name}`, 1000 + index);
+        });
+      },
+      [CAMERA, SCREEN, DIGITS, NAMED],
+    );
+    await page.click('button[aria-label="Bilderliste neu laden"]');
+    await page.waitForSelector(`.image-tile[data-name="${CAMERA}"]`);
+    await page.click('.cm-content');
+    await page.keyboard.press('Control+End');
+    await page.keyboard.insertText(`\n#let schritt(bild: none, titel, body) = [#titel #bild #body]\n${STEP}\n`);
+    await page.waitForSelector(`.image-tile.used[data-name="${CAMERA}"]`);
+  };
+  const editorText = () =>
+    page.evaluate(() => [...document.querySelectorAll('.cm-content .cm-line')].map((line) => line.textContent).join('\n'));
+  const bilder = () =>
+    page.evaluate(() => [...window.__files.keys()].filter((path) => path.startsWith('/bilder/')).sort());
+  const row = (name) => `${dialog} .names-row[data-name="${name}"]`;
+  const requests = async (path) => (await mock()).log.filter((entry) => entry.path === path);
+  const suggest = async () => {
+    await page.click(`${dialog} button[type="submit"]`);
+    await page.waitForSelector(`${dialog}[data-phase="result"]`, {timeout: 20000});
+  };
+
+  // N1. Without the document service there is no action, without write
+  // permission neither.
+  await mock('DELETE');
+  await mock('POST', {services: ['chat', 'web_search']});
+  await openEditor('?aiUrl=/llm');
+  check((await page.$(button)) === null, 'without the service ocr the strip should not offer name suggestions');
+  await mock('POST', {services: ['ocr']});
+  await openEditor('?aiUrl=/llm');
+  check((await page.$(button)) === null, 'without the service chat the strip should not offer name suggestions');
+  await mock('DELETE');
+  await page.goto(`${BASE}/?aiUrl=/llm&readonly=1`, {waitUntil: 'networkidle'});
+  await page.waitForSelector('.typst-preview svg', {timeout: 60000});
+  check((await page.$(button)) === null, 'a read-only document should not offer name suggestions');
+
+  // N2. The dialog lists the raster images of the strip; those with a name
+  // of a camera or a screenshot tool are chosen. Nothing is sent before the click.
+  await openEditor('?aiUrl=/llm');
+  await page.waitForSelector(button);
+  await page.click(button);
+  await page.waitForSelector(`${dialog}[data-phase="pick"]`);
+  const listed = await page.$$eval(`${dialog} .names-row`, (rows) =>
+    rows.map((entry) => [entry.getAttribute('data-name'), entry.querySelector('input').checked]),
+  );
+  check(
+    JSON.stringify(listed) === JSON.stringify([[CAMERA, true], [SCREEN, true], [DIGITS, true], [NAMED, false]]),
+    `the dialog should list the images and choose the cryptic names, got ${JSON.stringify(listed)}`,
+  );
+  check(
+    (await requests('/mistral/v1/ocr')).length === 0 && (await requests('/mistral/v1/chat/completions')).length === 0,
+    'opening the dialog should not send anything',
+  );
+
+  // N3. An error of the document service shows a notice and changes nothing.
+  const sourceBefore = await editorText();
+  const filesBefore = await bilder();
+  await mock('POST', {ocrStatus: 503});
+  await page.click(`${dialog} button[type="submit"]`);
+  await page.waitForSelector(`${dialog} .new-dialog-error`, {timeout: 20000});
+  check(
+    (await page.textContent(`${dialog} .new-dialog-error`)).includes('Mistral ist gerade nicht erreichbar') &&
+      (await page.getAttribute(dialog, 'data-phase')) === 'pick',
+    `a failing document service should leave a notice, got "${await page.textContent(`${dialog} .new-dialog-error`)}"`,
+  );
+  check(
+    (await requests('/mistral/v1/chat/completions')).length === 0,
+    'after a failing document service nothing should go to the chat model',
+  );
+  // … and so does an error of the chat model, or an answer without names.
+  await mock('POST', {ocrStatus: 0, status: 429, ocrTexts: ['X1 L1 N PE', 'Diagnose Status OK', '']});
+  await page.click(`${dialog} button[type="submit"]`);
+  await page.waitForSelector(`${dialog} .new-dialog-error`, {timeout: 20000});
+  check(
+    (await page.textContent(`${dialog} .new-dialog-error`)).includes('Das Anfragelimit ist erreicht'),
+    `a failing chat request should leave a notice, got "${await page.textContent(`${dialog} .new-dialog-error`)}"`,
+  );
+  await mock('POST', {status: 0, text: 'Dazu fällt mir nichts ein.', ocrTexts: ['X1 L1 N PE', 'Diagnose Status OK', '']});
+  await page.click(`${dialog} button[type="submit"]`);
+  await page.waitForSelector(`${dialog} .new-dialog-error`, {timeout: 20000});
+  check(
+    (await page.textContent(`${dialog} .new-dialog-error`)).includes('keine Namensliste'),
+    `an answer without names should leave a notice, got "${await page.textContent(`${dialog} .new-dialog-error`)}"`,
+  );
+  check(
+    (await editorText()) === sourceBefore && JSON.stringify(await bilder()) === JSON.stringify(filesBefore),
+    'a failing service must not rename anything or change the document',
+  );
+
+  // N4. Suggestions: one read per chosen image (in Mistral's format, the
+  // small copy of a photo), then one chat request with names, texts and step
+  // titles and without any image. The image without text that the document
+  // does not use is not asked about and gets no suggestion.
+  await mock('DELETE');
+  await mock('POST', {
+    ocrTexts: ['X1 L1 N PE', '![img-0.jpeg](img-0.jpeg)\n\nDiagnose Status OK', ''],
+    text: `Gern:\n{"${CAMERA}": "Klemmleiste X1.png", "${SCREEN}": "klemmen-alt", "${DIGITS}": "erfunden"}`,
+  });
+  await suggest();
+  const reads = await requests('/mistral/v1/ocr');
+  check(
+    reads.length === 3 &&
+      reads.every(
+        (entry) =>
+          entry.authorization === 'Bearer harness-token' &&
+          entry.body.document?.type === 'image_url' &&
+          entry.body.include_image_base64 === false,
+      ) &&
+      reads[0].body.document.image_url.startsWith('data:image/png;base64,') &&
+      reads[2].body.document.image_url.startsWith('data:image/jpeg;base64,'),
+    `every chosen image should be read once by the document service, got ${JSON.stringify(reads).slice(0, 300)}`,
+  );
+  const smallRead = await page.evaluate(
+    (digits) => window.__harness.reads.filter((path) => path.includes(digits.replace('.jpg', ''))),
+    DIGITS,
+  );
+  check(
+    smallRead.length > 0 && smallRead.every((path) => path === `/bilder/${DIGITS.replace('.jpg', '-klein.jpg')}`),
+    `the small copy of a photo should be read, got ${JSON.stringify(smallRead)}`,
+  );
+  const chats = await requests('/mistral/v1/chat/completions');
+  const asked = chats.length === 1 ? JSON.parse(chats[0].body.messages[1].content) : [];
+  check(
+    chats.length === 1 &&
+      typeof chats[0].body.messages[1].content === 'string' &&
+      !JSON.stringify(chats[0].body).includes('base64') &&
+      JSON.stringify(asked) ===
+        JSON.stringify([
+          {datei: CAMERA, text: 'X1 L1 N PE', schritt: 'Klemmleiste X1 anschließen'},
+          {datei: SCREEN, text: 'Diagnose Status OK', schritt: ''},
+        ]),
+    `one chat request should carry names, texts and step titles only, got ${JSON.stringify(chats.map((entry) => entry.body.messages?.[1])).slice(0, 400)}`,
+  );
+  const rows = await page.$$eval(`${dialog} .names-row`, (entries) =>
+    entries.map((entry) => ({
+      old: entry.getAttribute('data-name'),
+      chosen: entry.querySelector('input[type="checkbox"]').checked,
+      name: entry.querySelector('input[type="text"]').value,
+      note: entry.querySelector('.names-note')?.textContent.trim() ?? '',
+    })),
+  );
+  check(
+    JSON.stringify(rows) ===
+      JSON.stringify([
+        {old: CAMERA, chosen: true, name: 'klemmleiste-x1', note: ''},
+        // The suggested name is taken in bilder/: it gets a number.
+        {old: SCREEN, chosen: true, name: 'klemmen-alt-2', note: ''},
+        {old: DIGITS, chosen: false, name: '', note: 'kein lesbarer Text, im Dokument nicht verwendet'},
+      ]),
+    `the dialog should show old and new names side by side, got ${JSON.stringify(rows)}`,
+  );
+  if (process.env.HARNESS_SCREENSHOTS) await page.screenshot({path: `${process.env.HARNESS_SCREENSHOTS}/namen-vorschlagen.png`});
+
+  // N5. A suggestion can be changed and deselected; a taken name blocks.
+  await page.fill(`${row(SCREEN)} input[type="text"]`, 'klemmen-alt');
+  check(
+    (await page.textContent(`${row(SCREEN)} .names-note`)).includes('schon vergeben') &&
+      (await page.isDisabled(`${dialog} button[type="submit"]`)),
+    'a taken name should block "Übernehmen"',
+  );
+  await page.fill(`${row(SCREEN)} input[type="text"]`, 'Diagnose Anzeige');
+  await page.fill(`${row(CAMERA)} input[type="text"]`, 'klemmleiste-x1-netz');
+  await page.uncheck(`${row(SCREEN)} input[type="checkbox"]`);
+  await page.click(`${dialog} button[type="submit"]:not([disabled])`);
+  await page.waitForFunction((selector) => !document.querySelector(selector), dialog, {timeout: 10000});
+  const filesAfter = await bilder();
+  check(
+    filesAfter.includes('/bilder/klemmleiste-x1-netz.png') &&
+      !filesAfter.includes(`/bilder/${CAMERA}`) &&
+      filesAfter.includes(`/bilder/${SCREEN}`) &&
+      filesAfter.includes(`/bilder/${DIGITS}`) &&
+      filesAfter.length === filesBefore.length,
+    `only the chosen image should be renamed, to the changed suggestion, got ${JSON.stringify(filesAfter)}`,
+  );
+  check(
+    (await editorText()) === sourceBefore.replace(`bilder/${CAMERA}`, 'bilder/klemmleiste-x1-netz.png'),
+    'the reference in the document should follow the new name',
+  );
+  await page.waitForSelector('.image-tile.used[data-name="klemmleiste-x1-netz.png"]');
+  check(
+    (await page.textContent('.image-strip-notice')).includes('1 Bild umbenannt, 1 Verweis im Dokument angepasst'),
+    'the strip should report the renamed images',
+  );
+  check(
+    (await requests('/mistral/v1/ocr')).length === 3 && (await requests('/mistral/v1/chat/completions')).length === 1,
+    'renaming should not send anything',
+  );
+
+  // N6. Several at once, the small copy goes along; a typed name for an image
+  // without suggestion counts as well.
+  await mock('POST', {
+    ocrTexts: ['Diagnose Status OK', ''],
+    text: `{"${SCREEN}": "diagnose-status"}`,
+  });
+  await page.click(button);
+  await page.waitForSelector(`${dialog}[data-phase="pick"]`);
+  check(
+    JSON.stringify(
+      await page.$$eval(`${dialog} .names-row`, (entries) =>
+        entries.filter((entry) => entry.querySelector('input').checked).map((entry) => entry.getAttribute('data-name')),
+      ),
+    ) === JSON.stringify([SCREEN, DIGITS]),
+    'a renamed image should not be chosen again',
+  );
+  await suggest();
+  await page.fill(`${row(DIGITS)} input[type="text"]`, 'Gehäuse offen');
+  check(await page.isChecked(`${row(DIGITS)} input[type="checkbox"]`), 'a typed name should choose its image');
+  await page.click(`${dialog} button[type="submit"]:not([disabled])`);
+  await page.waitForFunction((selector) => !document.querySelector(selector), dialog, {timeout: 10000});
+  const filesAtEnd = await bilder();
+  check(
+    filesAtEnd.includes('/bilder/diagnose-status.png') &&
+      filesAtEnd.includes('/bilder/Gehäuse-offen.jpg') &&
+      filesAtEnd.includes('/bilder/Gehäuse-offen-klein.jpg') &&
+      filesAtEnd.length === filesBefore.length,
+    `all chosen images should be renamed with their small copies, got ${JSON.stringify(filesAtEnd)}`,
+  );
+
+  // N7. Closing the dialog while the names are asked for cuts the request.
+  await mock('POST', {ocrTexts: ['Klemmen'], text: `{"${NAMED}": "${'x'.repeat(200)}"}`, delay: 250});
+  await page.click(button);
+  await page.waitForSelector(`${dialog}[data-phase="pick"]`);
+  await page.check(`${row(NAMED)} input[type="checkbox"]`);
+  await page.click(`${dialog} button[type="submit"]`);
+  await page.waitForFunction(
+    (selector) => document.querySelector(selector)?.textContent.includes('Namen werden vorgeschlagen'),
+    `${dialog} .names-progress`,
+    {timeout: 20000},
+  );
+  await page.click(`${dialog} .about-actions button[type="button"]`);
+  await page.waitForFunction((selector) => !document.querySelector(selector), dialog);
+  await page.waitForTimeout(600);
+  check(
+    (await requests('/mistral/v1/chat/completions')).at(-1)?.aborted === true,
+    'closing the dialog should cut the running request',
+  );
+  check(JSON.stringify(await bilder()) === JSON.stringify(filesAtEnd), 'a closed dialog must not rename anything');
+
+  const errors = await page.evaluate(() => window.__harness.errors);
+  check(errors.length === 0, `page errors with name suggestions: ${errors.join(' | ')}`);
+
+  await mock('DELETE');
+  await context.close();
+}

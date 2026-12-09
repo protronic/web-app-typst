@@ -7,7 +7,7 @@ import type {Plugin} from 'vite';
  * page. Everything is below `/llm/mistral`, in Mistral's own format:
  * `GET /v1/services` (what is offered and the name of the chat model),
  * `POST /v1/chat/completions` (streamed as server-sent events),
- * `POST /v1/ocr` (the document service), `POST /v1/conversations` (the
+ * `POST /v1/ocr` (the document service; `ocrTexts` sets what it reads in images), `POST /v1/conversations` (the
  * conversations API with web search, as server-sent events) and
  * `POST /v1/web_image` (an image the research names: a PNG for every
  * address on example.org but …/fehlt…, which the "site" answers with 404).
@@ -36,6 +36,14 @@ type Behaviour = {
   delay: number;
   /** Answer chat completions and conversations with this error status instead. */
   status: number;
+  /**
+   * The texts the document service reads in the next images (`image_url`),
+   * one per request, "" for an image without text. Used up, or for a PDF: the
+   * document of two pages below.
+   */
+  ocrTexts: string[];
+  /** Answer the document service with this error status instead. */
+  ocrStatus: number;
 };
 
 type Entry = {
@@ -60,6 +68,8 @@ const defaults = (): Behaviour => ({
   finishReason: 'stop',
   delay: 15,
   status: 0,
+  ocrTexts: [],
+  ocrStatus: 0,
 });
 
 // What Mistral's OCR answers for a document of two pages with one image
@@ -162,6 +172,17 @@ export function mockGateway(base = '/llm'): Plugin {
     const offered = (service: string): boolean => behaviour.services.includes(service);
     if (route === 'POST /mistral/v1/ocr') {
       if (!offered('ocr')) return refuse(404, 'ocr is not offered');
+      if (behaviour.ocrStatus) return refuse(behaviour.ocrStatus, `mock status ${behaviour.ocrStatus}`);
+      const document = (entry.body as {document?: {type?: unknown}} | null)?.document;
+      if (document?.type === 'image_url' && behaviour.ocrTexts.length) {
+        const markdown = behaviour.ocrTexts.shift()!;
+        return answer(200, {
+          pages: [{index: 0, markdown, images: [], dimensions: {dpi: 200, height: 600, width: 800}}],
+          model: 'mistral-ocr-latest',
+          document_annotation: null,
+          usage_info: {pages_processed: 1, doc_size_bytes: 1},
+        });
+      }
       return answer(200, {
         pages: OCR_PAGES,
         model: 'mistral-ocr-latest',
