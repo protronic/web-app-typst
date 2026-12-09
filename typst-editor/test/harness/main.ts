@@ -26,6 +26,8 @@ declare global {
     __folders: Set<string>;
     __mtimes: Map<string, number>;
     __pick?: string;
+    __pickSpace?: string;
+    __uploadFails?: boolean;
   }
 }
 
@@ -106,6 +108,7 @@ ocContext.uploadFile = async (_space, path, content) => {
   const folder = path.replace(/\/[^/]*$/, '');
   const folderExists =
     window.__folders.has(folder) || [...window.__files.keys()].some((file) => file.startsWith(`${folder}/`));
+  if (window.__uploadFails) throw new Error(`507 ${path}`);
   if (!folderExists) throw new Error(`409 ${folder}`);
   if (window.__files.has(path)) throw new Error(`412 ${path}`);
   window.__harness.uploads.push({path, size: content.byteLength});
@@ -123,8 +126,9 @@ ocContext.loadThumbnail = async (_space, entry) => {
   );
 };
 
-// Mocks OpenCloud's file dialog for the assistant: the test names the file
-// that gets "chosen" in window.__pick; without it the dialog was closed.
+// Mocks OpenCloud's file dialog (assistant, "Aus OpenCloud holen …"): the
+// test names the file that gets "chosen" in window.__pick; without it the
+// dialog was closed. window.__pickSpace stands for a file of another space.
 ocContext.pickFile = (_resource, fileTypes, onPicked) => {
   window.__harness.picks.push(fileTypes);
   const path = window.__pick;
@@ -134,6 +138,7 @@ ocContext.pickFile = (_resource, fileTypes, onPicked) => {
     name: path.split('/').pop() ?? path,
     path,
     size: content === undefined ? 0 : fileBytes(content).byteLength,
+    spaceId: window.__pickSpace,
     read: async () => {
       window.__harness.reads.push(path);
       if (content === undefined) throw new Error(`404 ${path}`);
@@ -195,6 +200,8 @@ const resource = ref({
 // ?wrapper=remount the mock does what OpenCloud's AppWrapper does (web-pkg
 // 8.3.0): the editor goes away while the file loads (the wrapper shows its
 // loading spinner) and a new one is mounted for the loaded file.
+// ?readonly=1 opens the document without write permission.
+const isReadOnly = new URLSearchParams(location.search).get('readonly') === '1';
 const remountOnNavigation = new URLSearchParams(location.search).get('wrapper') === 'remount';
 ocContext.openTyp = async (space, targetResourcePath) => {
   window.__harness.wikiNav.push({
@@ -236,7 +243,7 @@ const Host = defineComponent({
     return () =>
       h(App, {
         currentContent: currentContent.value,
-        isReadOnly: false,
+        isReadOnly,
         resource: resource.value,
         space,
         onSave: () => {

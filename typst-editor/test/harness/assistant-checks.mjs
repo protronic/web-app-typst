@@ -805,7 +805,17 @@ export async function checkAssistant(browser, check) {
   await mock('POST', {text: 'M4, Festigkeitsklasse 8.8: 2,5 Nm.', delay: 30});
   await page.click(ai('research-start'));
   await page.waitForSelector(ai('searching'), {timeout: 10000});
-  check((await page.textContent(ai('searching'))).includes('Anzugsdrehmoment M4'), 'the running research should name what is searched for');
+  // The search terms arrive with the first event of the stream, after the hint itself.
+  check(
+    await page
+      .waitForFunction(
+        (selector) => document.querySelector(selector)?.textContent.includes('Anzugsdrehmoment M4'),
+        ai('searching'),
+        {timeout: 5000},
+      )
+      .then(() => true, () => false),
+    'the running research should name what is searched for',
+  );
   await page.waitForFunction(
     (selector) => document.querySelector(selector)?.textContent.includes('Neu recherchieren'),
     ai('research-start'),

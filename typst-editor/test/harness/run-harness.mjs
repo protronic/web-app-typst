@@ -368,6 +368,124 @@ try {
     `the strip should show the originals as used and hide the copy, got ${JSON.stringify(strip)}`,
   );
 
+  // 5f. "Aus OpenCloud holen …": a picture from elsewhere in OpenCloud is
+  // copied to bilder/ through the (mocked) file dialog. It shows in the strip
+  // and is not inserted; the original stays where it is.
+  const fetchImage = async (path, space) => {
+    const before = await page.evaluate(
+      ([pick, pickSpace]) => {
+        window.__pick = pick;
+        window.__pickSpace = pickSpace;
+        return {
+          uploads: window.__harness.uploads.length,
+          notice: document.querySelector('.image-strip-notice')?.textContent ?? '',
+        };
+      },
+      [path, space],
+    );
+    await page.click('.image-strip-fetch:not([disabled])');
+    await page.waitForFunction(
+      (old) => {
+        const notice = document.querySelector('.image-strip-notice')?.textContent;
+        return !!notice && notice !== old;
+      },
+      before.notice,
+      {timeout: 30000},
+    );
+    return page.evaluate(
+      (from) => ({
+        uploads: window.__harness.uploads.slice(from).map((upload) => upload.path),
+        notice: document.querySelector('.image-strip-notice')?.textContent?.trim() ?? '',
+      }),
+      before.uploads,
+    );
+  };
+  await page.evaluate((screenshotPath) => {
+    window.__files.set('/fotos/Gehäuse außen.png', window.__files.get(screenshotPath));
+    window.__files.set('/fotos/Foto-vom-Handy.jpg', window.__files.get('/bilder/Foto-vom-Handy.jpg'));
+  }, pasted.path);
+  const sourceBeforeFetch = await page.evaluate(() => document.querySelector('.cm-content')?.textContent);
+  let fetched = await fetchImage('/fotos/Gehäuse außen.png');
+  check(
+    JSON.stringify(await page.evaluate(() => window.__harness.picks.at(-1))) ===
+      '["png","jpg","jpeg","gif","webp"]',
+    'the file dialog should offer the image types',
+  );
+  check(
+    JSON.stringify(fetched.uploads) === '["/bilder/Gehäuse-außen.png"]' && fetched.notice.includes('Gehäuse-außen.png'),
+    `the picked image should land in bilder/ under a cleaned name, got ${JSON.stringify(fetched)}`,
+  );
+  check(
+    await page.evaluate(() => window.__files.has('/fotos/Gehäuse außen.png')),
+    'the original of a fetched image should stay where it is',
+  );
+  strip = await tiles();
+  check(
+    strip.some((tile) => tile.name === 'Gehäuse-außen.png' && !tile.used),
+    `the fetched image should show in the strip as unused, got ${JSON.stringify(strip)}`,
+  );
+  check(
+    (await page.evaluate(() => document.querySelector('.cm-content')?.textContent)) === sourceBeforeFetch,
+    'a fetched image should not be inserted into the document',
+  );
+  // The same name again gets a number.
+  fetched = await fetchImage('/fotos/Gehäuse außen.png');
+  check(
+    JSON.stringify(fetched.uploads) === '["/bilder/Gehäuse-außen-2.png"]',
+    `the same name should get a number, got ${JSON.stringify(fetched)}`,
+  );
+  // A large photo gets its small copy at once; the strip hides the copy.
+  fetched = await fetchImage('/fotos/Foto-vom-Handy.jpg');
+  check(
+    JSON.stringify(fetched.uploads) === '["/bilder/Foto-vom-Handy-2.jpg","/bilder/Foto-vom-Handy-2-klein.jpg"]',
+    `a fetched large photo should get a small copy, got ${JSON.stringify(fetched)}`,
+  );
+  const fetchedSmall = await page.evaluate(async () => {
+    const small = await createImageBitmap(new Blob([window.__files.get('/bilder/Foto-vom-Handy-2-klein.jpg')]));
+    return [small.width, small.height];
+  });
+  check(
+    JSON.stringify(fetchedSmall) === '[2000,1333]',
+    `the small copy of a fetched photo should be 2000 pixels wide, got ${JSON.stringify(fetchedSmall)}`,
+  );
+  strip = await tiles();
+  check(
+    strip.some((tile) => tile.name === 'Foto-vom-Handy-2.jpg') && !strip.some((tile) => tile.name.includes('-klein')),
+    `the strip should show the fetched photo without its copy, got ${JSON.stringify(strip)}`,
+  );
+  // A file of the document's own bilder/ is not copied again …
+  fetched = await fetchImage('/bilder/Gehäuse-außen.png');
+  check(
+    fetched.uploads.length === 0 && fetched.notice.includes('liegt schon in bilder/'),
+    `a file of the own bilder/ should not be copied, got ${JSON.stringify(fetched)}`,
+  );
+  // … but the same path in another space is another file.
+  fetched = await fetchImage('/bilder/Gehäuse-außen.png', 'space-2');
+  check(
+    JSON.stringify(fetched.uploads) === '["/bilder/Gehäuse-außen-3.png"]',
+    `the same path in another space should be copied, got ${JSON.stringify(fetched)}`,
+  );
+  // A file that cannot be read leaves a notice in the strip.
+  fetched = await fetchImage('/fotos/fehlt.png');
+  check(
+    fetched.uploads.length === 0 && fetched.notice.includes('konnte nicht gelesen werden'),
+    `a failed read should show a notice, got ${JSON.stringify(fetched)}`,
+  );
+  // So does a failed upload.
+  await page.evaluate(() => {
+    window.__uploadFails = true;
+  });
+  fetched = await fetchImage('/fotos/Gehäuse außen.png');
+  check(
+    fetched.uploads.length === 0 && fetched.notice.includes('konnte nicht nach bilder/ kopiert werden'),
+    `a failed upload should show a notice, got ${JSON.stringify(fetched)}`,
+  );
+  await page.evaluate(() => {
+    window.__uploadFails = false;
+    window.__pick = undefined;
+    window.__pickSpace = undefined;
+  });
+
   // The deleted pictures come back; the document compiles again.
   await page.waitForTimeout(3100);
   await page.evaluate(async () => {
@@ -1160,6 +1278,14 @@ try {
   const errors = await page.evaluate(() => window.__harness.errors);
   check(errors.length === 0, `page errors: ${errors.join(' | ')}`);
 
+  // 15b. Without write permission nothing can be fetched into bilder/.
+  await page.goto('http://localhost:5301/?readonly=1', {waitUntil: 'networkidle'});
+  await page.waitForSelector('.typst-preview svg', {timeout: 60000});
+  check(
+    (await page.locator('.image-strip-fetch').count()) === 0,
+    'a read-only document should not offer "Aus OpenCloud holen …"',
+  );
+
   // 16. The assistant (#7) against the mocked Mistral services, see assistant-checks.mjs.
   await checkAssistant(browser, check);
 } catch (error) {
@@ -1170,7 +1296,7 @@ if (problems.length) {
   console.error(`✗ typst-editor harness\n  ${problems.join('\n  ')}`);
   console.error(consoleLines.slice(-30).join('\n'));
 } else {
-  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, own-templates, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant');
+  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, image-fetch, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, own-templates, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant');
 }
 
 await browser.close();

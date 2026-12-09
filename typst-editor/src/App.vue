@@ -282,6 +282,16 @@
             >
               <ToolbarIcon name="refresh" />
             </button>
+            <button
+              v-if="!stripCollapsed && canFetchImage"
+              type="button"
+              class="tb-btn image-strip-fetch"
+              :title="`Ein Bild, das schon in OpenCloud liegt, nach ${IMAGE_FOLDER}/ kopieren; das Original bleibt, wo es ist`"
+              :disabled="!!imageBusy"
+              @click="fetchImage"
+            >
+              Aus OpenCloud holen …
+            </button>
             <label
               v-if="!stripCollapsed"
               class="image-strip-option"
@@ -291,6 +301,9 @@
               Große Fotos verkleinert einfügen
             </label>
             <span v-if="imageBusy" class="status-hint">{{ imageBusy }}</span>
+            <span v-else-if="stripNotice" class="status-hint image-strip-notice" role="status">
+              {{ stripNotice }}
+            </span>
           </div>
           <div v-if="stripCollapsed" hidden />
           <div v-else-if="images.length" class="image-strip-list">
@@ -577,7 +590,7 @@ import AssistantPanel, {
   type AssistantStart,
 } from './AssistantPanel.vue';
 import ToolbarIcon from './ToolbarIcon.vue';
-import {CONTEXT_FILE_TYPES, TRANSFER_ACTION} from './assistant';
+import {CONTEXT_FILE_TYPES, IMAGE_FILE_TYPES, TRANSFER_ACTION} from './assistant';
 import {type Handover, handOver, takeHandover, withdrawHandover} from './handover';
 import {assistantConfigured, loadServices, type OfferedModel} from './mistral';
 import {FontLibrary, SPACE_FONT_FOLDER, STARTUP_FONTS, unknownFontFamilies} from './fonts';
@@ -1621,6 +1634,84 @@ async function addImageFile(
   if (stored) await insertImage(stored, at, data, step);
 }
 
+// "Aus OpenCloud holen …": a picture that lies somewhere in OpenCloud already
+// is copied to bilder/ through the host's file dialog. Its notices show in
+// the head of the strip.
+const stripNotice = ref('');
+
+function showStripNotice(text: string): void {
+  stripNotice.value = text;
+  window.setTimeout(() => {
+    if (stripNotice.value === text) stripNotice.value = '';
+  }, 8000);
+}
+
+function fetchImage(): void {
+  ocContext.pickFile?.(
+    props.resource,
+    IMAGE_FILE_TYPES,
+    (file) => void copyPickedImage(file),
+    `Bild nach ${IMAGE_FOLDER}/ holen`,
+  );
+}
+
+/**
+ * Copies the chosen file to bilder/, named like an upload; a large photo
+ * gets its small copy right away. Nothing is inserted into the document.
+ */
+async function copyPickedImage(file: PickedFile): Promise<void> {
+  const space = props.space;
+  if (destroyed || !space || !ocContext.uploadFile || imageBusy.value) return;
+  const folder = imageFolderPath(documentPath(props.resource?.path));
+  const sameSpace = file.spaceId === undefined || file.spaceId === space.id;
+  if (sameSpace && documentPath(file.path).replace(/\/[^/]*$/, '') === folder) {
+    showStripNotice(`„${file.name}“ liegt schon in ${IMAGE_FOLDER}/, nichts kopiert.`);
+    return;
+  }
+  const extension = imageExtension({name: file.name, type: ''});
+  if (!extension) {
+    showStripNotice(`Dieses Bildformat liest Typst nicht: ${file.name}`);
+    return;
+  }
+  stripNotice.value = '';
+  imageBusy.value = 'Bild wird geholt …';
+  try {
+    let data: ArrayBuffer;
+    try {
+      data = await file.read();
+    } catch (err) {
+      showStripNotice(`Bild konnte nicht gelesen werden: ${formatCompileError(err)}`);
+      return;
+    }
+    try {
+      await refreshImages();
+      if (!imageFolderExists) {
+        // Fails when the folder appeared meanwhile; the upload decides.
+        await ocContext.createFolder?.(space, folder).catch((): void => undefined);
+      }
+      const taken = new Set(imageEntries.value.map((entry) => entry.name));
+      const name = uniqueName(safeFileName(file.name, extension), taken);
+      await ocContext.uploadFile(space, `${folder}/${name}`, data);
+      let notice = `„${name}“ liegt jetzt in ${IMAGE_FOLDER}/.`;
+      const smallName = smallCopyName(name);
+      if (shrinkPhotos.value && needsSmallCopy(name, data.byteLength) && !taken.has(smallName)) {
+        try {
+          const small = await downscaleImage(data, SMALL_COPY_SIDE);
+          if (small) await ocContext.uploadFile(space, `${folder}/${smallName}`, small);
+        } catch (err) {
+          notice = `„${name}“ geholt, Verkleinern fehlgeschlagen: ${formatCompileError(err)}`;
+        }
+      }
+      showStripNotice(notice);
+    } catch (err) {
+      showStripNotice(`Bild konnte nicht nach ${IMAGE_FOLDER}/ kopiert werden: ${formatCompileError(err)}`);
+    }
+    await refreshImages();
+  } finally {
+    imageBusy.value = '';
+  }
+}
+
 function imageFilesOf(transfer: DataTransfer | null): File[] {
   return [...(transfer?.files ?? [])].filter(
     (file) => file.type.startsWith('image/') || isUnsupportedImage(file.name),
@@ -1658,6 +1749,7 @@ const helpOpen = ref(false);
 const photoInput = ref<HTMLInputElement>();
 
 const canUploadImages = computed(() => !props.isReadOnly && !!props.space && !!ocContext.uploadFile);
+const canFetchImage = computed(() => canUploadImages.value && !!ocContext.pickFile);
 
 /** Name of the space the shared templates come from ("" for the document's own space). */
 function sharedTemplates(): string {
@@ -2651,6 +2743,12 @@ onBeforeUnmount(() => {
 .image-strip .tb-btn {
   min-width: 24px;
   height: 24px;
+}
+
+.image-strip-fetch {
+  padding: 0 6px;
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .image-tile-name {

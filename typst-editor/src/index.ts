@@ -218,11 +218,11 @@ export default defineWebApplication({
       const {dispatchModal} = useModals();
       const {getParentFolderLink} = useFolderLink();
       const {getMatchingSpace} = useGetMatchingSpace();
-      ocContext.pickFile = (resource, fileTypes, onPicked) => {
+      ocContext.pickFile = (resource, fileTypes, onPicked, title) => {
         if (!resource) return;
         dispatchModal({
           elementClass: 'file-picker-modal',
-          title: $gettext('Datei für den Assistenten wählen'),
+          title: title ?? $gettext('Datei für den Assistenten wählen'),
           customComponent: markRaw(FilePickerModal),
           hideActions: true,
           focusTrapInitial: false,
@@ -234,6 +234,7 @@ export default defineWebApplication({
                 name: picked.name ?? '',
                 path: picked.path ?? '',
                 size: Number(picked.size ?? 0) || 0,
+                spaceId: getMatchingSpace(picked)?.id,
                 read: async () => {
                   const space = getMatchingSpace(picked);
                   if (!space) throw new Error('Space nicht gefunden');

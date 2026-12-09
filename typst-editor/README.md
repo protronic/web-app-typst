@@ -32,6 +32,15 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
   eingefügt; Bilder aus der Zwischenablage heißen
   `bildschirmfoto-JJJJ-MM-TT-HHMM.png`. Neue Dateien erscheinen ohne Neuladen
   (Änderungsmeldungen von OpenCloud, Wechsel ins Fenster, sonst alle 30 s).
+- „Aus OpenCloud holen …“ im Kopf der Bilderleiste öffnet den Dateidialog von
+  OpenCloud und kopiert das gewählte Bild (PNG, JPEG, GIF, WebP) nach `bilder/`;
+  das Original bleibt, wo es ist. Der Name wird wie beim Hochladen bereinigt
+  (Leerzeichen und Sonderzeichen werden zu `-`, Umlaute bleiben) und bei Bedarf
+  nummeriert (`foto-2.jpg`), ein großes Foto bekommt gleich seine verkleinerte
+  Kopie. Das Bild erscheint in der Leiste und wird nicht von selbst eingefügt.
+  Liegt die Datei schon in diesem `bilder/`, wird nichts kopiert; das und Fehler
+  beim Lesen oder Hochladen meldet ein Hinweis in der Leiste. Den Knopf gibt es
+  nur mit Schreibrecht und innerhalb von OpenCloud.
 - Große Fotos (JPEG über 1 MB, lange Seite über 2000 Pixel) werden als
   verkleinerte Kopie `<name>-klein.jpg` eingefügt, die beim ersten Einfügen in
   `bilder/` entsteht; das Original bleibt unverändert, die Leiste zeigt nur das
@@ -420,8 +429,11 @@ im Quelltext markiert und wieder aufgeräumt werden.
 Zur Bilderleiste prüft er gegen den nachgebildeten Space: Auflisten von
 `bilder/`, Vorschaubilder, Einfügen per Klick (Menü: Schritt mit Foto oder
 nur das Bild), die Meldung bei gelöschten
-Bildern, Einfügen aus der Zwischenablage (mit Anlegen des Ordners) und das
-Ablegen eines großen Fotos mit verkleinerter Kopie.
+Bildern, Einfügen aus der Zwischenablage (mit Anlegen des Ordners), das
+Ablegen eines großen Fotos mit verkleinerter Kopie und „Aus OpenCloud holen …“
+mit nachgebildetem Dateidialog (bereinigter Name, Nummer bei gleichem Namen,
+kleine Kopie, keine Kopie aus dem eigenen `bilder/`, Hinweise bei Fehlern, kein
+Knopf ohne Schreibrecht).
 
 Zu den Arbeitsanweisungen prüft er: Bausteine aus dem Einfügen-Menü (mit
 Import der Vorlage und Anlegen der fehlenden Vorlage im Space), die Kurzhilfe,

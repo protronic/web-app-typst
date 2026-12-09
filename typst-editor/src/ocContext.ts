@@ -49,17 +49,29 @@ type LoadThumbnailFn = (space: SpaceResource, entry: FolderEntry) => Promise<str
 type OnFilesChangedFn = (callback: () => void) => () => void;
 /** userName is the display name of the logged-in user ("" when unknown). */
 type UserNameFn = () => string;
-/** A file chosen in OpenCloud's file dialog; `read` loads its content. */
-export type PickedFile = {name: string; path: string; size: number; read: () => Promise<ArrayBuffer>};
+/**
+ * A file chosen in OpenCloud's file dialog; `read` loads its content. `path`
+ * is the path inside its space, `spaceId` names that space (undefined when
+ * the host does not tell: the space of the document then).
+ */
+export type PickedFile = {
+  name: string;
+  path: string;
+  size: number;
+  spaceId?: string;
+  read: () => Promise<ArrayBuffer>;
+};
 /**
  * pickFile opens OpenCloud's own file dialog (the one behind "Öffnen" in the
  * file menu of an editor) in the folder of the open document. `onPicked` is
- * called with the chosen file; closing the dialog calls nothing.
+ * called with the chosen file; closing the dialog calls nothing. `title`
+ * replaces the default heading of the dialog.
  */
 type PickFileFn = (
   resource: Resource | undefined,
   fileTypes: string[],
   onPicked: (file: PickedFile) => void,
+  title?: string,
 ) => void;
 
 /**
