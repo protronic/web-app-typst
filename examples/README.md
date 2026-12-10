@@ -64,7 +64,7 @@ Folie, 25,4 cm × 14,29 cm):
 | Baustein | Zweck |
 |---|---|
 | `praesentation` | Dokumentrahmen und Deckblatt: Titel, Untertitel, Autor, Datum, Anlass |
-| `folie` | Inhaltsfolie mit schmaler Kopfzeile (Titel, Logo) und dünner Fußzeile (Kurztitel, Autor, Nummer) |
+| `folie` | Inhaltsfolie mit schmaler Kopfzeile (Titel, Logo) und dünner Fußzeile (Kurztitel, Autor, Fortschrittsbalken und Nummer) |
 | `abschnitt` | Abschnittsfolie mit Nummer, die von selbst weiterzählt |
 | `fotofolie` | Text links, Foto mit Marken rechts |
 | `vollbild` | Foto über die ganze Folie mit kurzer Beschriftung |

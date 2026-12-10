@@ -70,7 +70,23 @@
   })
 }
 
-// Dünne Fußzeile: Kurztitel und Autor links, Foliennummer rechts.
+// Foliennummer mit kleinem Fortschrittsbalken davor: wie weit der Vortrag ist.
+#let _seitenangabe = context {
+  let n = counter(page).get().first()
+  let gesamt = calc.max(counter(page).final().first(), 1)
+  let breite = 2.2cm
+  let dicke = 2.4pt
+  grid(
+    columns: (breite, auto),
+    column-gutter: 0.3cm,
+    align: (left + horizon, right + horizon),
+    box(width: breite, height: dicke, radius: dicke / 2, fill: linie, clip: true,
+      box(width: breite * calc.min(n / gesamt, 1), height: dicke, radius: dicke / 2, fill: akzent)),
+    counter(page).display(),
+  )
+}
+
+// Dünne Fußzeile: Kurztitel und Autor links, Fortschritt und Foliennummer rechts.
 #let _fuss = context {
   set text(font: sans, size: 8pt, fill: grau)
   let angaben = _angaben.get()
@@ -78,7 +94,7 @@
   block(width: 100%, height: fuss-hoehe, {
     place(top + left, dx: -rand-x, line(length: folie-breite, stroke: 0.5pt + linie))
     place(left + horizon, links.join[ #sym.dot.c ])
-    place(right + horizon, counter(page).display())
+    place(right + horizon, _seitenangabe)
   })
 }
 
@@ -157,7 +173,7 @@
     block(width: 100%, height: leiste, inset: (x: rand-x), {
       set text(font: sans)
       place(left + horizon, text(size: 18pt, beschriftung))
-      place(right + horizon, text(size: 8pt, fill: grau, context counter(page).display()))
+      place(right + horizon, text(size: 8pt, fill: grau, _seitenangabe))
     }),
   )
 ]
