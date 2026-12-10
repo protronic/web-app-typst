@@ -293,6 +293,12 @@ export const SLIDE_BLOCKS: Block[] = [
     select: 'bilder/foto.jpg',
   },
   {
+    id: 'videofolie',
+    label: 'Folie: Video',
+    text: '#videofolie("bilder/video.mp4")[Folientitel]',
+    select: 'bilder/video.mp4',
+  },
+  {
     id: 'abschluss',
     label: 'Abschlussfolie',
     text: '#abschluss[Vielen Dank][\n  Name \\\n  Abteilung\n]',
@@ -392,6 +398,14 @@ export const SLIDE_HELP: typeof BLOCK_HELP = [
     name: 'Folie: Foto im Vollbild',
     purpose: 'Das Foto füllt die Folie, darunter eine kurze Beschriftung.',
     example: '#vollbild(image("bilder/01.jpg"))[Beschriftung]',
+  },
+  {
+    name: 'Folie: Video',
+    purpose:
+      'Ein Video (MP4) aus bilder/, so groß wie die Folie es zulässt. Vorschau und PDF zeigen das Vorschaubild, ' +
+      'beim Vorführen läuft das Video, sobald die Folie erscheint (K oder Klick hält es an). Ein Video in die ' +
+      'Bilderleiste ziehen legt das Vorschaubild an und fügt die Folie ein. #video(…) setzt ein Video in eine andere Folie.',
+    example: '#videofolie("bilder/ablauf.mp4", vorschau: image("bilder/ablauf-vorschau.jpg"))[Folientitel]',
   },
   {
     name: 'Abschlussfolie',

@@ -1084,6 +1084,72 @@ try {
     `the inserted slides should compile: ${await page.locator('.error-banner').allTextContents()}`,
   );
   check((await slideCount()) === 5, `every slide block should add one slide, got ${await slideCount()} of 5`);
+
+  // 6j'. A video dropped on a presentation: stored in bilder/ with a poster
+  // image taken from it, inserted as slide of its own; the strip shows the
+  // video with the poster as picture and hides the poster itself.
+  const videoBase64 = readFileSync(new URL('../../../examples/praesentation/bilder/06-nahaufnahme.mp4', import.meta.url)).toString('base64');
+  const uploadsBefore = await page.evaluate(() => window.__harness.uploads.length);
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.evaluate((base64) => {
+    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([bytes], 'Ablauf Montage.mp4', {type: 'video/mp4'}));
+    const target = document.querySelector('.cm-content');
+    const box = target.getBoundingClientRect();
+    target.dispatchEvent(
+      new DragEvent('drop', {dataTransfer: transfer, clientX: box.left + 40, clientY: box.bottom - 4, bubbles: true, cancelable: true}),
+    );
+  }, videoBase64);
+  await page.waitForFunction((count) => window.__harness.uploads.length === count + 2, uploadsBefore, {timeout: 30000});
+  const videoUploads = await page.evaluate((count) => window.__harness.uploads.slice(count), uploadsBefore);
+  check(
+    videoUploads[0].path.endsWith('/bilder/Ablauf-Montage.mp4') &&
+      videoUploads[0].size === Buffer.from(videoBase64, 'base64').length &&
+      videoUploads[1].path.endsWith('/bilder/Ablauf-Montage-vorschau.jpg') &&
+      videoUploads[1].size > 1000,
+    `the video should be stored unchanged with a poster image, got ${JSON.stringify(videoUploads)}`,
+  );
+  const videoSlide = '#videofolie("bilder/Ablauf-Montage.mp4", vorschau: image("bilder/Ablauf-Montage-vorschau.jpg"))[Folientitel]';
+  await page.waitForFunction((text) => document.querySelector('.cm-content')?.textContent?.includes(text), videoSlide, {timeout: 10000});
+  await page.keyboard.type('Ablauf');
+  await page.waitForFunction(
+    () => (document.querySelector('.typst-preview')?.shadowRoot?.querySelectorAll('.typst-page').length ?? 0) === 6,
+    null,
+    {timeout: 60000},
+  ).catch(() => undefined);
+  await previewIdle();
+  check(
+    (await page.locator('.error-banner').count()) === 0,
+    `the video slide should compile: ${await page.locator('.error-banner').allTextContents()}`,
+  );
+  check((await slideCount()) === 6, `the video should get a slide of its own, got ${await slideCount()} slides`);
+  await page.waitForSelector('.image-tile.video[data-name="Ablauf-Montage.mp4"]', {timeout: 20000});
+  check(
+    (await page.locator('.image-tile[data-name="Ablauf-Montage-vorschau.jpg"]').count()) === 0,
+    'the poster image should hide behind its video in the strip',
+  );
+  await page.waitForSelector('.image-tile.video.used .image-tile-play', {timeout: 10000});
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.click('.image-tile.video');
+  const videoChoices = await page.locator('.image-menu [data-as]').evaluateAll((items) => items.map((item) => item.dataset.as));
+  check(
+    JSON.stringify(videoChoices.slice(0, 2)) === '["videofolie","video"]',
+    `a video should offer a slide of its own or the video alone, got ${JSON.stringify(videoChoices)}`,
+  );
+  await page.click('.image-menu [data-as="video"]');
+  await page.waitForFunction(
+    () => document.querySelector('.cm-content')?.textContent?.includes('#video("bilder/Ablauf-Montage.mp4", vorschau: image("bilder/Ablauf-Montage-vorschau.jpg"))'),
+    null,
+    {timeout: 10000},
+  );
+  await previewIdle();
+  check(
+    (await page.locator('.error-banner').count()) === 0,
+    `the video alone should compile: ${await page.locator('.error-banner').allTextContents()}`,
+  );
   await shot('praesentation');
   await page.click('.help-toggle');
   const slideHelp = (await page.textContent('.help-dialog')) ?? '';

@@ -368,7 +368,7 @@
               :key="image.path"
               type="button"
               class="image-tile"
-              :class="{used: image.used, unsupported: !image.supported}"
+              :class="{used: image.used, unsupported: !image.supported, video: image.video}"
               :title="imageTitle(image)"
               :data-name="image.name"
               aria-haspopup="menu"
@@ -381,7 +381,15 @@
                 draggable="false"
               />
               <span v-else class="image-tile-blank" aria-hidden="true">
-                <ToolbarIcon name="image" />
+                <ToolbarIcon :name="image.video ? 'video' : 'image'" />
+              </span>
+              <span
+                v-if="image.video && thumbnails[thumbnailKey(image)]"
+                class="image-tile-play"
+                role="img"
+                aria-label="Video"
+              >
+                <ToolbarIcon name="video" />
               </span>
               <span
                 v-if="image.used"
@@ -400,7 +408,7 @@
           <p v-else class="image-strip-empty">
             Noch keine Bilder im Ordner „{{ IMAGE_FOLDER }}“ neben dem Dokument. Fotos über die
             OpenCloud-App dorthin laden, ein Bildschirmfoto mit Strg+V einfügen oder eine Bilddatei
-            in den Editor ziehen.
+            in den Editor ziehen. In Präsentationen gehen auch Videos (MP4).
           </p>
           <template v-if="imageMenu">
             <div class="menu-backdrop" @pointerdown="imageMenu = null" />
@@ -412,12 +420,22 @@
               :style="{left: `${imageMenu.left}px`, bottom: `${imageMenu.bottom}px`}"
               @keydown.esc.stop="closeImageMenu(true)"
             >
-              <button type="button" role="menuitem" data-as="schritt" @click="onImageChoice(true)">
-                Als Schritt mit Foto
-              </button>
-              <button type="button" role="menuitem" data-as="bild" @click="onImageChoice(false)">
-                Nur das Bild
-              </button>
+              <template v-if="imageMenu.image.video">
+                <button type="button" role="menuitem" data-as="videofolie" @click="onImageChoice(true)">
+                  Als Videofolie
+                </button>
+                <button type="button" role="menuitem" data-as="video" @click="onImageChoice(false)">
+                  Nur das Video
+                </button>
+              </template>
+              <template v-else>
+                <button type="button" role="menuitem" data-as="schritt" @click="onImageChoice(true)">
+                  Als Schritt mit Foto
+                </button>
+                <button type="button" role="menuitem" data-as="bild" @click="onImageChoice(false)">
+                  Nur das Bild
+                </button>
+              </template>
               <button
                 v-if="canRenameImages"
                 type="button"
@@ -530,6 +548,8 @@
         v-if="presentation"
         :svg="presentation.svg"
         :start="presentation.start"
+        :videos="presentation.videos"
+        :load-video="loadPresentationVideo"
         @close="presentation = null"
       />
       <div v-if="aboutOpen" class="about-backdrop" @pointerdown.self="aboutOpen = false">
@@ -852,6 +872,7 @@ import {
   imageSnippet,
   isUnsupportedImage,
   needsSmallCopy,
+  posterName,
   renamedImageName,
   renameImageReferences,
   safeFileName,
@@ -862,6 +883,10 @@ import {
   stripImages,
   uniqueName,
   usesStepTemplate,
+  videoExtension,
+  videoMediaType,
+  videoPoster,
+  videoSnippet,
 } from './images';
 import {
   type CompilerDiagnostic,
@@ -875,7 +900,7 @@ import {
   wrapperSource,
 } from './projectFiles';
 import {PackageStore} from './packages';
-import PresentMode from './PresentMode.vue';
+import PresentMode, {type PresentVideo} from './PresentMode.vue';
 import {
   type Block,
   BLOCK_HELP,
@@ -1004,7 +1029,10 @@ const collaboratorInitials = (name: string): string =>
     .join('') || '?';
 // Pages of the preview; the presentation shows them one per screen.
 const previewPages = ref(0);
-const presentation = shallowRef<{svg: SVGSVGElement; start: number} | null>(null);
+const presentation = shallowRef<{svg: SVGSVGElement; start: number; videos: PresentVideo[]} | null>(null);
+// Videos of the preview (#video of the presentation template): where they lie
+// on their slide, as the last compile reported them.
+let previewVideos: PresentVideo[] = [];
 
 let editorView: EditorView | undefined;
 let previewContainer: HTMLDivElement | undefined;
@@ -1161,7 +1189,24 @@ function visiblePage(): number {
 function startPresentation(): void {
   const svg = previewContainer?.querySelector('svg');
   if (!svg || !previewPages.value) return;
-  presentation.value = {svg, start: visiblePage()};
+  presentation.value = {svg, start: visiblePage(), videos: previewVideos};
+}
+
+/**
+ * A video of the presentation as Blob; the path is written relative to the
+ * document (like image()), or absolute in the space.
+ */
+async function loadPresentationVideo(file: string): Promise<Blob> {
+  const space = props.space;
+  if (!ocContext.readFile || !space) throw new Error('kein Zugriff auf den Space');
+  const base = documentPath(props.resource?.path).replace(/[^/]*$/, '');
+  const parts: string[] = [];
+  for (const part of (file.startsWith('/') ? file : base + file).split('/')) {
+    if (part === '..') parts.pop();
+    else if (part && part !== '.') parts.push(part);
+  }
+  const data = await ocContext.readFile(space, `/${parts.join('/')}`);
+  return new Blob([data], {type: videoMediaType(file)});
 }
 
 function configureTypstOnce(recorder: RequestRecorder): void {
@@ -1214,6 +1259,7 @@ async function compileNow(): Promise<void> {
     if (vector && !destroyed && previewContainer) {
       const svg = await $typst.svg({vectorData: vector});
       if (!destroyed && previewContainer) {
+        previewVideos = lastVideos;
         previewContainer.innerHTML = svg ?? '';
         separatePages(previewContainer);
         previewPages.value = previewContainer.querySelectorAll('svg > g.typst-page').length;
@@ -1243,12 +1289,41 @@ async function compileDocument(): Promise<Uint8Array | undefined> {
   const source = editorView!.state.doc.toString();
   const docPath = documentPath(props.resource?.path);
   const outcome = await compileSource(source, docPath, true);
+  lastVideos = outcome.videos ?? [];
   missingFonts.value = unknownFontFamilies(outcome.diagnostics ?? []);
   showDiagnostics(outcome.diagnostics ?? [], docPath, source);
   return outcome.diagnostics?.some(isError) ? undefined : outcome.result;
 }
 
-type CompileOutcome = {result?: Uint8Array; diagnostics?: CompilerDiagnostic[]};
+type CompileOutcome = {result?: Uint8Array; diagnostics?: CompilerDiagnostic[]; videos?: PresentVideo[]};
+
+// The videos the last compile for the preview found (see compileSource).
+let lastVideos: PresentVideo[] = [];
+
+const VIDEO_LABEL = '<praesentation-video>';
+
+/** The values of the video marks as the template writes them; anything malformed is left out. */
+function presentVideos(values: unknown): PresentVideo[] {
+  if (!Array.isArray(values)) return [];
+  return values.flatMap((value): PresentVideo[] => {
+    const v = value as Record<string, unknown>;
+    const numbers = [v.seite, v.x, v.y, v.breite, v.hoehe];
+    if (typeof v.datei !== 'string' || !numbers.every((n) => typeof n === 'number' && Number.isFinite(n))) return [];
+    return [
+      {
+        file: v.datei,
+        page: (v.seite as number) - 1,
+        x: v.x as number,
+        y: v.y as number,
+        width: v.breite as number,
+        height: v.hoehe as number,
+        autoplay: v.autostart !== false,
+        loop: v.schleife === true,
+        muted: v.stumm === true,
+      },
+    ];
+  });
+}
 
 /**
  * Compiles `source` as the open document, loading what it references. With
@@ -1280,7 +1355,11 @@ async function compileSource(source: string, docPath: string, forPreview: boolea
         const compiled = (await world.compile({diagnostics: 'full'})) as typeof outcome;
         if (!forPreview || compiled.diagnostics?.some(isError)) return compiled;
         const artifact = (await world.vector({diagnostics: 'full'})) as typeof outcome;
-        return {result: artifact.result, diagnostics: artifact.diagnostics ?? compiled.diagnostics};
+        // Videos only exist in presentations; the query costs little.
+        const videos = /\bvideo/.test(source)
+          ? presentVideos(await world.query({selector: VIDEO_LABEL, field: 'value'}).catch((): [] => []))
+          : [];
+        return {result: artifact.result, diagnostics: artifact.diagnostics ?? compiled.diagnostics, videos};
       });
     } catch (err) {
       outcome = {diagnostics: Array.isArray(err) ? (err as CompilerDiagnostic[]) : [{message: formatCompileError(err)}]};
@@ -1745,11 +1824,20 @@ watch(stripCollapsed, (collapsed) => {
   }
 });
 
+/** A video shows the thumbnail of its poster image. */
+function thumbnailEntry(image: StripImage): FolderEntry {
+  return image.poster ?? image.entry;
+}
+
 function thumbnailKey(image: StripImage): string {
-  return `${image.path}|${image.modified}|${image.size}`;
+  const entry = thumbnailEntry(image);
+  return `${entry.path}|${entry.modified}|${entry.size}`;
 }
 
 function imageTitle(image: StripImage): string {
+  if (image.video) {
+    return `${image.name}: Video für Präsentationen einfügen …${image.used ? ' (schon im Dokument verwendet)' : ''}`;
+  }
   if (!image.supported) {
     return `${image.name}: Dieses Format (HEIC) liest Typst nicht. Bitte als JPEG speichern.`;
   }
@@ -1787,7 +1875,7 @@ async function loadThumbnail(image: StripImage): Promise<void> {
   if (!ocContext.loadThumbnail || !props.space || thumbnailsRequested.has(key)) return;
   thumbnailsRequested.add(key);
   try {
-    const url = await ocContext.loadThumbnail(props.space, image.entry);
+    const url = await ocContext.loadThumbnail(props.space, thumbnailEntry(image));
     if (url) thumbnails[key] = url;
   } catch {
     // The tile keeps its placeholder.
@@ -1856,6 +1944,10 @@ async function insertImage(
 ): Promise<void> {
   const space = props.space;
   if (!editorView || props.isReadOnly || !space || imageBusy.value) return;
+  if (image.video) {
+    await insertVideo(image, at, data, step);
+    return;
+  }
   if (!image.supported) {
     showNotice('HEIC-Fotos liest Typst nicht. Bitte als JPEG speichern.', 8000);
     return;
@@ -1887,6 +1979,44 @@ async function insertImage(
   insertImageBlock(name, at, step);
 }
 
+const VIDEO_ONLY_IN_PRESENTATIONS = `Videos lassen sich nur in Präsentationen einfügen (Vorlage ${PRESENTATION_PATH}).`;
+
+/**
+ * Inserts a video of the strip as slide of its own (`slide`, the default) or
+ * alone. Without a poster image one is taken from the video first; when the
+ * browser cannot decode it, the video goes in without one.
+ */
+async function insertVideo(image: StripImage, at?: number, data?: ArrayBuffer, slide?: boolean): Promise<void> {
+  const space = props.space;
+  if (!editorView || !space) return;
+  if (!presentationActive.value) {
+    showNotice(VIDEO_ONLY_IN_PRESENTATIONS, 8000);
+    return;
+  }
+  let poster = image.poster?.name;
+  if (!poster && ocContext.readFile && ocContext.uploadFile) {
+    imageBusy.value = 'Vorschaubild wird erstellt …';
+    try {
+      const video = data ?? (await ocContext.readFile(space, image.path));
+      const jpeg = await videoPoster(new Blob([video], {type: videoMediaType(image.name)}));
+      const folder = imageFolderPath(documentPath(props.resource?.path));
+      const name = posterName(image.name);
+      if (!imageEntries.value.some((entry) => entry.name === name)) {
+        await ocContext.uploadFile(space, `${folder}/${name}`, jpeg);
+      }
+      poster = name;
+      void refreshImages();
+    } catch (err) {
+      showNotice(`Kein Vorschaubild, Video ohne eingefügt: ${formatCompileError(err)}`, 8000);
+    } finally {
+      imageBusy.value = '';
+    }
+  }
+  if (destroyed || !editorView) return;
+  const asSlide = slide ?? true;
+  insertOnOwnLine(videoSnippet(image.name, poster, asSlide), asSlide, at);
+}
+
 // A click on a picture of the strip asks first how it goes in: as step with
 // the photo or as plain image.
 const imageMenu = ref<{image: StripImage; tile: HTMLElement; left: number; bottom: number} | null>(
@@ -1896,6 +2026,10 @@ const imageMenuElement = ref<HTMLElement>();
 
 function openImageMenu(image: StripImage, event: MouseEvent): void {
   if (!editorView || props.isReadOnly || imageBusy.value) return;
+  if (image.video && !presentationActive.value) {
+    showNotice(VIDEO_ONLY_IN_PRESENTATIONS, 8000);
+    return;
+  }
   if (!image.supported) {
     void insertImage(image);
     return;
@@ -1931,6 +2065,10 @@ async function addImageFile(
 ): Promise<void> {
   const space = props.space;
   if (!space || !ocContext.uploadFile || imageBusy.value) return;
+  if (videoExtension(file)) {
+    await addVideoFile(file, at, step);
+    return;
+  }
   const extension = imageExtension(file);
   if (!extension) {
     showNotice(
@@ -1958,7 +2096,7 @@ async function addImageFile(
     const path = `${folder}/${name}`;
     await ocContext.uploadFile(space, path, data);
     const entry = {name, path, size: data.byteLength, modified: Date.now(), isFolder: false};
-    stored = {...entry, used: false, supported: true, entry};
+    stored = {...entry, used: false, supported: true, video: false, entry};
     void refreshImages();
   } catch (err) {
     showNotice(`Bild konnte nicht hochgeladen werden: ${formatCompileError(err)}`, 8000);
@@ -1966,6 +2104,44 @@ async function addImageFile(
     imageBusy.value = '';
   }
   if (stored) await insertImage(stored, at, data, step);
+}
+
+/**
+ * Stores a dropped video in bilder/ together with its poster image and
+ * inserts it; only presentations take videos.
+ */
+async function addVideoFile(file: File, at?: number, slide?: boolean): Promise<void> {
+  const space = props.space;
+  const extension = videoExtension(file);
+  if (!space || !ocContext.uploadFile || !extension) return;
+  if (!presentationActive.value) {
+    showNotice(VIDEO_ONLY_IN_PRESENTATIONS, 8000);
+    return;
+  }
+  imageBusy.value = 'Video wird hochgeladen …';
+  let stored: StripImage | undefined;
+  let data: ArrayBuffer | undefined;
+  try {
+    data = await file.arrayBuffer();
+    const folder = imageFolderPath(documentPath(props.resource?.path));
+    await refreshImages();
+    if (!imageFolderExists) {
+      await ocContext.createFolder?.(space, folder).catch((): void => undefined);
+    }
+    const taken = new Set(imageEntries.value.map((entry) => entry.name));
+    // The poster image must be free as well.
+    let name = uniqueName(safeFileName(file.name, extension), taken);
+    while (taken.has(posterName(name))) name = uniqueName(name, new Set([...taken, name]));
+    await ocContext.uploadFile(space, `${folder}/${name}`, data);
+    const entry = {name, path: `${folder}/${name}`, size: data.byteLength, modified: Date.now(), isFolder: false};
+    stored = {...entry, used: false, supported: true, video: true, entry};
+    void refreshImages();
+  } catch (err) {
+    showNotice(`Video konnte nicht hochgeladen werden: ${formatCompileError(err)}`, 8000);
+  } finally {
+    imageBusy.value = '';
+  }
+  if (stored) await insertVideo(stored, at, data, slide);
 }
 
 // "Aus OpenCloud holen …": a picture that lies somewhere in OpenCloud already
@@ -1983,7 +2159,7 @@ function showStripNotice(text: string): void {
 function fetchImage(): void {
   ocContext.pickFile?.(
     props.resource,
-    IMAGE_FILE_TYPES,
+    presentationActive.value ? STRIP_FILE_TYPES : IMAGE_FILE_TYPES,
     (file) => void copyPickedImage(file),
     `Bild nach ${IMAGE_FOLDER}/ holen`,
   );
@@ -2002,7 +2178,8 @@ async function copyPickedImage(file: PickedFile): Promise<void> {
     showStripNotice(`„${file.name}“ liegt schon in ${IMAGE_FOLDER}/, nichts kopiert.`);
     return;
   }
-  const extension = imageExtension({name: file.name, type: ''});
+  const video = videoExtension({name: file.name, type: ''});
+  const extension = video ?? imageExtension({name: file.name, type: ''});
   if (!extension) {
     showStripNotice(`Dieses Bildformat liest Typst nicht: ${file.name}`);
     return;
@@ -2024,11 +2201,19 @@ async function copyPickedImage(file: PickedFile): Promise<void> {
         await ocContext.createFolder?.(space, folder).catch((): void => undefined);
       }
       const taken = new Set(imageEntries.value.map((entry) => entry.name));
-      const name = uniqueName(safeFileName(file.name, extension), taken);
+      let name = uniqueName(safeFileName(file.name, extension), taken);
+      if (video) while (taken.has(posterName(name))) name = uniqueName(name, new Set([...taken, name]));
       await ocContext.uploadFile(space, `${folder}/${name}`, data);
       let notice = `„${name}“ liegt jetzt in ${IMAGE_FOLDER}/.`;
       const smallName = smallCopyName(name);
-      if (shrinkPhotos.value && needsSmallCopy(name, data.byteLength) && !taken.has(smallName)) {
+      if (video) {
+        try {
+          const jpeg = await videoPoster(new Blob([data], {type: videoMediaType(name)}));
+          await ocContext.uploadFile(space, `${folder}/${posterName(name)}`, jpeg);
+        } catch (err) {
+          notice = `„${name}“ geholt, ohne Vorschaubild: ${formatCompileError(err)}`;
+        }
+      } else if (shrinkPhotos.value && needsSmallCopy(name, data.byteLength) && !taken.has(smallName)) {
         try {
           const small = await downscaleImage(data, SMALL_COPY_SIDE);
           if (small) await ocContext.uploadFile(space, `${folder}/${smallName}`, small);
@@ -2391,7 +2576,7 @@ async function applyNames(): Promise<void> {
 
 function imageFilesOf(transfer: DataTransfer | null): File[] {
   return [...(transfer?.files ?? [])].filter(
-    (file) => file.type.startsWith('image/') || isUnsupportedImage(file.name),
+    (file) => file.type.startsWith('image/') || isUnsupportedImage(file.name) || !!videoExtension(file),
   );
 }
 
@@ -2426,6 +2611,9 @@ const helpOpen = ref(false);
 const photoInput = ref<HTMLInputElement>();
 
 const canUploadImages = computed(() => !props.isReadOnly && !!props.space && !!ocContext.uploadFile);
+// The file dialog of "Aus OpenCloud holen …" offers videos in a presentation.
+const STRIP_FILE_TYPES = [...IMAGE_FILE_TYPES, 'mp4', 'm4v', 'webm'];
+
 const canFetchImage = computed(() => canUploadImages.value && !!ocContext.pickFile);
 
 /** Name of the space the shared templates come from ("" for the document's own space). */
@@ -3603,6 +3791,26 @@ onBeforeUnmount(() => {
   background: var(--te-accent);
   color: var(--te-on-accent);
   font-size: 11px;
+}
+
+.image-tile-play {
+  position: absolute;
+  top: 24px;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #ffffff;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.image-tile-play .te-icon {
+  width: 20px;
+  height: 20px;
 }
 
 .image-tile-badge.warn {

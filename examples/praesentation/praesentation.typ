@@ -1,5 +1,5 @@
 // Präsentation: Kleinsteuerung KS-24 in der Fertigung
-// Die Fotos liegen im Ordner bilder/ neben diesem Dokument.
+// Fotos und das Video liegen im Ordner bilder/ neben diesem Dokument.
 #import "../vorlagen/praesentation.typ": *
 
 #show: praesentation.with(
@@ -32,6 +32,11 @@
 ]
 
 #vollbild(image("bilder/05-fertig.jpg"))[Fertig montiert: Zugentlastung, Beschriftung, Schutzleiter]
+
+#videofolie(
+  "bilder/06-nahaufnahme.mp4",
+  vorschau: image("bilder/06-nahaufnahme-vorschau.jpg"),
+)[Zugentlastung im Detail]
 
 #abschnitt[Erfahrungen aus der Nullserie]
 

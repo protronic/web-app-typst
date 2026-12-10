@@ -84,17 +84,20 @@ const EXAMPLES = [
     // Slides 16:9 from the presentation template, which imports the template
     // for work instructions: one slide of each kind, photos from bilder/.
     doc: '/praesentation/praesentation.typ',
-    pages: 7,
+    pages: 8,
     reads: [
       '/praesentation/bilder/04-klemmen.jpg',
       '/praesentation/bilder/05-fertig.jpg',
+      '/praesentation/bilder/06-nahaufnahme-vorschau.jpg',
       '/vorlagen/arbeitsanweisung.typ',
       '/vorlagen/praesentation.typ',
     ],
     fontWarning: ['inter', 'arial', 'liberation sans'],
     reference: 'editor',
-    // Presented from the editor, one slide per screen (checkPresentation).
+    // Presented from the editor, one slide per screen (checkPresentation);
+    // slide 6 plays a video over its poster image.
     present: true,
+    video: {slide: 6, file: '/praesentation/bilder/06-nahaufnahme.mp4'},
   },
   {
     // A package from Typst Universe, served by the local package source.
@@ -141,10 +144,11 @@ const TEMPLATE_SPACE = [
     // it imports comes from the template space again.
     doc: '/praesentation/praesentation.typ',
     own: ['/vorlagen/praesentation.typ'],
-    pages: 7,
+    pages: 8,
     reads: [
       '/praesentation/bilder/04-klemmen.jpg',
       '/praesentation/bilder/05-fertig.jpg',
+      '/praesentation/bilder/06-nahaufnahme-vorschau.jpg',
       '/vorlagen/praesentation.typ',
       'Vorlagen:/vorlagen/arbeitsanweisung.typ',
     ],
@@ -237,6 +241,100 @@ function presentState(page) {
   });
 }
 
+// The video of the current slide: element, position over the poster image,
+// playing state and time.
+function videoState(page) {
+  return page.evaluate(() => {
+    const root = document.querySelector('.typst-present');
+    const stage = root.querySelector('.present-stage').shadowRoot;
+    const pages = [...stage.querySelectorAll('svg > g.typst-page')];
+    const current = pages.find((page) => page.style.display !== 'none');
+    const video = current?.querySelector('foreignObject.present-video video');
+    const rect = (el) => {
+      const r = el.getBoundingClientRect();
+      return {left: r.left, top: r.top, width: r.width, height: r.height};
+    };
+    // The poster: the largest picture of the slide.
+    const images = [...(current?.querySelectorAll('image') ?? [])].map(rect).sort((a, b) => b.width * b.height - a.width * a.height);
+    return {
+      state: root.dataset.video,
+      all: stage.querySelectorAll('video').length,
+      video: video
+        ? {
+            rect: rect(video),
+            paused: video.paused,
+            time: video.currentTime,
+            src: video.src,
+            error: video.dataset.error ?? (video.error ? String(video.error.code) : ''),
+            ready: video.readyState,
+          }
+        : null,
+      poster: images[0] ?? null,
+    };
+  });
+}
+
+// Slide with a video: it plays over its poster image when the slide shows,
+// K, the button of the bar and a click on it stop and start it, another
+// slide and the black screen stop it, coming back starts it from the start.
+async function checkVideo(page, example, expectSlide, fail) {
+  const slide = example.video.slide;
+  const waitFor = async (what, test, timeout = 15000) => {
+    const until = Date.now() + timeout;
+    let state;
+    while (Date.now() < until) {
+      state = await videoState(page);
+      if (test(state)) return state;
+      await page.waitForTimeout(100);
+    }
+    fail(`video: ${what}, got ${JSON.stringify(state)}`);
+    return state;
+  };
+  for (const digit of String(slide)) await page.keyboard.press(digit);
+  await page.keyboard.press('Enter');
+  await expectSlide(page, slide, 'slide with the video');
+  const playing = await waitFor('it should play when its slide shows', (s) => s.video && !s.video.paused && s.video.time > 0.3 && s.state === 'playing');
+  if (!playing.video?.src.startsWith('blob:')) fail(`video: expected a blob URL, got ${playing.video?.src}`);
+  if (!(await page.evaluate((file) => window.__examples.reads.includes(file), example.video.file))) {
+    fail(`video: ${example.video.file} should be read from the space`);
+  }
+  const {rect} = playing.video;
+  const poster = playing.poster;
+  if (!poster || ['left', 'top', 'width', 'height'].some((key) => Math.abs(rect[key] - poster[key]) > 2)) {
+    fail(`video: it should lie over its poster image, video ${JSON.stringify(rect)}, poster ${JSON.stringify(poster)}`);
+  }
+  if (process.env.HARNESS_SCREENSHOTS) {
+    await page.screenshot({path: join(resolve(process.env.HARNESS_SCREENSHOTS), 'vorfuehren-video.png')});
+  }
+  await page.keyboard.press('k');
+  await waitFor('K should stop it', (s) => s.video.paused && s.state === 'paused');
+  await page.keyboard.press('K');
+  await waitFor('K again should play it', (s) => !s.video.paused && s.state === 'playing');
+  await page.mouse.click(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  await waitFor('a click on the video should stop it', (s) => s.video.paused);
+  await expectSlide(page, slide, 'a click on the video does not turn the slide');
+  await page.mouse.move(200, 200);
+  await page.mouse.move(240, 230, {steps: 3});
+  await page.click('.present-bar .present-video-toggle');
+  await waitFor('the button of the bar should play it', (s) => !s.video.paused);
+  await page.keyboard.press('b');
+  await waitFor('the black screen should stop it', (s) => s.video.paused);
+  await page.keyboard.press('b');
+  await waitFor('it should go on after the black screen', (s) => !s.video.paused);
+  await page.keyboard.press('ArrowRight');
+  await expectSlide(page, slide + 1, 'after the video slide');
+  const away = await videoState(page);
+  if (away.state || away.video) fail(`video: the next slide has none, got ${JSON.stringify(away)}`);
+  await page.keyboard.press('ArrowLeft');
+  await waitFor('back on its slide it should play from the start', (s) => s.video && !s.video.paused && s.video.time < 3);
+  await page.keyboard.press('Home');
+  await expectSlide(page, 1, 'Home after the video');
+  if ((await page.evaluate(() => [...document.querySelector('.typst-present .present-stage').shadowRoot.querySelectorAll('video')].some((v) => !v.paused)))) {
+    fail('video: no video should play on another slide');
+  }
+  report.push(`${example.doc} (Video): plays on slide ${slide}`);
+}
+
 // Acceptance of the presentation mode with examples/praesentation: start at
 // the slide in view, every key, click and swipe, counter, black screen, the
 // slide fills the window in its own aspect ratio (16:10 and 4:3 windows),
@@ -298,13 +396,14 @@ async function checkPresentation(example, fail) {
       ['ArrowDown', 5],
       ['Space', 6],
       ['PageDown', 7],
-      ['PageDown', 7],
-      ['ArrowLeft', 6],
-      ['ArrowUp', 5],
-      ['PageUp', 4],
+      ['PageDown', 8],
+      ['PageDown', 8],
+      ['ArrowLeft', 7],
+      ['ArrowUp', 6],
+      ['PageUp', 5],
       ['Home', 1],
       ['PageUp', 1],
-      ['End', 7],
+      ['End', 8],
     ];
     for (const [key, slide] of keys) {
       await page.keyboard.press(key);
@@ -366,9 +465,15 @@ async function checkPresentation(example, fail) {
     await expectFit(page, 'window 4:3');
     await expectSlide(page, 3, 'after resizing');
 
+    if (example.video) await checkVideo(page, example, expectSlide, fail);
+
     await page.keyboard.press('Escape');
     await page.waitForSelector('.typst-present', {state: 'detached'});
     if (await page.evaluate(() => !!document.fullscreenElement)) fail('Escape should leave fullscreen');
+    if (example.video) {
+      const left = await page.evaluate(() => document.querySelectorAll('video').length);
+      if (left) fail(`no video should be left after the presentation, got ${left}`);
+    }
     if (!(await page.locator('.present-button').isVisible())) fail('the editor should be back after Escape');
     const errors = await page.evaluate(() => window.__examples.errors);
     if (errors.length) fail(`page errors while presenting: ${errors.join(' | ')}`);

@@ -162,6 +162,97 @@
   )
 ]
 
+// ── Videos ──────────────────────────────────────────────────────────────
+// Ein Video (MP4) aus `bilder/`, der Pfad zählt vom Dokument aus:
+//
+//   #videofolie("bilder/ablauf.mp4", vorschau: image("bilder/ablauf-vorschau.jpg"))[Titel]
+//   #video("bilder/ablauf.mp4", vorschau: image("bilder/ablauf-vorschau.jpg"), breite: 60%)
+//
+// Typst spielt keine Videos ab: Vorschau und PDF zeigen das Vorschaubild mit
+// einem Abspielzeichen, ohne Vorschaubild eine dunkle Fläche im Format
+// `format`. Beim Vorführen im Typst-Editor läuft an dieser Stelle das Video.
+// Die Bilderleiste legt das Vorschaubild beim Hochladen selbst an.
+//   autostart: läuft los, sobald die Folie erscheint (sonst Klick oder K)
+//   schleife:  beginnt am Ende von vorn
+//   stumm:     ohne Ton
+#let video(
+  datei,
+  vorschau: none,
+  breite: 100%,
+  hoehe: none,
+  format: 16 / 9,
+  autostart: true,
+  schleife: false,
+  stumm: false,
+) = box(width: breite, layout(platz => {
+  let verhaeltnis = if vorschau == none { format } else {
+    let probe = measure({
+      set image(width: 100pt, height: auto)
+      vorschau
+    })
+    probe.width / probe.height
+  }
+  let w = platz.width
+  let h = w / verhaeltnis
+  if hoehe != none and h > hoehe {
+    h = hoehe
+    w = h * verhaeltnis
+  }
+  let zeichen = calc.min(w, h) * 0.12
+  let flaeche = block(width: w, height: h, clip: true, {
+    // Für den Editor: Datei, Lage auf der Seite und Größe in pt.
+    context {
+      let ort = here().position()
+      [#metadata((
+        datei: datei,
+        seite: ort.page,
+        x: ort.x / 1pt,
+        y: ort.y / 1pt,
+        breite: w / 1pt,
+        hoehe: h / 1pt,
+        autostart: autostart,
+        schleife: schleife,
+        stumm: stumm,
+      ))<praesentation-video>]
+    }
+    if vorschau == none {
+      place(top + left, rect(width: w, height: h, fill: luma(35)))
+      place(bottom + left, dx: 0.3cm, dy: -0.25cm, text(font: sans, size: 9pt, fill: luma(200), datei))
+    } else {
+      place(top + left, {
+        set image(width: w, height: h, fit: "cover")
+        vorschau
+      })
+    }
+    place(center + horizon, circle(
+      radius: zeichen,
+      fill: black.transparentize(45%),
+      stroke: 1.5pt + white,
+      align(center + horizon, pad(left: zeichen * 0.18, polygon(
+        fill: white,
+        (0pt, 0pt),
+        (0pt, zeichen * 0.9),
+        (zeichen * 0.78, zeichen * 0.45),
+      ))),
+    ))
+  })
+  align(center, flaeche)
+}))
+
+// Folie mit einem Video, so groß wie der Platz unter dem Titel es zulässt.
+#let videofolie(datei, titel, vorschau: none, format: 16 / 9, autostart: true, schleife: false, stumm: false) = page(header: _kopf(titel))[
+  #v(0.45cm)
+  #video(
+    datei,
+    vorschau: vorschau,
+    format: format,
+    hoehe: folie-hoehe - kopf-hoehe - fuss-hoehe - 0.9cm,
+    autostart: autostart,
+    schleife: schleife,
+    stumm: stumm,
+  )
+]
+
 // Abschlussfolie mit Dank und Kontakt.
 #let abschluss(titel, body) = page(header: _kopf([], linie: false))[
   #set text(font: sans)

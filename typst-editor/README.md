@@ -122,9 +122,31 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
     sie fehlen. Eine Präsentation braucht beide.
   - Bindet das Dokument die Präsentationsvorlage ein, stehen im Menü
     „Baustein“ zuerst die Folienarten (Folie, Abschnittsfolie, Text neben
-    Foto, Foto im Vollbild, Abschlussfolie), und die Kurzhilfe erklärt sie.
-    Bei den beiden Foto-Folien ist der Dateiname markiert; dort den Namen
-    eines Bildes aus `bilder/` eintragen.
+    Foto, Foto im Vollbild, Video, Abschlussfolie), und die Kurzhilfe
+    erklärt sie. Bei den Foto- und Video-Folien ist der Dateiname markiert;
+    dort den Namen einer Datei aus `bilder/` eintragen.
+  - Videos (MP4, auch M4V und WebM) gehören wie Fotos nach `bilder/`:
+    - In die Bilderleiste oder den Quelltext ziehen oder über „Aus OpenCloud
+      holen …“ kopieren. Der Editor legt dabei ein Vorschaubild
+      `<name>-vorschau.jpg` an (das Bild nach einer Sekunde) und fügt
+      `#videofolie("bilder/x.mp4", vorschau: image("bilder/x-vorschau.jpg"))[Folientitel]`
+      ein. Ein Klick auf ein Video der Leiste bietet „Als Videofolie“ und
+      „Nur das Video“ (`#video(…)`, z. B. in einer anderen Folie) an.
+    - In der Leiste trägt das Video das Vorschaubild mit Abspielzeichen;
+      das Vorschaubild selbst steht nicht extra da und wird beim Umbenennen
+      mit umbenannt.
+    - Typst spielt keine Videos ab: Vorschau und PDF zeigen das Vorschaubild
+      mit Abspielzeichen. Beim Vorführen liegt das Video genau darüber und
+      läuft los, sobald die Folie erscheint.
+    - Ein Video gibt es nur in Präsentationen; in anderen Dokumenten nimmt
+      der Editor keines an. Die Datei lädt beim Start der Vorführung ganz in
+      den Browser; große Videos brauchen dafür einen Moment.
+    - Das Format muss der Browser abspielen können. H.264 in MP4 spielt
+      jeder Browser ab; ein Video, das er nicht lesen kann (etwa H.265),
+      bekommt kein Vorschaubild.
+    - Einstellungen je Video: `autostart: false` (erst auf Klick oder K),
+      `schleife: true`, `stumm: true`, `format: 4 / 3` (ohne Vorschaubild).
+      `#video` nimmt dazu `breite` und `hoehe`.
   - „Vorführen“ in der Werkzeugleiste (nur bei Dokumenten mit der
     Präsentationsvorlage, auch im Lesemodus und bei schreibgeschützten
     Dateien) zeigt die Folien im Vollbild, eine Folie pro Bildschirm auf
@@ -138,10 +160,14 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
       Folie, Zahl + Enter zur Folie mit dieser Nummer.
     - `B` oder `.` schaltet den Bildschirm schwarz; dieselbe Taste oder eine
       Taste zum Blättern holt die Folie zurück (ohne weiterzublättern).
+    - Videos: `K`, ein Klick auf das Video oder der Videoknopf der
+      Steuerleiste hält es an und lässt es weiterlaufen. Beim Verlassen der
+      Folie und bei schwarzem Bildschirm hält es an; wer zur Folie
+      zurückkehrt, sieht es wieder von vorn.
       Escape beendet. Die üblichen Presenter-Fernbedienungen senden genau
       diese Tasten.
-    - Folienzähler („3 / 7“) und Steuerleiste (zurück, weiter, schwarz,
-      beenden) erscheinen nur, solange sich der Zeiger bewegt.
+    - Folienzähler („3 / 7“) und Steuerleiste (zurück, weiter, Video,
+      schwarz, beenden) erscheinen nur, solange sich der Zeiger bewegt.
     - „Öffnen mit“ → „Präsentation vorführen“ in OpenCloud öffnet das Dokument
       im Lesemodus mit dem Knopf „Vorführung starten“ (Vollbild verlangt einen
       Klick). Ein Dokument ohne die Präsentationsvorlage bekommt einen Hinweis
@@ -645,7 +671,10 @@ im Dokument ankommt.
 Zu den Präsentationen prüft er: „Neu aus Vorlage“ mit der Art „Präsentation“
 (kein Feld für die Dokument-Nr., Vorlage im Space angelegt, Deckblatt und eine
 Inhaltsfolie im Format 16:9), die Folienarten im Einfügen-Menü (je Baustein
-eine Folie) und die Kurzhilfe.
+eine Folie) und die Kurzhilfe. Dazu ein Video, das auf den Quelltext gezogen
+wird: Datei unverändert und Vorschaubild in `bilder/`, eingefügte Videofolie
+ohne Fehler, Kachel mit Abspielzeichen ohne eigene Kachel für das
+Vorschaubild, „Nur das Video“.
 
 Die Vorführung prüft `run-examples.mjs` mit `examples/praesentation/`: Start
 bei der sichtbaren Folie, alle Tasten (auch Pos1, Ende, Zahl + Enter), Klick,
@@ -653,7 +682,12 @@ Wischen, Zähler, Schwarzschaltung, Steuerleiste nur bei Mausbewegung, die
 Folie füllt Fenster in 16:10 und 4:3 im eigenen Seitenverhältnis, Escape
 beendet; dazu die Überlagerung ohne Vollbild bei einer schreibgeschützten
 Datei, der Einstieg „Präsentation vorführen“ und dass es den Knopf bei den
-anderen Beispielen nicht gibt.
+anderen Beispielen nicht gibt. Folie 6 des Beispiels hat ein Video
+(`bilder/06-nahaufnahme.mp4`, VP9, weil Chromium in Playwright kein H.264
+abspielt): Es liegt genau über dem Vorschaubild, läuft beim Erscheinen der
+Folie, `K`, Klick und der Knopf der Steuerleiste halten es an und lassen es
+weiterlaufen, Schwarzschaltung und Folienwechsel halten es an, zurück auf der
+Folie läuft es von vorn.
 
 Zu den eigenen Vorlagen prüft er: Ohne `/vorlagen/muster/` bietet der Dialog
 genau die drei mitgelieferten Arten ohne Gruppen an; mit Musterdokumenten

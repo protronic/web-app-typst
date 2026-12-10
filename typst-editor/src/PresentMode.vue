@@ -12,6 +12,7 @@
       :data-slide="index + 1"
       :data-black="black"
       :data-fullscreen="fullscreen"
+      :data-video="videoState"
       @pointerdown="onPointerDown"
       @pointerup="onPointerUp"
       @pointercancel="pointerStart = null"
@@ -36,6 +37,17 @@
           <ToolbarIcon name="caretRight" />
         </button>
         <button
+          v-if="videoState"
+          type="button"
+          class="present-video-toggle"
+          :title="videoState === 'playing' ? 'Video anhalten (K)' : 'Video abspielen (K)'"
+          :aria-label="videoState === 'playing' ? 'Video anhalten' : 'Video abspielen'"
+          :aria-pressed="videoState === 'playing'"
+          @click="toggleVideo"
+        >
+          <ToolbarIcon name="video" />
+        </button>
+        <button
           type="button"
           title="Bildschirm schwarz schalten (B)"
           aria-label="Bildschirm schwarz schalten"
@@ -52,8 +64,26 @@
   </Teleport>
 </template>
 
+<script lang="ts">
+/**
+ * A video on a slide (#video of the presentation template): file as written
+ * in the document, 0-based page, position and size in pt of the page.
+ */
+export type PresentVideo = {
+  file: string;
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  autoplay: boolean;
+  loop: boolean;
+  muted: boolean;
+};
+</script>
+
 <script setup lang="ts">
-import {onBeforeUnmount, onMounted, ref} from 'vue';
+import {onBeforeUnmount, onMounted, ref, watch} from 'vue';
 import ToolbarIcon from './ToolbarIcon.vue';
 
 /**
@@ -61,7 +91,16 @@ import ToolbarIcon from './ToolbarIcon.vue';
  * preview (all pages as `g.typst-page`, see separatePages in App.vue); it is
  * copied once, so nothing is compiled or rendered again per slide.
  */
-const props = withDefaults(defineProps<{svg: SVGSVGElement; start?: number}>(), {start: 0});
+const props = withDefaults(
+  defineProps<{
+    svg: SVGSVGElement;
+    start?: number;
+    /** Videos lie over their poster image on the slide and play there. */
+    videos?: PresentVideo[];
+    loadVideo?: (file: string) => Promise<Blob>;
+  }>(),
+  {start: 0, videos: () => [], loadVideo: undefined},
+);
 
 const emit = defineEmits<{(event: 'close'): void}>();
 
@@ -85,6 +124,14 @@ let sheets: SVGElement[] = [];
 let copy: SVGSVGElement | undefined;
 let controlsTimer = 0;
 let pointerStart: {id: number; x: number; y: number} | null = null;
+let shownIndex = -1;
+
+type Player = {element: HTMLVideoElement; page: number; autoplay: boolean; url?: string};
+let players: Player[] = [];
+// Videos the black screen stopped; they go on when it ends.
+let stoppedByBlack: Player[] = [];
+// State of the video on the current slide, '' without one.
+const videoState = ref<'' | 'playing' | 'paused'>('');
 let lastMove: {x: number; y: number} | null = null;
 let closed = false;
 
@@ -103,7 +150,114 @@ function show(target: number): void {
   const height = page.getAttribute('data-page-height');
   // The default preserveAspectRatio fits the page into the screen and centres it.
   if (Number(width) > 0 && Number(height) > 0) copy.setAttribute('viewBox', `${left} ${top} ${width} ${height}`);
+  const changed = index.value !== shownIndex;
+  shownIndex = index.value;
+  syncVideos(changed);
 }
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+
+/**
+ * Puts a video element over the poster image of every video, inside the page
+ * of the copy: it scales with the slide. The files load in the background;
+ * until then the poster shows through.
+ */
+function setUpVideos(): void {
+  for (const video of props.videos) {
+    const page = pages[video.page];
+    if (!page || !(video.width > 0) || !(video.height > 0)) continue;
+    const holder = document.createElementNS(SVG_NS, 'foreignObject');
+    holder.setAttribute('class', 'present-video');
+    holder.setAttribute('x', String(video.x));
+    holder.setAttribute('y', String(video.y));
+    holder.setAttribute('width', String(video.width));
+    holder.setAttribute('height', String(video.height));
+    const element = document.createElementNS(XHTML_NS, 'video') as HTMLVideoElement;
+    element.setAttribute('playsinline', '');
+    element.preload = 'auto';
+    element.loop = video.loop;
+    element.muted = video.muted;
+    element.dataset.file = video.file;
+    element.style.cssText = 'display:block;width:100%;height:100%;object-fit:contain;background:transparent';
+    element.addEventListener('play', updateVideoState);
+    element.addEventListener('pause', updateVideoState);
+    element.addEventListener('ended', updateVideoState);
+    holder.appendChild(element);
+    page.appendChild(holder);
+    const player: Player = {element, page: video.page, autoplay: video.autoplay};
+    players.push(player);
+    if (!props.loadVideo) continue;
+    props
+      .loadVideo(video.file)
+      .then((blob) => {
+        if (closed) return;
+        player.url = URL.createObjectURL(blob);
+        element.src = player.url;
+        if (player.page === index.value && player.autoplay && !black.value) play(player);
+      })
+      .catch((err: unknown) => {
+        element.dataset.error = err instanceof Error ? err.message : String(err);
+      });
+  }
+}
+
+function play(player: Player): void {
+  if (!player.url) return;
+  player.element.play().catch((err: unknown) => {
+    // Without a click the browser may refuse sound: play it muted instead.
+    if ((err as Error)?.name !== 'NotAllowedError' || player.element.muted) return;
+    player.element.muted = true;
+    void player.element.play().catch((): void => undefined);
+  });
+}
+
+function currentPlayers(): Player[] {
+  return players.filter((player) => player.page === index.value);
+}
+
+function updateVideoState(): void {
+  const current = currentPlayers();
+  videoState.value = !current.length ? '' : current.some((player) => !player.element.paused) ? 'playing' : 'paused';
+}
+
+/** Stops the videos of other slides; on a new slide its own start from the beginning. */
+function syncVideos(changed: boolean): void {
+  for (const player of players) {
+    if (player.page !== index.value) {
+      if (!player.element.paused) player.element.pause();
+    } else if (changed) {
+      if (player.element.readyState > 0) player.element.currentTime = 0;
+      if (player.autoplay && !black.value) play(player);
+    }
+  }
+  updateVideoState();
+}
+
+/** K, the button in the bar or a click on the video. */
+function toggleVideo(): void {
+  const current = currentPlayers();
+  if (!current.length) return;
+  if (current.some((player) => !player.element.paused)) {
+    for (const player of current) player.element.pause();
+  } else {
+    if (black.value) black.value = false;
+    for (const player of current) {
+      if (player.element.ended) player.element.currentTime = 0;
+      play(player);
+    }
+  }
+}
+
+watch(black, (isBlack) => {
+  if (isBlack) {
+    stoppedByBlack = players.filter((player) => !player.element.paused);
+    for (const player of stoppedByBlack) player.element.pause();
+  } else {
+    for (const player of stoppedByBlack) if (player.page === index.value) play(player);
+    stoppedByBlack = [];
+  }
+});
 
 /** A navigation while the screen is black only brings the slide back. */
 function go(target: number): void {
@@ -150,6 +304,7 @@ function onKeydown(event: KeyboardEvent): void {
   else if (key === 'Home') go(0);
   else if (key === 'End') go(pages.length - 1);
   else if (key === 'b' || key === 'B' || key === '.') black.value = !black.value;
+  else if (key === 'k' || key === 'K') toggleVideo();
   else if (key === 'Escape') close();
   // Tab would move the focus into the page behind the overlay.
   else if (key !== 'Tab') return;
@@ -167,6 +322,12 @@ function onPointerUp(event: PointerEvent): void {
   if (!start || start.id !== event.pointerId) return;
   const dx = event.clientX - start.x;
   const dy = event.clientY - start.y;
+  const onVideo = event.composedPath().some((target) => target instanceof HTMLVideoElement);
+  if (onVideo && Math.abs(dx) < TAP && Math.abs(dy) < TAP) {
+    // A click on a video plays or stops it instead of turning the slide.
+    toggleVideo();
+    return;
+  }
   if (Math.abs(dx) >= SWIPE && Math.abs(dx) > Math.abs(dy) * 1.5) {
     if (dx < 0) next();
     else previous();
@@ -208,6 +369,7 @@ onMounted(() => {
   sheets = [...copy.querySelectorAll<SVGElement>(':scope > .page-sheet')];
   count.value = pages.length;
   shadow.appendChild(copy);
+  setUpVideos();
   show(props.start);
 
   window.addEventListener('keydown', onKeydown, true);
@@ -234,6 +396,13 @@ onBeforeUnmount(() => {
     void document.exitFullscreen().catch((): void => undefined);
   }
   closed = true;
+  for (const player of players) {
+    player.element.pause();
+    player.element.removeAttribute('src');
+    player.element.load();
+    if (player.url) URL.revokeObjectURL(player.url);
+  }
+  players = [];
 });
 </script>
 
