@@ -276,6 +276,9 @@ export function decodeText(data: ArrayBuffer): string {
  * Kinds of documents with the conventions that go along as context. The text
  * is shown in the review dialog and can be changed there. (Not to be confused
  * with DOCUMENT_KINDS in template.ts, the kinds of a new document.)
+ *
+ * These fixed texts and FILE_MODES are for servers without skills: where the
+ * server delivers skills, the chosen skill goes along instead.
  */
 export const DOCUMENT_CONTEXTS: Array<{id: string; label: string; context: string}> = [
   {id: '', label: 'Ohne Angabe', context: ''},
@@ -313,7 +316,7 @@ export const DOCUMENT_CONTEXTS: Array<{id: string; label: string; context: strin
     id: 'praesentation',
     label: 'Präsentation',
     context:
-      'Das Dokument ist eine Präsentation aus der Vorlage praesentation.typ (Folien 16:9, Text 18 pt). Jede Folie ist genau ein Baustein: #folie[Titel][Inhalt], #abschnitt[Titel] als Kapiteltrenner, #fotofolie(image("bilder/…"), marken: ((x%, y%),))[Titel][Inhalt] für Text neben einem Foto mit nummerierten Marken (im Text #marke(1)), #vollbild(image("bilder/…"))[Beschriftung] und #abschluss[Titel][Kontakt]. Das Deckblatt entsteht aus #show: praesentation.with(titel: …, untertitel: …, autor: …, datum: …, anlass: …). Je Folie ein Gedanke und höchstens sechs kurze Stichpunkte ohne ganze Sätze; was nicht passt, kommt auf eine weitere Folie. Auf Folien keine Überschriften mit =, keine Tabellen mit mehr als vier Zeilen. Fotos nur mit Dateinamen, die im Ordner bilder/ vorkommen; sonst einen Platzhalter setzen und ihn nennen.',
+      'Das Dokument ist eine Präsentation aus der Vorlage praesentation.typ (Folien 16:9, Text 18 pt). Jede Folie ist genau ein Baustein: #folie[Titel][Inhalt], #abschnitt[Titel] als Kapiteltrenner, #fotofolie(image("bilder/…"), marken: ((x%, y%),))[Titel][Inhalt] für Text neben einem Foto mit nummerierten Marken (im Text #marke(1)), #vollbild(image("bilder/…"))[Beschriftung], #videofolie("bilder/….mp4", vorschau: image("bilder/…-vorschau.jpg"))[Titel] für ein Video und #abschluss[Titel][Kontakt]. Das Deckblatt entsteht aus #show: praesentation.with(titel: …, untertitel: …, autor: …, datum: …, anlass: …). Je Folie ein Gedanke und höchstens sechs kurze Stichpunkte ohne ganze Sätze; was nicht passt, kommt auf eine weitere Folie. Hervorheben sparsam und nur mit den Mitteln der Vorlage: #betont[Wort] für das Wichtigste im Satz, #markiert[Text] als Textmarker, #status("offen"), #status("läuft") oder #status("erledigt") als Etikett am Ende eines Stichpunkts, #kernaussage[Satz] für die Botschaft einer Folie, #kennzahlen(([96 %], [Ausbeute]), ([1,5 h], [Montage])) für zwei bis vier wichtige Zahlen. Steht #show: zahlen-und-status im Dokument, färben sich Zahlen mit Einheit und die Wörter offen und erledigt von selbst; diese dann nicht zusätzlich auszeichnen. Keine eigenen Farben mit text(fill: …) und keine eigenen show-Regeln. Auf Folien keine Überschriften mit =, keine Tabellen mit mehr als vier Zeilen. Fotos und Videos nur mit Dateinamen, die im Ordner bilder/ vorkommen; sonst einen Platzhalter setzen und ihn nennen.',
   },
 ];
 
@@ -321,10 +324,12 @@ export const DOCUMENT_CONTEXTS: Array<{id: string; label: string; context: strin
  * How files that go along are to be converted. The text is shown in the review
  * dialog, can be changed there and goes along as its own block.
  */
-export const FILE_MODES: Array<{id: string; label: string; text: string}> = [
+export const FILE_MODES: Array<{id: string; label: string; text: string; skill?: string}> = [
   {id: '', label: 'Ohne Vorgabe', text: ''},
   {
     id: 'erhalten',
+    // The skill of the server that stands for this mode where it delivers skills.
+    skill: 'dateien-formatierung-erhalten',
     label: 'Formatierung erhalten',
     text:
       'Erhalte Aufbau und Formatierung der Datei so genau, wie Typst es zulässt: Gliederung, Reihenfolge, Listen, Tabellen mit ihren Spalten und Kopfzeilen, Hervorhebungen, Formeln und Fußnoten. Der Wortlaut bleibt unverändert; nichts wird gekürzt, ergänzt oder umgestellt.',
@@ -332,12 +337,14 @@ export const FILE_MODES: Array<{id: string; label: string; text: string}> = [
   {
     id: 'verbessern',
     label: 'Verbessern',
+    skill: 'dateien-verbessern',
     text:
       'Übernimm den Inhalt vollständig und verbessere dabei die Form: klare Gliederung, kurze Sätze, einheitliche Begriffe und Schreibweisen, korrigierte Rechtschreibung und Grammatik; Aufzählungen und Tabellen dort, wo sie den Inhalt übersichtlicher machen. Ist eine Dokumentart angegeben, gelten ihre Gepflogenheiten. Fakten, Zahlen, Einheiten und Bezeichner bleiben unverändert; nichts wird erfunden oder weggelassen. Nenne in der Erläuterung kurz, was du geändert hast.',
   },
   {
     id: 'text',
     label: 'Nur Text',
+    skill: 'dateien-nur-text',
     text:
       'Übernimm nur den Text: Überschriften und Absätze im Wortlaut, ohne Tabellen, Hervorhebungen, Bilder und Platzhalter für Bilder. Inhalte von Tabellen werden einfache Listen.',
   },
@@ -378,6 +385,8 @@ export type RequestParts = {
   /** A suggestion that is to be improved ("Nachbessern"). */
   previous?: string;
   images: AssistantImage[];
+  /** Images of bilder/ the excerpt does not name, by their path (`bilder/foto.jpg`); each goes along after its name. */
+  folderImages?: AssistantImage[];
   /** Files picked in OpenCloud's file dialog: text (also of Word and ODF files) and PDFs. */
   files?: AssistantFile[];
   documents?: AssistantImage[];
@@ -385,6 +394,11 @@ export type RequestParts = {
   context?: string;
   /** How the files are to be converted (see FILE_MODES), may be empty. */
   fileMode?: string;
+  /**
+   * A skill of the server (mistral.ts) with its text as the dialog shows it.
+   * Where the server delivers skills, it stands in for `context` and `fileMode`.
+   */
+  skill?: {name: string; text: string};
   /** The result of a research on the web (Markdown with sources), may be empty. */
   research?: string;
   /** Screenshots pasted or taken in the dialog; each goes along as an image after its name. */
@@ -415,6 +429,7 @@ const SCOPE_INTRO: Record<Exclude<Scope, 'none'>, string> = {
 export function composeMessage(parts: RequestParts): string {
   const blocks = [parts.instruction.trim()];
   if (parts.formatting?.trim()) blocks.push(`Formatierungswünsche:\n${parts.formatting.trim()}`);
+  if (parts.skill?.text.trim()) blocks.push(`Skill „${parts.skill.name}“ (Anweisungen für diese Aufgabe):\n${parts.skill.text.trim()}`);
   if (parts.context?.trim()) blocks.push(`Kontext zur Art des Dokuments:\n${parts.context.trim()}`);
   if (parts.scope === 'none') {
     blocks.push('Es geht kein Ausschnitt mit; der Vorschlag wird an der Schreibmarke eingefügt.');
@@ -424,6 +439,13 @@ export function composeMessage(parts: RequestParts): string {
   if (parts.fileMode?.trim()) blocks.push(`Vorgabe für die mitgesendeten Dateien:\n${parts.fileMode.trim()}`);
   for (const file of parts.files ?? []) {
     blocks.push(`Mitgesendete Datei „${file.name}“:\n<datei name="${file.name.replace(/"/g, "'")}">\n${file.text}\n</datei>`);
+  }
+  if (parts.folderImages?.length) {
+    blocks.push(
+      `Mitgesendete Bilder aus dem Ordner bilder/ neben dem Dokument (die Bilder nach ihrem Namen oben). Sie liegen im Space; wo eines in das Ergebnis gehört, binde es mit image("bilder/…") unter genau diesem Namen ein:\n${parts.folderImages
+        .map((image) => `- ${image.name}`)
+        .join('\n')}`,
+    );
   }
   if (parts.screenshots?.length) {
     blocks.push(
@@ -460,6 +482,10 @@ export function messageContent(parts: RequestParts): string | MessageChunk[] {
       type: 'image_url' as const,
       imageUrl: `data:${image.mediaType};base64,${image.data}`,
     })),
+    ...(parts.folderImages ?? []).flatMap((image): MessageChunk[] => [
+      {type: 'text', text: `${image.name}:`},
+      {type: 'image_url', imageUrl: `data:${image.mediaType};base64,${image.data}`},
+    ]),
     ...(parts.screenshots ?? []).flatMap((shot): MessageChunk[] => [
       {type: 'text', text: `${shot.image.name}:`},
       {type: 'image_url', imageUrl: `data:${shot.image.mediaType};base64,${shot.image.data}`},
@@ -549,6 +575,13 @@ export function estimateTokens(characters: number): number {
 export const LARGE_REQUEST = 60_000;
 
 /**
+ * Mistral takes this many images in one request ("The maximum number images
+ * per request via API is 8", https://docs.mistral.ai/capabilities/vision/);
+ * above it the dialog warns.
+ */
+export const MAX_IMAGES = 8;
+
+/**
  * Things worth a second look before sending. No hints on contact data: the
  * editor is for trained staff and documents meant for publication, where
  * e-mail addresses and phone numbers are intended.
@@ -558,8 +591,15 @@ export function findHints(parts: RequestParts, size: number, documentService = f
   if (size > LARGE_REQUEST) {
     hints.push(`Sehr großer Umfang: ${size.toLocaleString('de-DE')} Zeichen Text. Reicht ein kleinerer Ausschnitt?`);
   }
-  if (parts.images.length) {
-    hints.push(`${parts.images.length === 1 ? 'Ein Bild geht' : `${parts.images.length} Bilder gehen`} mit: ${parts.images.map((image) => image.name).join(', ')}`);
+  const images = [...parts.images, ...(parts.folderImages ?? [])];
+  if (images.length) {
+    hints.push(`${images.length === 1 ? 'Ein Bild geht' : `${images.length} Bilder gehen`} mit: ${images.map((image) => image.name).join(', ')}`);
+  }
+  const pictures = images.length + (parts.screenshots?.length ?? 0);
+  if (pictures > MAX_IMAGES) {
+    hints.push(
+      `Zu viele Bilder: ${pictures} gehen mit (Screenshots mitgezählt), Mistral nimmt höchstens ${MAX_IMAGES} je Anfrage an. Bitte Bilder abwählen, sonst lehnt der Dienst die Anfrage ab.`,
+    );
   }
   if (parts.screenshots?.length) {
     hints.push(

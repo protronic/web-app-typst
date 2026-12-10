@@ -32,6 +32,43 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
   eingefügt; Bilder aus der Zwischenablage heißen
   `bildschirmfoto-JJJJ-MM-TT-HHMM.png`. Neue Dateien erscheinen ohne Neuladen
   (Änderungsmeldungen von OpenCloud, Wechsel ins Fenster, sonst alle 30 s).
+- „Aus OpenCloud holen …“ im Kopf der Bilderleiste öffnet den Dateidialog von
+  OpenCloud und kopiert das gewählte Bild (PNG, JPEG, GIF, WebP) nach `bilder/`;
+  das Original bleibt, wo es ist. Der Name wird wie beim Hochladen bereinigt
+  (Leerzeichen und Sonderzeichen werden zu `-`, Umlaute bleiben) und bei Bedarf
+  nummeriert (`foto-2.jpg`), ein großes Foto bekommt gleich seine verkleinerte
+  Kopie. Das Bild erscheint in der Leiste und wird nicht von selbst eingefügt.
+  Liegt die Datei schon in diesem `bilder/`, wird nichts kopiert; das und Fehler
+  beim Lesen oder Hochladen meldet ein Hinweis in der Leiste. Den Knopf gibt es
+  nur mit Schreibrecht und innerhalb von OpenCloud.
+- „Umbenennen …“ im Menü eines Bildes der Leiste gibt der Datei einen neuen
+  Namen. Der Dialog nimmt den Namen ohne Endung; die Endung bleibt, der Name
+  wird wie beim Hochladen bereinigt, ein in `bilder/` schon vergebener Name wird
+  abgelehnt. Die verkleinerte Kopie `<name>-klein.jpg` wird mit verschoben
+  (WebDAV `MOVE` ohne Überschreiben); scheitert das, bekommt das Bild seinen
+  alten Namen zurück und das Dokument bleibt unverändert. Danach werden alle
+  Verweise `"bilder/<alt>"` im geöffneten Dokument in einem Schritt ersetzt, den
+  Strg+Z zurücknimmt (die Datei behält dabei den neuen Namen). Andere
+  `.typ`-Dateien im selben Ordner bleiben unverändert; der Dialog weist darauf
+  hin. Ohne Schreibrecht gibt es die Aktion nicht. HEIC-Fotos lassen sich hier
+  nicht umbenennen.
+- „Namen vorschlagen …“ im Kopf der Bilderleiste ersetzt kryptische Bildnamen
+  wie `IMG_20261201_0941.jpg` durch sprechende wie `klemmleiste-x1.jpg`
+  (`src/imageNames.ts`). Den Knopf gibt es nur, wenn der Server die Dienste
+  `ocr` und `chat` meldet und Schreibrecht besteht. Der Dialog listet die
+  Bilder der Leiste (PNG, JPEG, GIF, WebP); vorgewählt sind Namen von Kameras,
+  Messengern und Bildschirmfoto-Werkzeugen sowie reine Ziffern. Erst
+  „Vorschlagen“ sendet etwas: Je gewähltem Bild liest der Dokumentendienst den
+  Text (`POST <aiUrl>/mistral/v1/ocr`, bei großen Fotos die verkleinerte Kopie),
+  danach macht eine einzige Chat-Anfrage aus altem Namen, gelesenem Text und
+  dem Titel des Schritts (ersatzweise der Überschrift), in dem das Bild steht,
+  kurze Namen in Kleinbuchstaben mit Bindestrichen. Die Bilder selbst gehen
+  nicht an das Chat-Modell. Ein Bild ohne lesbaren Text, das im Dokument nicht
+  verwendet wird, bekommt keinen Vorschlag; ein schon vergebener Name bekommt
+  eine Nummer. Der Dialog zeigt alt und neu nebeneinander, jeder Vorschlag ist
+  änderbar und abwählbar; „Übernehmen“ benennt über „Umbenennen“ um (Datei,
+  verkleinerte Kopie, Verweise; je Bild ein Schritt für Strg+Z). Ein Fehler
+  eines Dienstes zeigt einen Hinweis im Dialog und ändert nichts.
 - Große Fotos (JPEG über 1 MB, lange Seite über 2000 Pixel) werden als
   verkleinerte Kopie `<name>-klein.jpg` eingefügt, die beim ersten Einfügen in
   `bilder/` entsteht; das Original bleibt unverändert, die Leiste zeigt nur das
@@ -85,9 +122,66 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
     sie fehlen. Eine Präsentation braucht beide.
   - Bindet das Dokument die Präsentationsvorlage ein, stehen im Menü
     „Baustein“ zuerst die Folienarten (Folie, Abschnittsfolie, Text neben
-    Foto, Foto im Vollbild, Abschlussfolie), und die Kurzhilfe erklärt sie.
-    Bei den beiden Foto-Folien ist der Dateiname markiert; dort den Namen
-    eines Bildes aus `bilder/` eintragen.
+    Foto, Foto im Vollbild, Video, Abschlussfolie), und die Kurzhilfe
+    erklärt sie. Bei den Foto- und Video-Folien ist der Dateiname markiert;
+    dort den Namen einer Datei aus `bilder/` eintragen.
+  - Videos (MP4, auch M4V und WebM) gehören wie Fotos nach `bilder/`:
+    - In die Bilderleiste oder den Quelltext ziehen oder über „Aus OpenCloud
+      holen …“ kopieren. Der Editor legt dabei ein Vorschaubild
+      `<name>-vorschau.jpg` an (das Bild nach einer Sekunde) und fügt
+      `#videofolie("bilder/x.mp4", vorschau: image("bilder/x-vorschau.jpg"))[Folientitel]`
+      ein. Ein Klick auf ein Video der Leiste bietet „Als Videofolie“ und
+      „Nur das Video“ (`#video(…)`, z. B. in einer anderen Folie) an.
+    - In der Leiste trägt das Video das Vorschaubild mit Abspielzeichen;
+      das Vorschaubild selbst steht nicht extra da und wird beim Umbenennen
+      mit umbenannt.
+    - Typst spielt keine Videos ab: Vorschau und PDF zeigen das Vorschaubild
+      mit Abspielzeichen. Beim Vorführen liegt das Video genau darüber und
+      läuft los, sobald die Folie erscheint.
+    - Ein Video gibt es nur in Präsentationen; in anderen Dokumenten nimmt
+      der Editor keines an. Die Datei lädt beim Start der Vorführung ganz in
+      den Browser; große Videos brauchen dafür einen Moment.
+    - Das Format muss der Browser abspielen können. H.264 in MP4 spielt
+      jeder Browser ab; ein Video, das er nicht lesen kann (etwa H.265),
+      bekommt kein Vorschaubild.
+    - Einstellungen je Video: `autostart: false` (erst auf Klick oder K),
+      `schleife: true`, `stumm: true`, `format: 4 / 3` (ohne Vorschaubild).
+      `#video` nimmt dazu `breite` und `hoehe`.
+  - Hervorhebungen im Design der Vorlage (die Kurzhilfe zeigt sie):
+    `#betont[…]` (Akzentfarbe, fett), `#markiert[…]` (Textmarker),
+    `#status("offen")` (Etikett: offen rot, läuft orange, erledigt grün),
+    `#kernaussage[…]` (Kasten mit Akzentbalken), `#kennzahlen(([96 %],
+    [Ausbeute]), …)` (große Zahlen) und `#show: zahlen-und-status` (färbt
+    Zahlen mit Einheit und die Wörter „offen“ und „erledigt“ von selbst).
+    Die Fußzeile trägt neben der Foliennummer einen kleinen
+    Fortschrittsbalken.
+  - „Vorführen“ in der Werkzeugleiste (nur bei Dokumenten mit der
+    Präsentationsvorlage, auch im Lesemodus und bei schreibgeschützten
+    Dateien) zeigt die Folien im Vollbild, eine Folie pro Bildschirm auf
+    schwarzem Grund, im Seitenverhältnis der Folie. Gezeigt wird das schon
+    kompilierte Dokument der Vorschau, beginnend mit der Folie, die dort
+    gerade zu sehen ist. Verweigert der Browser das Vollbild, liegt die
+    Vorführung über dem ganzen Fenster.
+    - Weiter: Pfeil rechts, Pfeil runter, Leertaste, Bild runter, Klick oder
+      Wischen nach links. Zurück: Pfeil links, Pfeil hoch, Bild hoch oder
+      Wischen nach rechts. Pos1 und Ende springen zur ersten und letzten
+      Folie, Zahl + Enter zur Folie mit dieser Nummer.
+    - `B` oder `.` schaltet den Bildschirm schwarz; dieselbe Taste oder eine
+      Taste zum Blättern holt die Folie zurück (ohne weiterzublättern).
+    - Videos: `K`, ein Klick auf das Video oder der Videoknopf der
+      Steuerleiste hält es an und lässt es weiterlaufen. Beim Verlassen der
+      Folie und bei schwarzem Bildschirm hält es an; wer zur Folie
+      zurückkehrt, sieht es wieder von vorn.
+      Escape beendet. Die üblichen Presenter-Fernbedienungen senden genau
+      diese Tasten.
+    - Folienzähler („3 / 7“) und Steuerleiste (zurück, weiter, Video,
+      schwarz, beenden) erscheinen nur, solange sich der Zeiger bewegt.
+    - „Öffnen mit“ → „Präsentation vorführen“ in OpenCloud öffnet das Dokument
+      im Lesemodus mit dem Knopf „Vorführung starten“ (Vollbild verlangt einen
+      Klick). Ein Dokument ohne die Präsentationsvorlage bekommt einen Hinweis
+      und die normale Leseansicht.
+    - Nicht enthalten: Referentenansicht mit Notizen und schrittweises
+      Aufdecken.
 - Typst-Pakete aus [Typst Universe](https://typst.app/universe)
   (`#import "@preview/cetz:0.3.4"`): Der Editor sucht vor dem Kompilieren die
   Paket-Importe im Dokument, in den eingebundenen Dateien und in den Paketen
@@ -169,8 +263,9 @@ erste Modell des Servers ist vorgewählt, die Wahl merkt sich der Browser. Ein
 gemerktes Modell, das der Server nicht mehr anbietet, weicht seinem ersten.
 Die Anfrage nennt das gewählte Modell (`model`); der Server nimmt es nur aus
 seiner Liste und setzt den Denkaufwand selbst. Mit nur einem Modell gibt es
-kein Feld. Im Internet recherchiert immer das Suchmodell des Servers (siehe
-unten), denn nicht jedes Modell kann suchen (GLM-5.4 nicht).
+kein Feld. Die Recherche im Internet hängt nicht am gewählten Modell: Sie nutzt
+die eigene Suche des Servers, ohne Modell, und auf einem älteren Server dessen
+Suchmodell (siehe unten), denn nicht jedes Modell kann suchen (GLM-5.4 nicht).
 
 **Einschalten und abschalten.** Der Assistent ist aus, solange `apps.yaml`
 die Adresse des Dienstes nicht nennt:
@@ -207,6 +302,27 @@ Angabe. Die Gepflogenheiten dieser Dokumentart gehen als „Kontext zur Art des
 Dokuments“ mit; der Text steht im Prüfdialog und ist dort änderbar. Die Wahl
 merkt sich der Browser (`localStorage`). Die Texte stehen in
 `DOCUMENT_CONTEXTS` (`src/assistant.ts`).
+
+**Skills vom Server.** Bietet der Server Skills an (Dienst `skills` in
+`GET <aiUrl>/mistral/v1/services`; in opencloud-compose die Dateien
+`config/skills/<name>/SKILL.md`), steht in der Seitenleiste und im Prüfdialog
+statt „Dokumentart“ die Auswahl „Skill“: Anweisungen für wiederkehrende
+Aufgaben, mit Name und Beschreibung vom Server, oder „Ohne Skill“. Die Liste
+(`GET …/v1/skills`, ohne Texte) holt der Editor beim Öffnen des Assistenten,
+den Text eines Skills (`GET …/v1/skills/<name>`) erst bei dessen Auswahl,
+beides mit dem Token von OpenCloud. Der Text steht im Prüfdialog, ist dort
+änderbar und geht als eigener Absatz „Skill „…“ (Anweisungen für diese
+Aufgabe)“ mit; der Server selbst setzt nichts in die Anfrage. Die Wahl merkt
+sich der Browser (`localStorage`); die Auswahl im Prüfdialog gilt nur für
+diese Anfrage. Mit Skills entfallen die festen Texte für „Dokumentart“ und
+„Umgang mit den Dateien“: Es geht genau ein Skill mit, eine Dokumentart oder
+ein Umgang mit Dateien. „Datei nach Typst umwandeln …“ beginnt ohne gewählten
+Skill mit `dateien-formatierung-erhalten`, wenn der Server ihn anbietet.
+Bietet der Server keine Skills an (ältere Server) oder ist die Liste leer,
+bleibt alles bei den festen Texten. Schlägt der Abruf der Liste fehl, sagt
+die Seitenleiste das, und es gelten ebenfalls die festen Texte; lässt sich
+der Text eines Skills nicht laden, sagt der Prüfdialog das, und die Anfrage
+geht ohne ihn.
 
 **Dateien aus OpenCloud als Kontext.** Im Dialog „Anfrage prüfen“ öffnet
 „Datei aus OpenCloud hinzufügen …“ den Dateidialog von OpenCloud (derselbe
@@ -256,18 +372,33 @@ beim Klick hinaus, also vor „Senden“, genau einmal und steht im Protokoll de
 Sitzung (`src/documentService.ts`).
 
 **Im Internet recherchieren (Recherche als Kontext).** Bietet der Server den
-Dienst `web_search` an, hat der Abschnitt „Kontext und Formatierung“ des
+Dienst `search` (seine eigene Suche) oder `web_search` (Mistrals Websuche) an,
+hat der Abschnitt „Kontext und Formatierung“ des
 Prüfdialogs neben „Datei“ (Dateien aus OpenCloud, wie oben), „Screenshot“
 und „Formatierung“ (siehe unten) den Tab „Web“, ähnlich wie „Text auslesen“ bei Dateien: ein Feld für die
 Suchanfrage und den Knopf „Recherchieren“. Der Dialog beginnt bei „Datei“,
 die Schnellaktion „Im Internet recherchieren …“ bei „Web“; die Tabs nennen,
 was mitgeht („Datei (2)“, „Web (Ergebnis)“), und beides kann zusammen
 mitgehen. Der Knopf schickt nur die
-Suchanfrage sofort an Mistral, nicht erst mit „Senden“; Ausschnitt, Dateien
-und Anweisung gehen nicht zur Recherche. Es recherchiert das Suchmodell des
-Servers (`LLM_MISTRAL_SEARCH_MODEL`, Vorgabe `mistral-large-latest`), gleich
-welches Modell gewählt ist; der Abschnitt nennt es. Während der Recherche
-zeigt der Dialog, wonach gesucht wird, „Abbrechen“ verwirft das Teilergebnis.
+Suchanfrage sofort los, nicht erst mit „Senden“; Ausschnitt, Dateien
+und Anweisung gehen nicht zur Recherche. Wohin, richtet sich nach dem Server
+(`GET <aiUrl>/mistral/v1/services`):
+
+- Mit `search` geht die Suchanfrage (höchstens 400 Zeichen) an die eigene
+  Suche des Servers (SearXNG, opencloud-compose: `ai/websearch.yml`). Kein
+  Modell ist beteiligt: Der Dienst liefert höchstens fünf Treffer, und der
+  Editor setzt sie als Liste in den Dialog, je Treffer Titel und Adresse als
+  Link und dahinter der Ausschnitt. Das gilt auch, wenn der Server daneben
+  `web_search` anbietet.
+- Ohne `search`, aber mit `web_search` (älterer Server) recherchiert wie
+  bisher das Suchmodell des Servers über Mistrals Conversations-API
+  (`LLM_MISTRAL_SEARCH_MODEL`, Vorgabe `mistral-large-latest`), gleich welches
+  Modell gewählt ist; der Abschnitt nennt es, und Mistral berechnet die Suchen
+  zusätzlich. Das Ergebnis ist hier eine Zusammenfassung des Suchmodells.
+
+Der Abschnitt sagt, wohin die Suchanfrage geht. Während der Recherche
+zeigt der Dialog, wonach gesucht wird; „Abbrechen“ neben dem Knopf und das
+Schließen des Dialogs beenden die laufende Suche und verwerfen ihr Ergebnis.
 Das Ergebnis kommt als Markdown mit den Quellen als Links in den Dialog
 (Quellen, die der Text nicht verlinkt, als Liste darunter), ist änderbar und
 geht angekreuzt mit „Senden“ als Block `<recherche>` an das gewählte Modell,
@@ -275,9 +406,14 @@ z. B. GLM-5.4. Die Systemvorgabe verlangt für Angaben daraus Belege im
 Vorschlag als Fußnote mit dem Link aus der Recherche; unter der Antwort stehen
 die Quellen der mitgesendeten Recherche. Die Schnellaktion „Im Internet
 recherchieren …“ öffnet den Dialog mit dem Text des Eingabefelds als
-Suchanfrage. Mistral berechnet die Suchen zusätzlich.
+Suchanfrage. Lehnt die eigene Suche ab oder ist sie nicht erreichbar (Grenze
+erreicht, Status 429 mit Wartezeit; Status 502 oder 504), steht das im Dialog;
+ohne Treffer ebenso.
 
-**Bilder aus der Recherche.** Wie „Bilder nach bilder/ legen“ bei einer
+**Bilder aus der Recherche.** Nur auf dem alten Weg über Mistrals Websuche:
+Die Treffer der eigenen Suche nennen keine Bilder, der Knopf erscheint dort
+nur, wenn jemand selbst ein `![…](https://…)` in das Ergebnis schreibt. Ob die
+Vorschaubilder der Treffer dazukommen sollen, ist offen (Issue #48). Wie „Bilder nach bilder/ legen“ bei einer
 ausgelesenen Datei: Die Vorgabe der Recherche bittet um höchstens drei
 passende Bilder aus den Quellen als `![Beschreibung](https://…)`. Nennt das
 Ergebnis solche Bilder und bietet der Server den Dienst `web_images` an, legt
@@ -294,6 +430,21 @@ Dialog zeigt jedes geholte Bild klein und nennt den Grund, wenn eines nicht
 übernommen wurde; es bleibt dann als Adresse im Ergebnis, und das Modell
 setzt dafür einen Platzhalter. Jeder Abruf steht im Protokoll. Die
 Nutzungsrechte eines Bildes aus dem Internet sind bei der Quelle zu prüfen.
+
+**Weitere Bilder aus `bilder/`.** Der Prüfdialog bietet neben den Bildern, die
+der Ausschnitt nennt (vorgewählt), die übrigen Rasterbilder der Bilderleiste
+an (PNG, JPEG, GIF, WebP), mit Vorschaubild und Namen und zunächst nicht
+angekreuzt; ohne solche Bilder fehlt die Auswahl. Ein angekreuztes Bild wird
+erst dann gelesen, verkleinert wie die anderen und geht hinter seinem Namen
+(`bilder/foto.jpg:`) als `image_url` mit. Gibt es zu einem Foto die kleine
+Kopie (`foto-klein.jpg`), geht sie mit, unter ihrem Namen. Die Nachricht nennt
+die Namen und sagt dem Modell, dass die Bilder im Space liegen und mit
+`image("bilder/…")` eingebunden werden können. Anzahl und Größe stehen wie
+bei allen Anhängen beim Umfang. Mistral nimmt höchstens 8 Bilder je Anfrage
+an („The maximum number images per request via API is 8“,
+<https://docs.mistral.ai/capabilities/vision/>, `MAX_IMAGES` in
+`src/assistant.ts`); gehen mehr mit (Screenshots mitgezählt), erscheint ein
+Hinweis. Gesendet wird trotzdem genau, was der Dialog zeigt.
 
 **Screenshots als Kontext.** Der Tab „Screenshot“ nimmt Bilder auf, die nicht
 in OpenCloud liegen: Strg+V irgendwo im Prüfdialog fügt ein Bild aus der
@@ -320,28 +471,36 @@ herausnehmen. Die Wünsche gehen als Block „Formatierungswünsche“ mit und
 gelten laut Systemvorgabe wie die Anweisung; jeder neue Dialog beginnt ohne
 sie, „Nachbessern“ behält sie.
 
-Die Recherche geht an `POST <aiUrl>/mistral/v1/conversations`
+Die Recherche geht an `POST <aiUrl>/mistral/v1/search` mit
+`{"query": "…"}` und dem Token von OpenCloud; die Antwort ist
+`{"results": [{"title", "url", "snippet"}]}`. Auf einem Server ohne `search`
+geht sie an `POST <aiUrl>/mistral/v1/conversations`
 (Conversations-API mit dem Werkzeug `web_search`, Funktion
 `betaConversationsStartStream` des SDK) mit einer eigenen Vorgabe
-(`RESEARCH_PROMPT`: Deutsch, Markdown, jede Angabe mit Quelle). Sie steht wie
-„Text auslesen“ im Protokoll der Sitzung. `mistral-services` setzt Modell,
-Werkzeuge und Denkstufe selbst und lässt bei Mistral nichts speichern
-(`store: false`; `src/webSearch.ts`).
+(`RESEARCH_PROMPT`: Deutsch, Markdown, jede Angabe mit Quelle);
+`mistral-services` setzt dort Modell, Werkzeuge und Denkstufe selbst und lässt
+bei Mistral nichts speichern (`store: false`). Beides steht wie
+„Text auslesen“ im Protokoll der Sitzung (`src/webSearch.ts`). Der Rückfall
+hält den Code des SDK für die Conversations-API im Bundle; er kann entfallen,
+sobald kein Server ohne `search` mehr läuft.
 
 **Datenfluss.**
 
 1. Beim Öffnen des Editors fragt er einmal `GET <aiUrl>/mistral/v1/services`,
-   welche Dienste der Server anbietet (`chat`, `ocr`, `web_search`,
-   `web_images`) und
+   welche Dienste der Server anbietet (`chat`, `ocr`, `search`, `web_search`,
+   `web_images`, `skills`) und
    welche Modelle (`model`, `models`, `search_model`). Das ist der einzige
    Abruf ohne Klick; er enthält nichts
-   aus dem Dokument.
+   aus dem Dokument. Bietet der Server Skills an, holt das Öffnen des
+   Assistenten ihre Liste und die Auswahl eines Skills dessen Text; auch
+   diese Abrufe enthalten nichts aus dem Dokument.
 2. Jede Aktion öffnet zuerst den Dialog „Anfrage prüfen“. Er zeigt, wohin die
    Daten gehen (Mistral, EU, mit dem Namen des Modells), die Anweisung, die
    Dokumentart mit ihrem Kontext und den Ausschnitt des Dokuments (alle
    änderbar; Auswahl, Abschnitt, ganzes Dokument oder nichts), die Meldungen
-   des Compilers und die Bilder des Ausschnitts (einzeln wählbar; Bilder
-   gehen nur angekreuzt mit), die im Dateidialog von OpenCloud gewählten
+   des Compilers, die Bilder des Ausschnitts (vorgewählt, einzeln abwählbar)
+   und unter „Weitere Bilder aus bilder/“ die übrigen Bilder des Ordners
+   (siehe unten; Bilder gehen nur angekreuzt mit), die im Dateidialog von OpenCloud gewählten
    Dateien, die feste Systemvorgabe, die Anfrage im Wortlaut, den Umfang und
    Hinweise auf mitgehende Bilder und Dateien und auf sehr große Anfragen.
    Kontaktdaten lösen keinen Hinweis aus: Der Editor ist für geschultes
@@ -389,11 +548,96 @@ Nachdenken des Modells mitzählt. Setzt der Server eine (`LLM_MISTRAL_MAX_TOKENS
 in opencloud-compose), nennt der Prüfdialog sie.
 
 Der Code liegt in `src/mistral.ts` (Adresse und Token, Client des SDK, Abruf
-der Dienste, Fehlermeldungen), `src/assistant.ts` (Systemvorgabe, Aktionen,
+der Dienste und der Skills, Fehlermeldungen), `src/assistant.ts` (Systemvorgabe, Aktionen,
 Dokumentarten, Aufbau der Anfrage, Senden), `src/AssistantPanel.vue`
 (Seitenleiste, Prüfdialog), `src/officeText.ts` (Text aus Word- und
 OpenDocument-Dateien), `src/documentService.ts` (Mistrals Dokumentendienst)
-und `src/webSearch.ts` (Recherche mit Mistrals Websuche).
+und `src/webSearch.ts` (Recherche mit der Suche des Servers oder Mistrals Websuche).
+
+## Gemeinsames Bearbeiten (Yjs)
+
+Die Route meldet den Editor beim AppWrapper für Yjs an
+(`AppWrapperRoute(App, {yjs: {makeAdapter}})`, `src/index.ts`). Der AppWrapper
+führt je Datei eine Yjs-Sitzung und reicht `ydoc`, `awareness` und `yjsStatus`
+an den Editor.
+
+- `src/yjs.ts`: Der Adapter legt den Typst-Quelltext in ein einziges `Y.Text`
+  (`typst-source`); ein Merker (`typst-state`) hält fest, dass der Text aus der
+  Datei gefüllt wurde, damit eine leere Datei nicht als ungefüllter Raum gilt.
+  CodeMirror ist über `y-codemirror.next` an Text und `awareness` gebunden:
+  Cursor und Auswahl der anderen erscheinen mit Namen. Rückgängig und
+  Wiederholen (Knöpfe, Tastatur) laufen über den Yjs-UndoManager und nehmen
+  nur die eigenen Eingaben zurück; ein übernommener Vorschlag des Assistenten
+  ist ein eigener Schritt.
+- Mit Sitzung meldet die Sitzung Inhalt und Dirty-Zustand an den AppWrapper;
+  der Editor sendet dann kein `update:currentContent`. Ohne `ydoc` (null)
+  arbeitet er wie bisher über `currentContent` und `update:currentContent`.
+- Ohne `yjsServerUrl` in der Konfiguration von OpenCloud Web (kein Yjs-Dienst)
+  läuft die Sitzung lokal (`useYjsSession`, web-pkg 8.3.0): Der AppWrapper
+  legt trotzdem ein `Y.Doc` und eine `Awareness` an und füllt das Dokument
+  sofort aus der Datei, es verbindet sich nur niemand. Dasselbe gilt für
+  öffentliche Links und Dateien im Tresor. Der Editor läuft in OpenCloud also
+  immer über das `Y.Doc`.
+- `yjs` und `y-protocols/awareness` stellt der Host bereit (`externalModules`
+  des Extension-SDK); sie werden nicht mitgebündelt, `y-codemirror.next`
+  benutzt dieselbe Instanz. Im Repository stehen sie nur als
+  Entwicklungsabhängigkeiten (Typen, Test-Harness).
+- Der Harness (`?yjs=1`, `test/harness/yjs-checks.mjs`) stellt die Sitzung
+  mit zwei verbundenen `Y.Doc` nach.
+
+### Voraussetzung auf dem Server
+
+Gemeinsam bearbeitet wird nur, wenn der Yjs-Dienst von OpenCloud läuft: In
+opencloud-compose muss `yjs/yjs.yml` in `COMPOSE_FILE` stehen (das setzt auch
+`yjsServerUrl` in der Konfiguration von OpenCloud Web). Im Editor ist nichts
+einzustellen. Ohne den Dienst arbeitet jeder für sich wie bisher.
+
+### Anzeige in der Leiste
+
+- Verbindung aus `yjsStatus`: „Verbunden“, „Verbindet …“ oder „Getrennt“, mit
+  Erklärung im Tooltip. Bei einer lokalen Sitzung (`local`: kein Yjs-Dienst,
+  öffentlicher Link, Tresor) und ohne Sitzung erscheint nichts, wie in den
+  Editoren von OpenCloud selbst.
+- Anwesende aus `awareness` (Feld `user`, das der Yjs-Dienst jedem Teilnehmer
+  aufprägt): ein Kreis je Person in ihrer Farbe (dieselbe wie ihr Cursor) mit
+  den Initialen, der Name im Tooltip, die eigene Person zuerst. Mehrere Fenster
+  derselben Person zählen einmal.
+- Verbindungsabbruch oder nicht erreichbarer Dienst: Die Anzeige steht auf
+  „Getrennt“, der Editor bleibt benutzbar und speichert wie gewohnt über den
+  AppWrapper; die anderen sehen die Änderungen dann nicht sofort.
+
+### Lesemodus und schreibgeschützte Dateien
+
+- Im Lesemodus und bei schreibgeschützten Dateien wird kein eigener Cursor
+  gemeldet, ein vorher gemeldeter wird zurückgezogen; Änderungen und Cursor der
+  anderen kommen weiter an (`setSilent` in `src/yjs.ts`).
+- Eine schreibgeschützte Instanz liest nur mit: CodeMirror ist schreibgeschützt,
+  und ein Filter lässt nur Änderungen durch, die aus dem gemeinsamen Dokument
+  kommen. Das gilt auch, wenn die Sitzung das Schreibrecht nachträglich nimmt
+  (der AppWrapper sperrt den Editor, bis neu geladen wird).
+- Nachgeladene Dateien des Projekts (`#import`, Bilder, Daten, Schriften)
+  laufen nicht über Yjs: Sie werden wie bisher aus dem Space gelesen
+  (`src/projectFiles.ts`).
+
+### Wiki-Navigation
+
+Der AppWrapper von OpenCloud (web-pkg 8.3.0) zeigt beim Wechsel der Route
+seinen Ladebildschirm, baut die Sitzung für die neue Datei neu auf (neues
+`Y.Doc`, neue `Awareness`; die alten werden zerstört) und hängt danach einen
+neuen Editor ein. Der Editor verträgt außerdem den Wechsel bei laufender
+Instanz: Die alte Bindung endet (Cursor zurückgezogen, Undo-Verlauf verworfen),
+CodeMirror bekommt einen neuen Zustand aus dem neuen `Y.Doc`, und die Liste der
+Anwesenden folgt der neuen `Awareness`. Der Harness prüft beide Wege.
+
+### Öffentliche Links
+
+Für Besucher eines öffentlichen Links läuft die Sitzung immer lokal
+(`useYjsSession`: Der Yjs-Dienst prüft Benutzer-Tokens und kennt keine
+Link-Tokens). Sie sehen den Stand der Datei beim Öffnen, keine Live-Änderungen
+und keine Anwesenden; mit Schreibrecht speichern sie wie ohne Yjs-Dienst.
+Was sie speichern, erreicht eine laufende Sitzung der angemeldeten Benutzer als
+Änderung von außen, die der AppWrapper behandelt (übernehmen oder Konflikt
+melden).
 
 ## Entwicklung
 
@@ -420,8 +664,11 @@ im Quelltext markiert und wieder aufgeräumt werden.
 Zur Bilderleiste prüft er gegen den nachgebildeten Space: Auflisten von
 `bilder/`, Vorschaubilder, Einfügen per Klick (Menü: Schritt mit Foto oder
 nur das Bild), die Meldung bei gelöschten
-Bildern, Einfügen aus der Zwischenablage (mit Anlegen des Ordners) und das
-Ablegen eines großen Fotos mit verkleinerter Kopie.
+Bildern, Einfügen aus der Zwischenablage (mit Anlegen des Ordners), das
+Ablegen eines großen Fotos mit verkleinerter Kopie und „Aus OpenCloud holen …“
+mit nachgebildetem Dateidialog (bereinigter Name, Nummer bei gleichem Namen,
+kleine Kopie, keine Kopie aus dem eigenen `bilder/`, Hinweise bei Fehlern, kein
+Knopf ohne Schreibrecht).
 
 Zu den Arbeitsanweisungen prüft er: Bausteine aus dem Einfügen-Menü (mit
 Import der Vorlage und Anlegen der fehlenden Vorlage im Space), die Kurzhilfe,
@@ -432,7 +679,23 @@ im Dokument ankommt.
 Zu den Präsentationen prüft er: „Neu aus Vorlage“ mit der Art „Präsentation“
 (kein Feld für die Dokument-Nr., Vorlage im Space angelegt, Deckblatt und eine
 Inhaltsfolie im Format 16:9), die Folienarten im Einfügen-Menü (je Baustein
-eine Folie) und die Kurzhilfe.
+eine Folie) und die Kurzhilfe. Dazu ein Video, das auf den Quelltext gezogen
+wird: Datei unverändert und Vorschaubild in `bilder/`, eingefügte Videofolie
+ohne Fehler, Kachel mit Abspielzeichen ohne eigene Kachel für das
+Vorschaubild, „Nur das Video“.
+
+Die Vorführung prüft `run-examples.mjs` mit `examples/praesentation/`: Start
+bei der sichtbaren Folie, alle Tasten (auch Pos1, Ende, Zahl + Enter), Klick,
+Wischen, Zähler, Schwarzschaltung, Steuerleiste nur bei Mausbewegung, die
+Folie füllt Fenster in 16:10 und 4:3 im eigenen Seitenverhältnis, Escape
+beendet; dazu die Überlagerung ohne Vollbild bei einer schreibgeschützten
+Datei, der Einstieg „Präsentation vorführen“ und dass es den Knopf bei den
+anderen Beispielen nicht gibt. Folie 6 des Beispiels hat ein Video
+(`bilder/06-nahaufnahme.mp4`, VP9, weil Chromium in Playwright kein H.264
+abspielt): Es liegt genau über dem Vorschaubild, läuft beim Erscheinen der
+Folie, `K`, Klick und der Knopf der Steuerleiste halten es an und lassen es
+weiterlaufen, Schwarzschaltung und Folienwechsel halten es an, zurück auf der
+Folie läuft es von vorn.
 
 Zu den eigenen Vorlagen prüft er: Ohne `/vorlagen/muster/` bietet der Dialog
 genau die drei mitgelieferten Arten ohne Gruppen an; mit Musterdokumenten
@@ -461,7 +724,10 @@ Verwerfen; Abbrechen während der Antwort (der Server sieht die getrennte
 Verbindung); Warnung und „Nachbessern“ bei einem Vorschlag, der nicht
 kompiliert; die Meldungen zu 401, 422, 400, 429 und 503; abgeschnittene und
 unerwartet beendete Antworten; „Fehler beheben“ mit abwählbaren
-Compiler-Meldungen; Bilder nur angekreuzt; Dateien aus dem (nachgebildeten)
+Compiler-Meldungen; Bilder nur angekreuzt (die des Ausschnitts vorgewählt
+und abwählbar, weitere aus `bilder/` wählbar und mit Namen im Request, die
+kleine Kopie statt des Fotos, Hinweis ab neun Bildern, ohne Bilder in
+`bilder/` keine Auswahl); Dateien aus dem (nachgebildeten)
 Dateidialog von OpenCloud als Text, Bild und PDF, abwählbar und im Request
 wie im Dialog gezeigt; eine Word-Datei mit ihrem Text und die Dokumentart mit
 änderbarem Kontext; der Umgang mit den Dateien (Vorgabe in der Anfrage,
@@ -472,8 +738,13 @@ und mit Token; danach geht der Text mit statt der Datei; Bilder nach
 Recherche (Tabs „Datei“ und „Web“, nichts vor dem Klick, nur die Suchanfrage geht hin, Suchbegriff
 während der Recherche, Ergebnis als Markdown mit Quellen, bearbeitet und
 angekreuzt als `<recherche>` im Chat, abgewählt nicht, Abbrechen, Fehlermeldung
-im Dialog, Quellen unter der Antwort, ohne den Dienst `web_search` kein
-Abschnitt und keine Schnellaktion; Bilder des Ergebnisses erst beim Klick über
+im Dialog, Quellen unter der Antwort, ohne die Dienste `search` und `web_search` kein
+Abschnitt und keine Schnellaktion; gegen einen Server mit `search` die eigene
+Suche: nur `{"query"}` an `/v1/search`, kein Aufruf der Conversations-API,
+Treffer als Markdown und als `<recherche>` im Chat, Quellen als Links unter
+der Antwort, Abbrechen neben dem Knopf und über den Dialog, Meldungen bei
+429, 502 und 504, zu lange Suchanfrage, keine Treffer, Server nur mit
+`search`; gegen den älteren Server der Rückfall auf `web_search`; Bilder des Ergebnisses erst beim Klick über
 den Server geholt, nach `bilder/` gelegt und im Ergebnis umbenannt, ein
 fehlendes mit Grund und als Adresse belassen); Screenshots (Strg+V im Dialog,
 Text mit Bild in einem Textfeld bleibt Text, Ziehen, Aufnahme des Bildschirms
@@ -486,7 +757,19 @@ Protokoll, die gemerkte Dokumentart und kein Assistent ohne den Dienst
 `chat`; die Modellauswahl (kein Feld ohne Liste, das erste Modell vorgewählt,
 das gewählte im Chat, die Recherche ohne Modellwahl, gemerkt, Rückfall bei
 einem nicht mehr angebotenen Modell, das Suchmodell im Abschnitt der
-Recherche). Zu „Neu aus Vorlage“ mit einer Datei prüft er: Die Zeile gibt es nur
+Recherche); die Skills (Liste erst beim Öffnen des Assistenten und mit Token,
+Text erst bei der Auswahl und nur einmal, Skill statt Dokumentart und Umgang
+mit den Dateien, Text im Dialog und als Absatz der Anfrage, geändert gesendet,
+gemerkt, „Ohne Skill“, Vorgabe bei „Datei nach Typst umwandeln …“, Hinweis
+ohne Blockade bei einem Fehler des Texts und der Liste, ohne den Dienst
+`skills` kein Abruf und die festen Texte wie bisher). Zu „Namen vorschlagen …“ (`checkImageNames`) prüft er: keine Aktion
+ohne `ocr`, ohne `chat` und ohne Schreibrecht; Vorauswahl der kryptischen
+Namen; nichts gesendet vor dem Klick; ein Aufruf des Dokumentendienstes je Bild
+und eine Chat-Anfrage ohne Bilddaten; kein Vorschlag für ein Bild ohne Text;
+ein geänderter Vorschlag wird übernommen, Datei und Verweis heißen neu, ein
+abgewählter bleibt; Fehler von Dokumentendienst und Chat und eine Antwort ohne
+Namensliste zeigen einen Hinweis und ändern nichts; Schließen trennt die
+laufende Anfrage. Zu „Neu aus Vorlage“ mit einer Datei prüft er: Die Zeile gibt es nur
 mit Assistent, die Datei lässt sich wählen und entfernen, und nach dem Anlegen
 steht der Prüfdialog mit der Aktion „Datei in dieses Dokument übertragen“, dem
 ganzen neuen Dokument und der Datei, ohne zweiten Dateidialog und ohne

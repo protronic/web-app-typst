@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Tinymist im Web Worker (Versuch)</title>
+  </head>
+  <body>
+    <!-- Experiment for docs/sprachserver.md, served by run-sprachserver.mjs. -->
+    <script type="module">
+      const worker = new Worker('/sprachserver.worker.js', {type: 'module'});
+      const waiting = new Map();
+      const notifications = [];
+      let nextId = 1;
+      let ready;
+      const started = new Promise((resolve, reject) => (ready = {resolve, reject}));
+
+      worker.onmessage = ({data}) => {
+        if (data.type === 'ready') return ready.resolve(data);
+        if (data.type === 'error') return ready.reject(new Error(data.detail));
+        const msg = data.message;
+        if (msg.id !== undefined && msg.method === undefined) {
+          const entry = waiting.get(msg.id);
+          waiting.delete(msg.id);
+          if (msg.error) entry?.reject(new Error(msg.error.message));
+          else entry?.resolve(msg.result);
+        } else {
+          notifications.push(msg);
+        }
+      };
+      worker.onerror = (e) => ready.reject(new Error(e.message));
+
+      window.lsp = {
+        started,
+        notifications,
+        request(method, params) {
+          const id = nextId++;
+          return new Promise((resolve, reject) => {
+            waiting.set(id, {resolve, reject});
+            worker.postMessage({jsonrpc: '2.0', id, method, params});
+          });
+        },
+        notify(method, params) {
+          worker.postMessage({jsonrpc: '2.0', method, params});
+        },
+      };
+    </script>
+  </body>
+</html>

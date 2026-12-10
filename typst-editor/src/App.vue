@@ -191,6 +191,52 @@
           <span class="tb-label">Assistent</span>
         </button>
       </div>
+      <!-- Editing together: only with a session that has a connection to
+           report or people in the room. -->
+      <div
+        v-if="connection || collaborators.length"
+        class="toolbar-group collab-status"
+        role="group"
+        aria-label="Zusammenarbeit"
+      >
+        <span
+          v-if="connection"
+          class="collab-connection"
+          :class="connection.state"
+          :data-collab-status="connection.state"
+          :title="connection.hint"
+          role="status"
+        >
+          <span class="collab-dot" aria-hidden="true"></span>
+          <span class="tb-label">{{ connection.label }}</span>
+        </span>
+        <ul v-if="collaborators.length" class="collab-people" aria-label="Anwesende">
+          <li
+            v-for="person in collaborators"
+            :key="person.id"
+            class="collab-person"
+            :style="{backgroundColor: person.color}"
+            :title="person.isSelf ? `${person.name} (Sie)` : person.name"
+            :aria-label="person.isSelf ? `${person.name} (Sie)` : person.name"
+          >
+            {{ collaboratorInitials(person.name) }}
+          </li>
+        </ul>
+      </div>
+      <!-- Presentations only; also for reading and for read-only files. -->
+      <div v-if="presentationActive" class="toolbar-group" role="group" aria-label="Vorführen">
+        <button
+          type="button"
+          class="tb-btn-text present-button"
+          title="Präsentation im Vollbild vorführen, eine Folie pro Bildschirm"
+          aria-label="Vorführen"
+          :disabled="!previewPages"
+          @click="startPresentation"
+        >
+          <ToolbarIcon name="present" />
+          <span class="tb-label">Vorführen</span>
+        </button>
+      </div>
       <!-- A toggle for the image strip (#9) belongs into this group. -->
       <div v-if="!isReadOnly" class="toolbar-group" role="group" aria-label="Ansicht">
         <button
@@ -282,6 +328,26 @@
             >
               <ToolbarIcon name="refresh" />
             </button>
+            <button
+              v-if="!stripCollapsed && canFetchImage"
+              type="button"
+              class="tb-btn image-strip-fetch"
+              :title="`Ein Bild, das schon in OpenCloud liegt, nach ${IMAGE_FOLDER}/ kopieren; das Original bleibt, wo es ist`"
+              :disabled="!!imageBusy"
+              @click="fetchImage"
+            >
+              Aus OpenCloud holen …
+            </button>
+            <button
+              v-if="!stripCollapsed && canSuggestNames && nameableImages.length"
+              type="button"
+              class="tb-btn image-strip-fetch image-strip-names"
+              title="Sprechende Namen für Bilder mit Kamera- oder Bildschirmfoto-Namen, aus dem Text im Bild (Dokumentendienst)"
+              :disabled="!!imageBusy"
+              @click="openNameDialog"
+            >
+              Namen vorschlagen …
+            </button>
             <label
               v-if="!stripCollapsed"
               class="image-strip-option"
@@ -291,6 +357,9 @@
               Große Fotos verkleinert einfügen
             </label>
             <span v-if="imageBusy" class="status-hint">{{ imageBusy }}</span>
+            <span v-else-if="stripNotice" class="status-hint image-strip-notice" role="status">
+              {{ stripNotice }}
+            </span>
           </div>
           <div v-if="stripCollapsed" hidden />
           <div v-else-if="images.length" class="image-strip-list">
@@ -299,7 +368,7 @@
               :key="image.path"
               type="button"
               class="image-tile"
-              :class="{used: image.used, unsupported: !image.supported}"
+              :class="{used: image.used, unsupported: !image.supported, video: image.video}"
               :title="imageTitle(image)"
               :data-name="image.name"
               aria-haspopup="menu"
@@ -312,7 +381,15 @@
                 draggable="false"
               />
               <span v-else class="image-tile-blank" aria-hidden="true">
-                <ToolbarIcon name="image" />
+                <ToolbarIcon :name="image.video ? 'video' : 'image'" />
+              </span>
+              <span
+                v-if="image.video && thumbnails[thumbnailKey(image)]"
+                class="image-tile-play"
+                role="img"
+                aria-label="Video"
+              >
+                <ToolbarIcon name="video" />
               </span>
               <span
                 v-if="image.used"
@@ -331,7 +408,7 @@
           <p v-else class="image-strip-empty">
             Noch keine Bilder im Ordner „{{ IMAGE_FOLDER }}“ neben dem Dokument. Fotos über die
             OpenCloud-App dorthin laden, ein Bildschirmfoto mit Strg+V einfügen oder eine Bilddatei
-            in den Editor ziehen.
+            in den Editor ziehen. In Präsentationen gehen auch Videos (MP4).
           </p>
           <template v-if="imageMenu">
             <div class="menu-backdrop" @pointerdown="imageMenu = null" />
@@ -339,15 +416,34 @@
               ref="imageMenuElement"
               class="insert-menu image-menu"
               role="menu"
-              :aria-label="`${imageMenu.image.name} einfügen`"
+              :aria-label="imageMenu.image.name"
               :style="{left: `${imageMenu.left}px`, bottom: `${imageMenu.bottom}px`}"
               @keydown.esc.stop="closeImageMenu(true)"
             >
-              <button type="button" role="menuitem" data-as="schritt" @click="onImageChoice(true)">
-                Als Schritt mit Foto
-              </button>
-              <button type="button" role="menuitem" data-as="bild" @click="onImageChoice(false)">
-                Nur das Bild
+              <template v-if="imageMenu.image.video">
+                <button type="button" role="menuitem" data-as="videofolie" @click="onImageChoice(true)">
+                  Als Videofolie
+                </button>
+                <button type="button" role="menuitem" data-as="video" @click="onImageChoice(false)">
+                  Nur das Video
+                </button>
+              </template>
+              <template v-else>
+                <button type="button" role="menuitem" data-as="schritt" @click="onImageChoice(true)">
+                  Als Schritt mit Foto
+                </button>
+                <button type="button" role="menuitem" data-as="bild" @click="onImageChoice(false)">
+                  Nur das Bild
+                </button>
+              </template>
+              <button
+                v-if="canRenameImages"
+                type="button"
+                role="menuitem"
+                data-as="umbenennen"
+                @click="openRenameDialog"
+              >
+                Umbenennen …
               </button>
             </div>
           </template>
@@ -371,6 +467,31 @@
       />
       <div class="preview-pane" :class="{reading: viewMode}">
         <div v-if="compileError" class="error-banner">{{ compileError }}</div>
+        <!-- Opened with "Präsentation vorführen": fullscreen needs a click. -->
+        <div v-if="presentOffer && ready" class="present-offer" role="status">
+          <template v-if="presentationActive">
+            <button
+              type="button"
+              class="tb-btn-text primary present-start"
+              :disabled="!previewPages"
+              @click="startPresentation"
+            >
+              <ToolbarIcon name="present" />
+              Vorführung starten
+            </button>
+            <span>
+              Vollbild, eine Folie pro Bildschirm. Weiter mit Pfeiltasten, Leertaste oder Klick,
+              Ende mit Esc.
+            </span>
+          </template>
+          <template v-else>
+            <span>
+              Dieses Dokument verwendet die Präsentationsvorlage ({{ PRESENTATION_PATH }}) nicht
+              und lässt sich nicht vorführen. Es wird in der Leseansicht gezeigt.
+            </span>
+            <button type="button" class="tb-btn-text" @click="presentOffer = false">Schließen</button>
+          </template>
+        </div>
         <div v-if="!ready" class="boot-hint">
           <span class="boot-spinner" aria-hidden="true" />
           <strong>Typst wird vorbereitet …</strong>
@@ -412,14 +533,24 @@
         :check-source="checkSource"
         :apply-change="applyAssistantChange"
         :read-image="readAssistantImage"
+        :folder-images="assistantImages"
         :pick-file="pickAssistantFile"
         :document-service="assistantServices.includes('ocr')"
         :save-image="canUploadImages ? storeAssistantImage : undefined"
-        :web-search="assistantServices.includes('web_search')"
+        :web-search="assistantServices.includes('search') || assistantServices.includes('web_search')"
+        :own-search="assistantServices.includes('search')"
         :web-images="assistantServices.includes('web_images')"
         :start="assistantStart"
         @started="assistantStart = undefined"
         @close="assistantOpen = false"
+      />
+      <PresentMode
+        v-if="presentation"
+        :svg="presentation.svg"
+        :start="presentation.start"
+        :videos="presentation.videos"
+        :load-video="loadPresentationVideo"
+        @close="presentation = null"
       />
       <div v-if="aboutOpen" class="about-backdrop" @pointerdown.self="aboutOpen = false">
         <div class="about-dialog" role="dialog" aria-label="Über Typst Editor">
@@ -548,6 +679,149 @@
           </div>
         </form>
       </div>
+      <div v-if="renameDialog" class="about-backdrop" @pointerdown.self="closeRenameDialog">
+        <form
+          class="about-dialog new-dialog rename-dialog"
+          role="dialog"
+          aria-label="Bild umbenennen"
+          @submit.prevent="submitRename"
+          @keydown.esc.stop="closeRenameDialog"
+        >
+          <h2>Bild umbenennen</h2>
+          <p>
+            <code>{{ IMAGE_FOLDER }}/{{ renameDialog.image.name }}</code>
+          </p>
+          <label>
+            Neuer Name (ohne Endung)
+            <span class="rename-dialog-row">
+              <input
+                ref="renameInput"
+                v-model="renameDialog.name"
+                name="name"
+                type="text"
+                required
+                :disabled="renameDialog.busy"
+              />
+              <span>{{ renameExtension }}</span>
+            </span>
+          </label>
+          <p v-if="renameTarget && renameTarget !== renameDialog.image.name" class="new-dialog-path">
+            Heißt danach: <code>{{ IMAGE_FOLDER }}/{{ renameTarget }}</code>
+          </p>
+          <p class="new-dialog-hint">
+            {{ renameDialog.references === 1 ? '1 Verweis' : `${renameDialog.references} Verweise` }}
+            in diesem Dokument {{ renameDialog.references === 1 ? 'wird' : 'werden' }} angepasst (mit Strg+Z
+            zurückzunehmen; die Datei behält dann den neuen Namen). Andere .typ-Dateien im selben Ordner
+            bleiben unverändert: Verweise dort bitte von Hand anpassen.
+          </p>
+          <p v-if="renameProblem || renameDialog.error" class="new-dialog-error" role="alert">
+            {{ renameProblem || renameDialog.error }}
+          </p>
+          <div class="about-actions">
+            <button type="button" @click="closeRenameDialog">Abbrechen</button>
+            <button
+              type="submit"
+              :disabled="
+                !renameTarget || renameTarget === renameDialog.image.name || !!renameProblem || renameDialog.busy
+              "
+            >
+              Umbenennen
+            </button>
+          </div>
+        </form>
+      </div>
+      <div v-if="nameDialog" class="about-backdrop" @pointerdown.self="closeNameDialog">
+        <form
+          class="about-dialog new-dialog names-dialog"
+          role="dialog"
+          aria-label="Namen vorschlagen"
+          :data-phase="nameDialog.phase"
+          @submit.prevent="nameDialog.phase === 'result' ? applyNames() : suggestNames()"
+          @keydown.esc.stop="closeNameDialog"
+        >
+          <h2>Namen vorschlagen</h2>
+          <template v-if="nameDialog.phase !== 'result'">
+            <p class="new-dialog-hint">
+              Der Dokumentendienst (Mistral, EU) liest den Text in den gewählten Bildern. An das Chat-Modell
+              gehen danach nur die alten Namen, der gelesene Text und die Titel der Schritte, nicht die
+              Bilder. Vorgewählt sind Bilder mit Kamera- oder Bildschirmfoto-Namen.
+            </p>
+            <ul class="names-list">
+              <li v-for="row in nameDialog.rows" :key="row.image.name" class="names-row" :data-name="row.image.name">
+                <input
+                  v-model="row.chosen"
+                  type="checkbox"
+                  :aria-label="`Namen vorschlagen für ${row.image.name}`"
+                  :disabled="nameDialog.phase === 'busy'"
+                />
+                <code>{{ row.image.name }}</code>
+              </li>
+            </ul>
+            <p v-if="nameDialog.phase === 'busy'" class="new-dialog-hint names-progress" role="status">
+              {{ nameDialog.progress }}
+            </p>
+          </template>
+          <template v-else>
+            <p class="new-dialog-hint">
+              Jeder Vorschlag lässt sich ändern oder abwählen. „Übernehmen“ benennt die Dateien um und passt
+              die Verweise in diesem Dokument an (je Bild ein Schritt für Strg+Z; die Dateien behalten den
+              neuen Namen). Andere .typ-Dateien im selben Ordner bleiben unverändert.
+            </p>
+            <ul class="names-list">
+              <li
+                v-for="(row, index) in nameDialog.rows"
+                :key="row.image.name"
+                class="names-row"
+                :data-name="row.image.name"
+              >
+                <input v-model="row.chosen" type="checkbox" :aria-label="`${row.image.name} umbenennen`" />
+                <code class="names-old">{{ row.image.name }}</code>
+                <span aria-hidden="true">→</span>
+                <input
+                  v-model="row.name"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  :aria-label="`Neuer Name für ${row.image.name}`"
+                  :placeholder="row.note"
+                  :disabled="nameDialog.busy"
+                  @input="row.chosen = !!row.name.trim()"
+                />
+                <span>{{ fileExtension(row.image.name) }}</span>
+                <span
+                  v-if="row.error || nameProblems[index] || (row.note && !row.name)"
+                  class="names-note"
+                  :class="{'new-dialog-error': !!(row.error || nameProblems[index])}"
+                >
+                  {{ row.error || nameProblems[index] || row.note }}
+                </span>
+              </li>
+            </ul>
+          </template>
+          <p v-if="nameDialog.error" class="new-dialog-error" role="alert">{{ nameDialog.error }}</p>
+          <div class="about-actions">
+            <button type="button" :disabled="nameDialog.busy" @click="closeNameDialog">
+              {{ nameDialog.phase === 'busy' ? 'Abbrechen' : 'Schließen' }}
+            </button>
+            <button
+              v-if="nameDialog.phase !== 'result'"
+              type="submit"
+              :disabled="nameDialog.phase === 'busy' || !nameDialog.rows.some((row) => row.chosen)"
+            >
+              Vorschlagen
+            </button>
+            <button
+              v-else
+              type="submit"
+              :disabled="
+                nameDialog.busy || !nameDialog.rows.some((row) => row.chosen) || nameProblems.some(Boolean)
+              "
+            >
+              Übernehmen
+            </button>
+          </div>
+        </form>
+      </div>
     </main>
   </div>
 </template>
@@ -560,7 +834,7 @@ import compilerWasmUrl from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_w
 import rendererWasmUrl from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url';
 import {basicSetup} from 'codemirror';
 import {EditorView, keymap} from '@codemirror/view';
-import {EditorState, StateEffect, StateField, type Text, Transaction} from '@codemirror/state';
+import {Compartment, EditorState, StateEffect, StateField, type Text, Transaction} from '@codemirror/state';
 import {indentWithTab, isolateHistory, redo, undo} from '@codemirror/commands';
 import {
   defaultHighlightStyle,
@@ -571,15 +845,22 @@ import {
 import {type Diagnostic, linter, lintGutter} from '@codemirror/lint';
 import {typst_lezer, typstLezerLinter, TypstHighlightSytle} from 'codemirror-lang-typst/lezer';
 import type {Resource, SpaceResource} from '@opencloud-eu/web-client';
+import type {YjsStatus} from '@opencloud-eu/web-pkg';
+import type {Awareness} from 'y-protocols/awareness';
+import type * as Y from 'yjs';
 import AssistantPanel, {
   type AssistantContext,
   type AssistantDiagnostic,
   type AssistantStart,
+  type FolderImage,
 } from './AssistantPanel.vue';
 import ToolbarIcon from './ToolbarIcon.vue';
-import {CONTEXT_FILE_TYPES, TRANSFER_ACTION} from './assistant';
+import {bindCollab, type CollabBinding, type Collaborator, connectionInfo, watchCollaborators} from './yjs';
+import {CONTEXT_FILE_TYPES, IMAGE_FILE_TYPES, imageMediaType, toBase64, TRANSFER_ACTION} from './assistant';
+import {readDocument} from './documentService';
 import {type Handover, handOver, takeHandover, withdrawHandover} from './handover';
-import {assistantConfigured, loadServices, type OfferedModel} from './mistral';
+import {assistantConfigured, describeMistralError, loadServices, type OfferedModel} from './mistral';
+import {imagePlace, isCrypticImageName, type NameItem, readableText, requestNames} from './imageNames';
 import {FontLibrary, SPACE_FONT_FOLDER, STARTUP_FONTS, unknownFontFamilies} from './fonts';
 import {type FolderEntry, ocContext, type PickedFile} from './ocContext';
 import {
@@ -587,9 +868,13 @@ import {
   IMAGE_FOLDER,
   imageExtension,
   imageFolderPath,
+  imageRenameMoves,
   imageSnippet,
   isUnsupportedImage,
   needsSmallCopy,
+  posterName,
+  renamedImageName,
+  renameImageReferences,
   safeFileName,
   screenshotName,
   SMALL_COPY_SIDE,
@@ -598,6 +883,10 @@ import {
   stripImages,
   uniqueName,
   usesStepTemplate,
+  videoExtension,
+  videoMediaType,
+  videoPoster,
+  videoSnippet,
 } from './images';
 import {
   type CompilerDiagnostic,
@@ -611,6 +900,7 @@ import {
   wrapperSource,
 } from './projectFiles';
 import {PackageStore} from './packages';
+import PresentMode, {type PresentVideo} from './PresentMode.vue';
 import {
   type Block,
   BLOCK_HELP,
@@ -647,8 +937,15 @@ const props = withDefaults(
     isReadOnly?: boolean;
     resource: Resource;
     space?: SpaceResource;
+    // Editing together: the AppWrapper hands over the shared document once
+    // its Yjs session is ready. Without them (null) the editor works on
+    // currentContent alone.
+    ydoc?: Y.Doc | null;
+    awareness?: Awareness | null;
+    // Whether the session is connected to the others, shown in the bar.
+    yjsStatus?: YjsStatus | null;
   }>(),
-  {isReadOnly: false},
+  {isReadOnly: false, ydoc: null, awareness: null, yjsStatus: null},
 );
 
 const emit = defineEmits<{
@@ -684,12 +981,58 @@ const editorPct = ref(50);
 // What "Neu aus Vorlage" handed to the document this editor starts with:
 // OpenCloud mounts a new editor for the document it navigates to (handover.ts).
 const arrival = takeHandover(documentPath(props.resource?.path));
+// With a Yjs session the source lives in the shared document: CodeMirror is
+// bound to it, and the AppWrapper reads content and dirty state from there.
+// A read-only file only follows: nothing of this editor goes into the shared
+// document, and no cursor of its own is reported (neither in the reading mode).
+function bindShared(): CollabBinding | undefined {
+  if (!props.ydoc) return undefined;
+  return bindCollab(props.ydoc, props.awareness, {
+    readOnly: () => props.isReadOnly,
+    // Before the first run viewMode does not exist yet; it is set right below.
+    silent: props.isReadOnly,
+  });
+}
+let collab: CollabBinding | undefined = bindShared();
+const initialSource = (): string => (collab ? collab.text.toString() : contentToString(props.currentContent));
 // Wiki reading mode: existing documents open as rendered page, empty (new)
 // documents jump straight into the editor, and so does a document just
 // created from a template. Read-only always stays in view.
+// Opened with "Präsentation vorführen": always for reading, with the offer
+// to start (or the hint that the document is no presentation).
+const presentOffer = ref(!!ocContext.presentRequested?.());
 const viewMode = ref(
-  props.isReadOnly || (!arrival && contentToString(props.currentContent).trim().length > 0),
+  props.isReadOnly ||
+    presentOffer.value ||
+    (!arrival && initialSource().trim().length > 0),
 );
+collab?.setSilent(viewMode.value);
+// The bar: whether the session is connected, and who else is in the room.
+// Without a session, and with a local one, there is nothing to show.
+const connection = computed(() => connectionInfo(props.yjsStatus));
+const collaborators = shallowRef<Collaborator[]>([]);
+let stopCollaborators: (() => void) | undefined;
+function followCollaborators(): void {
+  stopCollaborators?.();
+  stopCollaborators = undefined;
+  collaborators.value = [];
+  const awareness = props.awareness;
+  if (awareness) stopCollaborators = watchCollaborators(awareness, (people) => (collaborators.value = people));
+}
+followCollaborators();
+const collaboratorInitials = (name: string): string =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]!.toUpperCase())
+    .join('') || '?';
+// Pages of the preview; the presentation shows them one per screen.
+const previewPages = ref(0);
+const presentation = shallowRef<{svg: SVGSVGElement; start: number; videos: PresentVideo[]} | null>(null);
+// Videos of the preview (#video of the presentation template): where they lie
+// on their slide, as the last compile reported them.
+let previewVideos: PresentVideo[] = [];
 
 let editorView: EditorView | undefined;
 let previewContainer: HTMLDivElement | undefined;
@@ -823,6 +1166,49 @@ function separatePages(container: HTMLElement): void {
   svg.setAttribute('height', String(top));
 }
 
+/** The page of the preview that shows most in the pane (0 when none does). */
+function visiblePage(): number {
+  const pane = previewElement.value?.parentElement?.getBoundingClientRect();
+  if (!pane || !previewContainer) return 0;
+  let best = 0;
+  let bestShare = 0;
+  previewContainer.querySelectorAll('.page-sheet').forEach((sheet, i) => {
+    const box = sheet.getBoundingClientRect();
+    const shown = Math.min(box.bottom, pane.bottom) - Math.max(box.top, pane.top);
+    const share = box.height > 0 ? shown / box.height : 0;
+    // Of several pages equally in view the first one wins.
+    if (share > bestShare + 0.01) {
+      best = i;
+      bestShare = share;
+    }
+  });
+  return best;
+}
+
+/** Presents the compiled document as it stands in the preview (PresentMode.vue). */
+function startPresentation(): void {
+  const svg = previewContainer?.querySelector('svg');
+  if (!svg || !previewPages.value) return;
+  presentation.value = {svg, start: visiblePage(), videos: previewVideos};
+}
+
+/**
+ * A video of the presentation as Blob; the path is written relative to the
+ * document (like image()), or absolute in the space.
+ */
+async function loadPresentationVideo(file: string): Promise<Blob> {
+  const space = props.space;
+  if (!ocContext.readFile || !space) throw new Error('kein Zugriff auf den Space');
+  const base = documentPath(props.resource?.path).replace(/[^/]*$/, '');
+  const parts: string[] = [];
+  for (const part of (file.startsWith('/') ? file : base + file).split('/')) {
+    if (part === '..') parts.pop();
+    else if (part && part !== '.') parts.push(part);
+  }
+  const data = await ocContext.readFile(space, `/${parts.join('/')}`);
+  return new Blob([data], {type: videoMediaType(file)});
+}
+
 function configureTypstOnce(recorder: RequestRecorder): void {
   const instance = $typst as unknown as Record<string, unknown>;
   // All assets are bundled and served same-origin: the instance CSP has no
@@ -873,8 +1259,10 @@ async function compileNow(): Promise<void> {
     if (vector && !destroyed && previewContainer) {
       const svg = await $typst.svg({vectorData: vector});
       if (!destroyed && previewContainer) {
+        previewVideos = lastVideos;
         previewContainer.innerHTML = svg ?? '';
         separatePages(previewContainer);
+        previewPages.value = previewContainer.querySelectorAll('svg > g.typst-page').length;
       }
     }
     ready.value = true;
@@ -901,12 +1289,41 @@ async function compileDocument(): Promise<Uint8Array | undefined> {
   const source = editorView!.state.doc.toString();
   const docPath = documentPath(props.resource?.path);
   const outcome = await compileSource(source, docPath, true);
+  lastVideos = outcome.videos ?? [];
   missingFonts.value = unknownFontFamilies(outcome.diagnostics ?? []);
   showDiagnostics(outcome.diagnostics ?? [], docPath, source);
   return outcome.diagnostics?.some(isError) ? undefined : outcome.result;
 }
 
-type CompileOutcome = {result?: Uint8Array; diagnostics?: CompilerDiagnostic[]};
+type CompileOutcome = {result?: Uint8Array; diagnostics?: CompilerDiagnostic[]; videos?: PresentVideo[]};
+
+// The videos the last compile for the preview found (see compileSource).
+let lastVideos: PresentVideo[] = [];
+
+const VIDEO_LABEL = '<praesentation-video>';
+
+/** The values of the video marks as the template writes them; anything malformed is left out. */
+function presentVideos(values: unknown): PresentVideo[] {
+  if (!Array.isArray(values)) return [];
+  return values.flatMap((value): PresentVideo[] => {
+    const v = value as Record<string, unknown>;
+    const numbers = [v.seite, v.x, v.y, v.breite, v.hoehe];
+    if (typeof v.datei !== 'string' || !numbers.every((n) => typeof n === 'number' && Number.isFinite(n))) return [];
+    return [
+      {
+        file: v.datei,
+        page: (v.seite as number) - 1,
+        x: v.x as number,
+        y: v.y as number,
+        width: v.breite as number,
+        height: v.hoehe as number,
+        autoplay: v.autostart !== false,
+        loop: v.schleife === true,
+        muted: v.stumm === true,
+      },
+    ];
+  });
+}
 
 /**
  * Compiles `source` as the open document, loading what it references. With
@@ -938,7 +1355,11 @@ async function compileSource(source: string, docPath: string, forPreview: boolea
         const compiled = (await world.compile({diagnostics: 'full'})) as typeof outcome;
         if (!forPreview || compiled.diagnostics?.some(isError)) return compiled;
         const artifact = (await world.vector({diagnostics: 'full'})) as typeof outcome;
-        return {result: artifact.result, diagnostics: artifact.diagnostics ?? compiled.diagnostics};
+        // Videos only exist in presentations; the query costs little.
+        const videos = /\bvideo/.test(source)
+          ? presentVideos(await world.query({selector: VIDEO_LABEL, field: 'value'}).catch((): [] => []))
+          : [];
+        return {result: artifact.result, diagnostics: artifact.diagnostics ?? compiled.diagnostics, videos};
       });
     } catch (err) {
       outcome = {diagnostics: Array.isArray(err) ? (err as CompilerDiagnostic[]) : [{message: formatCompileError(err)}]};
@@ -1199,6 +1620,11 @@ function scheduleEmit(): void {
 
 function emitContent(): void {
   if (!editorView || props.isReadOnly) return;
+  if (collab) {
+    // The Yjs session reports the content of the shared document itself.
+    dirty.value = false;
+    return;
+  }
   const source = editorView.state.doc.toString();
   if (source === lastEmitted) {
     dirty.value = false;
@@ -1398,11 +1824,20 @@ watch(stripCollapsed, (collapsed) => {
   }
 });
 
+/** A video shows the thumbnail of its poster image. */
+function thumbnailEntry(image: StripImage): FolderEntry {
+  return image.poster ?? image.entry;
+}
+
 function thumbnailKey(image: StripImage): string {
-  return `${image.path}|${image.modified}|${image.size}`;
+  const entry = thumbnailEntry(image);
+  return `${entry.path}|${entry.modified}|${entry.size}`;
 }
 
 function imageTitle(image: StripImage): string {
+  if (image.video) {
+    return `${image.name}: Video für Präsentationen einfügen …${image.used ? ' (schon im Dokument verwendet)' : ''}`;
+  }
   if (!image.supported) {
     return `${image.name}: Dieses Format (HEIC) liest Typst nicht. Bitte als JPEG speichern.`;
   }
@@ -1440,7 +1875,7 @@ async function loadThumbnail(image: StripImage): Promise<void> {
   if (!ocContext.loadThumbnail || !props.space || thumbnailsRequested.has(key)) return;
   thumbnailsRequested.add(key);
   try {
-    const url = await ocContext.loadThumbnail(props.space, image.entry);
+    const url = await ocContext.loadThumbnail(props.space, thumbnailEntry(image));
     if (url) thumbnails[key] = url;
   } catch {
     // The tile keeps its placeholder.
@@ -1509,6 +1944,10 @@ async function insertImage(
 ): Promise<void> {
   const space = props.space;
   if (!editorView || props.isReadOnly || !space || imageBusy.value) return;
+  if (image.video) {
+    await insertVideo(image, at, data, step);
+    return;
+  }
   if (!image.supported) {
     showNotice('HEIC-Fotos liest Typst nicht. Bitte als JPEG speichern.', 8000);
     return;
@@ -1540,6 +1979,44 @@ async function insertImage(
   insertImageBlock(name, at, step);
 }
 
+const VIDEO_ONLY_IN_PRESENTATIONS = `Videos lassen sich nur in Präsentationen einfügen (Vorlage ${PRESENTATION_PATH}).`;
+
+/**
+ * Inserts a video of the strip as slide of its own (`slide`, the default) or
+ * alone. Without a poster image one is taken from the video first; when the
+ * browser cannot decode it, the video goes in without one.
+ */
+async function insertVideo(image: StripImage, at?: number, data?: ArrayBuffer, slide?: boolean): Promise<void> {
+  const space = props.space;
+  if (!editorView || !space) return;
+  if (!presentationActive.value) {
+    showNotice(VIDEO_ONLY_IN_PRESENTATIONS, 8000);
+    return;
+  }
+  let poster = image.poster?.name;
+  if (!poster && ocContext.readFile && ocContext.uploadFile) {
+    imageBusy.value = 'Vorschaubild wird erstellt …';
+    try {
+      const video = data ?? (await ocContext.readFile(space, image.path));
+      const jpeg = await videoPoster(new Blob([video], {type: videoMediaType(image.name)}));
+      const folder = imageFolderPath(documentPath(props.resource?.path));
+      const name = posterName(image.name);
+      if (!imageEntries.value.some((entry) => entry.name === name)) {
+        await ocContext.uploadFile(space, `${folder}/${name}`, jpeg);
+      }
+      poster = name;
+      void refreshImages();
+    } catch (err) {
+      showNotice(`Kein Vorschaubild, Video ohne eingefügt: ${formatCompileError(err)}`, 8000);
+    } finally {
+      imageBusy.value = '';
+    }
+  }
+  if (destroyed || !editorView) return;
+  const asSlide = slide ?? true;
+  insertOnOwnLine(videoSnippet(image.name, poster, asSlide), asSlide, at);
+}
+
 // A click on a picture of the strip asks first how it goes in: as step with
 // the photo or as plain image.
 const imageMenu = ref<{image: StripImage; tile: HTMLElement; left: number; bottom: number} | null>(
@@ -1549,6 +2026,10 @@ const imageMenuElement = ref<HTMLElement>();
 
 function openImageMenu(image: StripImage, event: MouseEvent): void {
   if (!editorView || props.isReadOnly || imageBusy.value) return;
+  if (image.video && !presentationActive.value) {
+    showNotice(VIDEO_ONLY_IN_PRESENTATIONS, 8000);
+    return;
+  }
   if (!image.supported) {
     void insertImage(image);
     return;
@@ -1584,6 +2065,10 @@ async function addImageFile(
 ): Promise<void> {
   const space = props.space;
   if (!space || !ocContext.uploadFile || imageBusy.value) return;
+  if (videoExtension(file)) {
+    await addVideoFile(file, at, step);
+    return;
+  }
   const extension = imageExtension(file);
   if (!extension) {
     showNotice(
@@ -1611,7 +2096,7 @@ async function addImageFile(
     const path = `${folder}/${name}`;
     await ocContext.uploadFile(space, path, data);
     const entry = {name, path, size: data.byteLength, modified: Date.now(), isFolder: false};
-    stored = {...entry, used: false, supported: true, entry};
+    stored = {...entry, used: false, supported: true, video: false, entry};
     void refreshImages();
   } catch (err) {
     showNotice(`Bild konnte nicht hochgeladen werden: ${formatCompileError(err)}`, 8000);
@@ -1621,9 +2106,477 @@ async function addImageFile(
   if (stored) await insertImage(stored, at, data, step);
 }
 
+/**
+ * Stores a dropped video in bilder/ together with its poster image and
+ * inserts it; only presentations take videos.
+ */
+async function addVideoFile(file: File, at?: number, slide?: boolean): Promise<void> {
+  const space = props.space;
+  const extension = videoExtension(file);
+  if (!space || !ocContext.uploadFile || !extension) return;
+  if (!presentationActive.value) {
+    showNotice(VIDEO_ONLY_IN_PRESENTATIONS, 8000);
+    return;
+  }
+  imageBusy.value = 'Video wird hochgeladen …';
+  let stored: StripImage | undefined;
+  let data: ArrayBuffer | undefined;
+  try {
+    data = await file.arrayBuffer();
+    const folder = imageFolderPath(documentPath(props.resource?.path));
+    await refreshImages();
+    if (!imageFolderExists) {
+      await ocContext.createFolder?.(space, folder).catch((): void => undefined);
+    }
+    const taken = new Set(imageEntries.value.map((entry) => entry.name));
+    // The poster image must be free as well.
+    let name = uniqueName(safeFileName(file.name, extension), taken);
+    while (taken.has(posterName(name))) name = uniqueName(name, new Set([...taken, name]));
+    await ocContext.uploadFile(space, `${folder}/${name}`, data);
+    const entry = {name, path: `${folder}/${name}`, size: data.byteLength, modified: Date.now(), isFolder: false};
+    stored = {...entry, used: false, supported: true, video: true, entry};
+    void refreshImages();
+  } catch (err) {
+    showNotice(`Video konnte nicht hochgeladen werden: ${formatCompileError(err)}`, 8000);
+  } finally {
+    imageBusy.value = '';
+  }
+  if (stored) await insertVideo(stored, at, data, slide);
+}
+
+// "Aus OpenCloud holen …": a picture that lies somewhere in OpenCloud already
+// is copied to bilder/ through the host's file dialog. Its notices show in
+// the head of the strip.
+const stripNotice = ref('');
+
+function showStripNotice(text: string): void {
+  stripNotice.value = text;
+  window.setTimeout(() => {
+    if (stripNotice.value === text) stripNotice.value = '';
+  }, 8000);
+}
+
+function fetchImage(): void {
+  ocContext.pickFile?.(
+    props.resource,
+    presentationActive.value ? STRIP_FILE_TYPES : IMAGE_FILE_TYPES,
+    (file) => void copyPickedImage(file),
+    `Bild nach ${IMAGE_FOLDER}/ holen`,
+  );
+}
+
+/**
+ * Copies the chosen file to bilder/, named like an upload; a large photo
+ * gets its small copy right away. Nothing is inserted into the document.
+ */
+async function copyPickedImage(file: PickedFile): Promise<void> {
+  const space = props.space;
+  if (destroyed || !space || !ocContext.uploadFile || imageBusy.value) return;
+  const folder = imageFolderPath(documentPath(props.resource?.path));
+  const sameSpace = file.spaceId === undefined || file.spaceId === space.id;
+  if (sameSpace && documentPath(file.path).replace(/\/[^/]*$/, '') === folder) {
+    showStripNotice(`„${file.name}“ liegt schon in ${IMAGE_FOLDER}/, nichts kopiert.`);
+    return;
+  }
+  const video = videoExtension({name: file.name, type: ''});
+  const extension = video ?? imageExtension({name: file.name, type: ''});
+  if (!extension) {
+    showStripNotice(`Dieses Bildformat liest Typst nicht: ${file.name}`);
+    return;
+  }
+  stripNotice.value = '';
+  imageBusy.value = 'Bild wird geholt …';
+  try {
+    let data: ArrayBuffer;
+    try {
+      data = await file.read();
+    } catch (err) {
+      showStripNotice(`Bild konnte nicht gelesen werden: ${formatCompileError(err)}`);
+      return;
+    }
+    try {
+      await refreshImages();
+      if (!imageFolderExists) {
+        // Fails when the folder appeared meanwhile; the upload decides.
+        await ocContext.createFolder?.(space, folder).catch((): void => undefined);
+      }
+      const taken = new Set(imageEntries.value.map((entry) => entry.name));
+      let name = uniqueName(safeFileName(file.name, extension), taken);
+      if (video) while (taken.has(posterName(name))) name = uniqueName(name, new Set([...taken, name]));
+      await ocContext.uploadFile(space, `${folder}/${name}`, data);
+      let notice = `„${name}“ liegt jetzt in ${IMAGE_FOLDER}/.`;
+      const smallName = smallCopyName(name);
+      if (video) {
+        try {
+          const jpeg = await videoPoster(new Blob([data], {type: videoMediaType(name)}));
+          await ocContext.uploadFile(space, `${folder}/${posterName(name)}`, jpeg);
+        } catch (err) {
+          notice = `„${name}“ geholt, ohne Vorschaubild: ${formatCompileError(err)}`;
+        }
+      } else if (shrinkPhotos.value && needsSmallCopy(name, data.byteLength) && !taken.has(smallName)) {
+        try {
+          const small = await downscaleImage(data, SMALL_COPY_SIDE);
+          if (small) await ocContext.uploadFile(space, `${folder}/${smallName}`, small);
+        } catch (err) {
+          notice = `„${name}“ geholt, Verkleinern fehlgeschlagen: ${formatCompileError(err)}`;
+        }
+      }
+      showStripNotice(notice);
+    } catch (err) {
+      showStripNotice(`Bild konnte nicht nach ${IMAGE_FOLDER}/ kopiert werden: ${formatCompileError(err)}`);
+    }
+    await refreshImages();
+  } finally {
+    imageBusy.value = '';
+  }
+}
+
+// --- Renaming an image of the strip: file, small copy and references ---------
+
+const canRenameImages = computed(() => !props.isReadOnly && !!props.space && !!ocContext.moveFile);
+
+type RenameResult =
+  | {ok: true; name: string; references: number}
+  | {ok: false; error: string};
+
+/**
+ * Gives an image of bilder/ a new name (`wanted` without extension; it is
+ * cleaned like an upload and keeps the old extension). The file and its small
+ * copy are moved, then all references of the open document follow in one
+ * edit that a single "Rückgängig" takes back. A taken name is refused; when
+ * moving fails, the document stays as it is. Safe to call for several images
+ * one after the other.
+ */
+async function renameImage(oldName: string, wanted: string): Promise<RenameResult> {
+  const space = props.space;
+  const view = editorView;
+  if (!view || !space || !canRenameImages.value || !ocContext.moveFile) {
+    return {ok: false, error: 'Umbenennen ist hier nicht möglich.'};
+  }
+  if (imageBusy.value) return {ok: false, error: 'Bitte warten, bis die Bilderleiste fertig ist.'};
+  const newName = renamedImageName(oldName, wanted);
+  if (!newName) return {ok: false, error: 'Bitte einen Namen eingeben.'};
+  if (newName === oldName) return {ok: false, error: 'Der Name ist unverändert.'};
+  imageBusy.value = 'Bild wird umbenannt …';
+  try {
+    await refreshImages();
+    const names = new Set(imageEntries.value.map((entry) => entry.name));
+    if (!names.has(oldName)) {
+      return {ok: false, error: `„${oldName}“ gibt es in ${IMAGE_FOLDER}/ nicht mehr.`};
+    }
+    const moves = imageRenameMoves(oldName, newName, names);
+    if (!moves) return {ok: false, error: `„${newName}“ ist in ${IMAGE_FOLDER}/ schon vergeben.`};
+    const folder = imageFolderPath(documentPath(props.resource?.path));
+    const done: typeof moves = [];
+    try {
+      for (const move of moves) {
+        await ocContext.moveFile(space, `${folder}/${move.from}`, `${folder}/${move.to}`);
+        done.push(move);
+      }
+    } catch (err) {
+      // Image and small copy keep their names together: undo what was moved.
+      let undone = true;
+      for (const move of done.reverse()) {
+        await ocContext
+          .moveFile(space, `${folder}/${move.to}`, `${folder}/${move.from}`)
+          .catch(() => (undone = false));
+      }
+      await refreshImages();
+      return {
+        ok: false,
+        error:
+          `Umbenennen fehlgeschlagen: ${formatCompileError(err)}` +
+          (undone ? '' : ` Achtung: „${oldName}“ heißt schon „${newName}“, die verkleinerte Kopie nicht.`),
+      };
+    }
+    // The compiler reads the moved files anew under their new paths.
+    await projectFiles?.forget(moves.flatMap((move) => [`${folder}/${move.from}`, `${folder}/${move.to}`]));
+    const changes = renameImageReferences(view.state.doc.toString(), moves);
+    if (changes.length && !destroyed) {
+      asOneUndoStep(() =>
+        view.dispatch({
+          changes,
+          annotations: [Transaction.userEvent.of('input.rename'), isolateHistory.of('full')],
+        }),
+      );
+    } else {
+      scheduleCompile();
+    }
+    await refreshImages();
+    return {ok: true, name: newName, references: changes.length};
+  } finally {
+    imageBusy.value = '';
+  }
+}
+
+const renameDialog = ref<{
+  image: StripImage;
+  name: string;
+  references: number;
+  error: string;
+  busy: boolean;
+} | null>(null);
+const renameInput = ref<HTMLInputElement>();
+
+const renameExtension = computed(() => /\.[^.]*$/.exec(renameDialog.value?.image.name ?? '')?.[0] ?? '');
+const renameTarget = computed(() =>
+  renameDialog.value ? renamedImageName(renameDialog.value.image.name, renameDialog.value.name) : '',
+);
+/** Why the typed name cannot be used ("" when it can). */
+const renameProblem = computed(() => {
+  const dialog = renameDialog.value;
+  const target = renameTarget.value;
+  if (!dialog || !target || target === dialog.image.name) return '';
+  const names = new Set(imageEntries.value.map((entry) => entry.name));
+  return imageRenameMoves(dialog.image.name, target, names)
+    ? ''
+    : `„${target}“ ist in ${IMAGE_FOLDER}/ schon vergeben.`;
+});
+
+function openRenameDialog(): void {
+  const image = imageMenu.value?.image;
+  closeImageMenu();
+  if (!image || !editorView || !canRenameImages.value) return;
+  const moves = [image.name, smallCopyName(image.name)].map((from) => ({from, to: ''}));
+  renameDialog.value = {
+    image,
+    name: image.name.replace(/\.[^.]*$/, ''),
+    references: renameImageReferences(editorView.state.doc.toString(), moves).length,
+    error: '',
+    busy: false,
+  };
+  void nextTick(() => {
+    renameInput.value?.focus();
+    renameInput.value?.select();
+  });
+}
+
+function closeRenameDialog(): void {
+  if (!renameDialog.value?.busy) renameDialog.value = null;
+}
+
+async function submitRename(): Promise<void> {
+  const dialog = renameDialog.value;
+  if (!dialog || dialog.busy) return;
+  dialog.busy = true;
+  dialog.error = '';
+  const result = await renameImage(dialog.image.name, dialog.name);
+  dialog.busy = false;
+  if ('error' in result) {
+    dialog.error = result.error;
+    return;
+  }
+  renameDialog.value = null;
+  showStripNotice(
+    `„${dialog.image.name}“ heißt jetzt „${result.name}“; ` +
+      (result.references === 1 ? '1 Verweis' : `${result.references} Verweise`) +
+      ' im Dokument angepasst.',
+  );
+  editorView?.focus();
+}
+
+// --- "Namen vorschlagen …": telling names from the text in the images ---------
+// (imageNames.ts). Offered where the server reads text (`ocr`) and answers
+// requests (`chat`) and the images can be renamed.
+
+const fileExtension = (name: string): string => /\.[^.]*$/.exec(name)?.[0] ?? '';
+
+/** The images of the strip the document service reads. */
+const nameableImages = computed(() =>
+  images.value.filter((image) => IMAGE_FILE_TYPES.includes(fileExtension(image.name).slice(1).toLowerCase())),
+);
+const canSuggestNames = computed(
+  () =>
+    canRenameImages.value &&
+    !!ocContext.readFile &&
+    assistantServices.value.includes('ocr') &&
+    assistantServices.value.includes('chat'),
+);
+
+type NameRow = {
+  image: StripImage;
+  chosen: boolean;
+  /** The new name without extension. */
+  name: string;
+  /** Why there is no suggestion. */
+  note: string;
+  /** Why renaming failed. */
+  error: string;
+};
+const nameDialog = ref<{
+  /** Choosing the images, reading and asking, the suggestions. */
+  phase: 'pick' | 'busy' | 'result';
+  rows: NameRow[];
+  progress: string;
+  error: string;
+  /** Renaming runs. */
+  busy: boolean;
+} | null>(null);
+/** The requests of the open dialog; closing it cuts them off. */
+let nameRun: {cancelled: boolean; abort?: () => void} | undefined;
+
+function openNameDialog(): void {
+  if (!canSuggestNames.value || imageBusy.value) return;
+  nameDialog.value = {
+    phase: 'pick',
+    rows: nameableImages.value.map((image) => ({
+      image,
+      chosen: isCrypticImageName(image.name),
+      name: '',
+      note: '',
+      error: '',
+    })),
+    progress: '',
+    error: '',
+    busy: false,
+  };
+}
+
+function closeNameDialog(): void {
+  if (nameDialog.value?.busy) return;
+  if (nameRun) {
+    nameRun.cancelled = true;
+    nameRun.abort?.();
+    nameRun = undefined;
+  }
+  nameDialog.value = null;
+}
+
+/**
+ * Reads the text of every chosen image with the document service, then asks
+ * the chat model once for all names. An image without readable text that the
+ * document does not use is not part of that request and gets no suggestion.
+ * Nothing is renamed here.
+ */
+async function suggestNames(): Promise<void> {
+  const dialog = nameDialog.value;
+  if (!dialog || dialog.phase !== 'pick') return;
+  const chosen = dialog.rows.filter((row) => row.chosen);
+  if (!chosen.length) return;
+  const run: NonNullable<typeof nameRun> = {cancelled: false};
+  nameRun = run;
+  dialog.phase = 'busy';
+  dialog.error = '';
+  try {
+    const source = editorView?.state.doc.toString() ?? '';
+    const names = new Set(imageEntries.value.map((entry) => entry.name));
+    const items: NameItem[] = [];
+    for (const [index, row] of chosen.entries()) {
+      dialog.progress = `Text wird gelesen (${index + 1} von ${chosen.length}) …`;
+      // The small copy of a large photo is enough to read its text.
+      const small = smallCopyName(row.image.name);
+      const file = names.has(small) ? small : row.image.name;
+      let data: ArrayBuffer;
+      try {
+        data = await readAssistantImage(`${IMAGE_FOLDER}/${file}`);
+      } catch (err) {
+        throw new Error(`„${row.image.name}“ konnte nicht gelesen werden: ${formatCompileError(err)}`);
+      }
+      let text: string;
+      try {
+        text = readableText((await readDocument(file, imageMediaType(file), toBase64(data), false)).markdown);
+      } catch (err) {
+        throw new Error(describeMistralError(err, 'ocr'));
+      }
+      if (run.cancelled) return;
+      const place = imagePlace(source, row.image.name);
+      if (text || place) items.push({name: row.image.name, text, place});
+    }
+    let suggestions = new Map<string, string>();
+    if (items.length) {
+      dialog.progress = 'Namen werden vorgeschlagen …';
+      const request = requestNames(items);
+      run.abort = request.abort;
+      try {
+        suggestions = await request.done;
+      } catch (err) {
+        throw new Error(describeMistralError(err, 'chat'));
+      }
+    }
+    if (run.cancelled) return;
+    // Every suggestion is free in bilder/ and among the others.
+    const taken = new Set(names);
+    const asked = new Set(items.map((item) => item.name));
+    dialog.rows = chosen.map((row) => {
+      const suggestion = suggestions.get(row.image.name);
+      let name = '';
+      if (suggestion) {
+        const extension = fileExtension(row.image.name);
+        const free = uniqueName(`${suggestion}${extension}`, taken);
+        taken.add(free);
+        taken.add(smallCopyName(free));
+        name = free.slice(0, free.length - extension.length);
+      }
+      const note = name
+        ? ''
+        : asked.has(row.image.name)
+          ? 'kein Vorschlag'
+          : 'kein lesbarer Text, im Dokument nicht verwendet';
+      return {...row, chosen: !!name, name, note, error: ''};
+    });
+    dialog.phase = 'result';
+  } catch (err) {
+    if (run.cancelled) return;
+    dialog.phase = 'pick';
+    dialog.error = err instanceof Error ? err.message : String(err);
+  } finally {
+    if (nameRun === run) nameRun = undefined;
+  }
+}
+
+/** Per row of the suggestions: why the chosen name cannot be used ("" when it can). */
+const nameProblems = computed((): string[] => {
+  const dialog = nameDialog.value;
+  if (!dialog || dialog.phase !== 'result') return [];
+  const names = new Set(imageEntries.value.map((entry) => entry.name));
+  const targets = dialog.rows.map((row) => (row.chosen ? renamedImageName(row.image.name, row.name) : ''));
+  return dialog.rows.map((row, index) => {
+    if (!row.chosen) return '';
+    const target = targets[index]!;
+    if (!target) return 'Name fehlt';
+    if (target === row.image.name) return 'unverändert';
+    if (targets.indexOf(target) !== index || targets.lastIndexOf(target) !== index) return 'doppelt vergeben';
+    return imageRenameMoves(row.image.name, target, names) ? '' : `in ${IMAGE_FOLDER}/ schon vergeben`;
+  });
+});
+
+/** Renames the chosen images one after the other (renameImage); what fails stays in the dialog. */
+async function applyNames(): Promise<void> {
+  const dialog = nameDialog.value;
+  if (!dialog || dialog.phase !== 'result' || dialog.busy || nameProblems.value.some(Boolean)) return;
+  dialog.busy = true;
+  dialog.error = '';
+  let renamed = 0;
+  let references = 0;
+  const left: NameRow[] = [];
+  for (const row of dialog.rows) {
+    if (!row.chosen) continue;
+    const result = await renameImage(row.image.name, row.name);
+    if ('error' in result) {
+      row.error = result.error;
+      left.push(row);
+    } else {
+      renamed += 1;
+      references += result.references;
+    }
+  }
+  dialog.busy = false;
+  const done =
+    `${renamed === 1 ? '1 Bild' : `${renamed} Bilder`} umbenannt, ` +
+    `${references === 1 ? '1 Verweis' : `${references} Verweise`} im Dokument angepasst.`;
+  if (left.length) {
+    dialog.rows = left;
+    dialog.error = `${done} ${left.length === 1 ? '1 Bild' : `${left.length} Bilder`} nicht umbenannt.`;
+    return;
+  }
+  nameDialog.value = null;
+  showStripNotice(done);
+  editorView?.focus();
+}
+
 function imageFilesOf(transfer: DataTransfer | null): File[] {
   return [...(transfer?.files ?? [])].filter(
-    (file) => file.type.startsWith('image/') || isUnsupportedImage(file.name),
+    (file) => file.type.startsWith('image/') || isUnsupportedImage(file.name) || !!videoExtension(file),
   );
 }
 
@@ -1658,6 +2611,10 @@ const helpOpen = ref(false);
 const photoInput = ref<HTMLInputElement>();
 
 const canUploadImages = computed(() => !props.isReadOnly && !!props.space && !!ocContext.uploadFile);
+// The file dialog of "Aus OpenCloud holen …" offers videos in a presentation.
+const STRIP_FILE_TYPES = [...IMAGE_FILE_TYPES, 'mp4', 'm4v', 'webm'];
+
+const canFetchImage = computed(() => canUploadImages.value && !!ocContext.pickFile);
 
 /** Name of the space the shared templates come from ("" for the document's own space). */
 function sharedTemplates(): string {
@@ -1911,7 +2868,9 @@ async function createFromTemplate(): Promise<void> {
 // --- Assistant (see assistant.ts and AssistantPanel.vue) ----------------------
 
 // What the Mistral services of the server offer: `chat` (without it no
-// assistant), `ocr` ("Text auslesen") and `web_search`. Empty without them.
+// assistant), `ocr` ("Text auslesen"), `search` (research with the server's
+// own search) and `web_search` (research with Mistral's, the fallback on an
+// older server). Empty without them.
 const assistantServices = ref<string[]>([]);
 /** Name of the chat model as the server reports it, for display. */
 const assistantModel = ref('');
@@ -2002,12 +2961,15 @@ function applyAssistantChange(from: number, to: number, expected: string, insert
     from = at;
     to = at + expected.length;
   }
-  editorView.dispatch({
-    changes: {from, to, insert},
-    selection: {anchor: from, head: from + insert.length},
-    annotations: [Transaction.userEvent.of('input.assistant'), isolateHistory.of('full')],
-    scrollIntoView: true,
-  });
+  const view = editorView;
+  asOneUndoStep(() =>
+    view.dispatch({
+      changes: {from, to, insert},
+      selection: {anchor: from, head: from + insert.length},
+      annotations: [Transaction.userEvent.of('input.assistant'), isolateHistory.of('full')],
+      scrollIntoView: true,
+    }),
+  );
   editorView.focus();
   return true;
 }
@@ -2036,6 +2998,24 @@ const pickAssistantFile = ocContext.pickFile
   ? (fileTypes: string[], onPicked: (file: PickedFile) => void): void =>
       ocContext.pickFile?.(props.resource, fileTypes, onPicked)
   : undefined;
+
+/**
+ * The images of the strip a request can take along (raster formats the model
+ * reads), each with its small copy as the file to send if there is one.
+ */
+const assistantImages = computed((): FolderImage[] => {
+  const names = new Set(imageEntries.value.map((entry) => entry.name));
+  return images.value
+    .filter((image) => IMAGE_FILE_TYPES.includes(image.name.toLowerCase().split('.').pop() ?? ''))
+    .map((image) => {
+      const small = smallCopyName(image.name);
+      return {
+        name: image.name,
+        path: `${IMAGE_FOLDER}/${names.has(small) ? small : image.name}`,
+        preview: thumbnails[thumbnailKey(image)],
+      };
+    });
+});
 
 /** An image by its path as written in the document, for a request that takes it along. */
 async function readAssistantImage(path: string): Promise<ArrayBuffer> {
@@ -2080,14 +3060,27 @@ function insertLinePrefix(prefix: string): void {
   editorView.focus();
 }
 
+// Undo and redo: the history of CodeMirror, with a Yjs session the Yjs
+// UndoManager, which takes back only what was typed in this editor.
 function runUndo(): void {
-  if (editorView) undo(editorView);
+  if (collab) collab.undo();
+  else if (editorView) undo(editorView);
   editorView?.focus();
 }
 
 function runRedo(): void {
-  if (editorView) redo(editorView);
+  if (collab) collab.redo();
+  else if (editorView) redo(editorView);
   editorView?.focus();
+}
+
+/**
+ * An edit that a single "Rückgängig" takes back as a whole. CodeMirror reads
+ * the isolateHistory annotation of the edit, the Yjs UndoManager is told here.
+ */
+function asOneUndoStep(edit: () => void): void {
+  if (collab) collab.isolate(edit);
+  else edit();
 }
 
 // --- Preview zoom and pane divider ------------------------------------------
@@ -2142,28 +3135,38 @@ watch(
   },
 );
 
+/**
+ * Another document has arrived in this editor (its text is in place): what
+ * belonged to the previous one goes, and the mode follows the wiki flow.
+ */
+function enterDocument(text: string): void {
+  pendingDocSwitch = false;
+  lastEmitted = text;
+  dirty.value = false;
+  imageEntries.value = [];
+  void refreshImages();
+  // Wiki flow: existing pages open for reading, new (empty) pages for
+  // writing - as does a document just created from the template, with
+  // the cursor below its last heading.
+  const handover = takeHandover(documentPath(props.resource?.path));
+  viewMode.value = props.isReadOnly || presentOffer.value || (text.trim().length > 0 && !handover);
+  if (handover) editorView?.dispatch({selection: {anchor: text.length}});
+  // The messages of the compiler belong to the document that was open.
+  assistantDiagnostics = [];
+  assistantStart.value = transferStart(handover);
+  scheduleCompile();
+}
+
 watch(
   () => props.currentContent,
   (value) => {
+    // With a Yjs session the text arrives through the shared document.
+    if (collab) return;
     if (value === undefined || value === null) return;
     const text = contentToString(value);
     if (pendingDocSwitch) {
-      pendingDocSwitch = false;
-      lastEmitted = text;
-      dirty.value = false;
       setEditorContent(text);
-      imageEntries.value = [];
-      void refreshImages();
-      // Wiki flow: existing pages open for reading, new (empty) pages for
-      // writing - as does a document just created from the template, with
-      // the cursor below its last heading.
-      const handover = takeHandover(documentPath(props.resource?.path));
-      viewMode.value = props.isReadOnly || (text.trim().length > 0 && !handover);
-      if (handover) editorView?.dispatch({selection: {anchor: text.length}});
-      // The messages of the compiler belong to the document that was open.
-      assistantDiagnostics = [];
-      assistantStart.value = transferStart(handover);
-      scheduleCompile();
+      enterDocument(text);
       return;
     }
     // Ignore the echo of our own update:currentContent emissions.
@@ -2171,6 +3174,108 @@ watch(
     lastEmitted = text;
     setEditorContent(text);
     scheduleCompile();
+  },
+);
+
+// A session can take the write permission away while the editor is open
+// (the AppWrapper locks it for a reload).
+const readOnlyState = new Compartment();
+watch(
+  () => props.isReadOnly,
+  (isReadOnly) => {
+    editorView?.dispatch({effects: readOnlyState.reconfigure(EditorState.readOnly.of(isReadOnly))});
+    collab?.setSilent(isReadOnly || viewMode.value);
+  },
+);
+watch(viewMode, (isViewing) => collab?.setSilent(props.isReadOnly || isViewing));
+
+/** The state of the editor; with a Yjs session bound to the shared document. */
+function createEditorState(doc: string, cursor?: number): EditorState {
+  return EditorState.create({
+    doc,
+    selection: cursor === undefined ? undefined : {anchor: cursor},
+    extensions: [
+      // Ahead of basicSetup: its history keeps running underneath, but undo
+      // and redo reach the Yjs UndoManager first.
+      collab ? collab.extension : [],
+      basicSetup,
+      keymap.of([indentWithTab]),
+      typstLanguage(),
+      compilerMarkers,
+      linter((view) => view.state.field(compilerMarkers), {
+        delay: 0,
+        needsRefresh: (update) =>
+          update.transactions.some((tr) => tr.effects.some((e) => e.is(setCompilerMarkers))),
+      }),
+      lintGutter(),
+      readOnlyState.of(EditorState.readOnly.of(props.isReadOnly)),
+      EditorView.domEventHandlers({paste: onEditorImages, drop: onEditorImages}),
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged) {
+          sourceRevision.value++;
+          scheduleCompile();
+          scheduleEmit();
+        }
+      }),
+      // Colours come from the OpenCloud theme (see --te-* in the style
+      // block), so the editor follows the light and the dark mode.
+      EditorView.theme({
+        '&': {
+          height: '100%',
+          fontSize: '13px',
+          color: 'var(--te-text)',
+          backgroundColor: 'var(--te-field-bg)',
+        },
+        '.cm-scroller': {overflow: 'auto', fontFamily: "'DejaVu Sans Mono', monospace"},
+        '.cm-content': {caretColor: 'var(--te-text)'},
+        '.cm-cursor, .cm-dropCursor': {borderLeftColor: 'var(--te-text)'},
+        '.cm-gutters': {
+          backgroundColor: 'var(--te-bg)',
+          color: 'var(--te-muted)',
+          borderRight: '1px solid var(--te-border)',
+        },
+        '.cm-activeLine': {backgroundColor: 'var(--te-active-line)'},
+        '.cm-activeLineGutter': {backgroundColor: 'var(--te-hover)', color: 'var(--te-text)'},
+        '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground':
+          {backgroundColor: 'var(--te-selection)'},
+        '.cm-tooltip': {
+          border: '1px solid var(--te-border)',
+          backgroundColor: 'var(--te-bg)',
+          color: 'var(--te-text)',
+        },
+        '.cm-tooltip-autocomplete ul li[aria-selected]': {
+          backgroundColor: 'var(--te-accent)',
+          color: 'var(--te-on-accent)',
+        },
+        '.cm-panels': {backgroundColor: 'var(--te-bg)', color: 'var(--te-text)'},
+        ...themedSyntaxColours(defaultHighlightStyle),
+        ...themedSyntaxColours(TypstHighlightSytle),
+      }),
+    ],
+  });
+}
+
+// The session can replace the shared document (or hand over the first one)
+// while the editor stays mounted, also for another file (wiki navigation in
+// a wrapper that keeps the editor; OpenCloud's AppWrapper shows its loading
+// screen in between and mounts a new editor). The old binding ends first:
+// its cursor is withdrawn and its undo history dropped, and the editor gets
+// a new state, so nothing of the old document reaches the new one.
+watch(
+  () => [props.ydoc, props.awareness] as const,
+  () => {
+    collab?.destroy();
+    collab = bindShared();
+    collab?.setSilent(props.isReadOnly || viewMode.value);
+    followCollaborators();
+    if (!editorView) return;
+    const text = collab ? collab.text.toString() : editorView.state.doc.toString();
+    lastEmitted = text;
+    editorView.setState(createEditorState(text));
+    sourceRevision.value++;
+    // With a session the text of another file arrives here, not as currentContent.
+    if (collab && pendingDocSwitch) enterDocument(text);
+    else scheduleCompile();
   },
 );
 
@@ -2198,70 +3303,12 @@ onMounted(() => {
   // instead of opening a new tab.
   previewContainer.addEventListener('click', onPreviewClick);
 
-  const initial = contentToString(props.currentContent);
+  const initial = initialSource();
   lastEmitted = initial;
   editorView = new EditorView({
     parent: editorElement.value!,
-    state: EditorState.create({
-      doc: initial,
-      // A document just created from a template: the cursor below its last heading.
-      selection: arrival ? {anchor: initial.length} : undefined,
-      extensions: [
-        basicSetup,
-        keymap.of([indentWithTab]),
-        typstLanguage(),
-        compilerMarkers,
-        linter((view) => view.state.field(compilerMarkers), {
-          delay: 0,
-          needsRefresh: (update) =>
-            update.transactions.some((tr) => tr.effects.some((e) => e.is(setCompilerMarkers))),
-        }),
-        lintGutter(),
-        EditorState.readOnly.of(props.isReadOnly),
-        EditorView.domEventHandlers({paste: onEditorImages, drop: onEditorImages}),
-        EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
-            sourceRevision.value++;
-            scheduleCompile();
-            scheduleEmit();
-          }
-        }),
-        // Colours come from the OpenCloud theme (see --te-* in the style
-        // block), so the editor follows the light and the dark mode.
-        EditorView.theme({
-          '&': {
-            height: '100%',
-            fontSize: '13px',
-            color: 'var(--te-text)',
-            backgroundColor: 'var(--te-field-bg)',
-          },
-          '.cm-scroller': {overflow: 'auto', fontFamily: "'DejaVu Sans Mono', monospace"},
-          '.cm-content': {caretColor: 'var(--te-text)'},
-          '.cm-cursor, .cm-dropCursor': {borderLeftColor: 'var(--te-text)'},
-          '.cm-gutters': {
-            backgroundColor: 'var(--te-bg)',
-            color: 'var(--te-muted)',
-            borderRight: '1px solid var(--te-border)',
-          },
-          '.cm-activeLine': {backgroundColor: 'var(--te-active-line)'},
-          '.cm-activeLineGutter': {backgroundColor: 'var(--te-hover)', color: 'var(--te-text)'},
-          '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground':
-            {backgroundColor: 'var(--te-selection)'},
-          '.cm-tooltip': {
-            border: '1px solid var(--te-border)',
-            backgroundColor: 'var(--te-bg)',
-            color: 'var(--te-text)',
-          },
-          '.cm-tooltip-autocomplete ul li[aria-selected]': {
-            backgroundColor: 'var(--te-accent)',
-            color: 'var(--te-on-accent)',
-          },
-          '.cm-panels': {backgroundColor: 'var(--te-bg)', color: 'var(--te-text)'},
-          ...themedSyntaxColours(defaultHighlightStyle),
-          ...themedSyntaxColours(TypstHighlightSytle),
-        }),
-      ],
-    }),
+    // A document just created from a template: the cursor below its last heading.
+    state: createEditorState(initial, arrival ? initial.length : undefined),
   });
 
   sourceRevision.value++;
@@ -2295,6 +3342,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   destroyed = true;
+  if (nameRun) {
+    nameRun.cancelled = true;
+    nameRun.abort?.();
+  }
   window.removeEventListener('focus', onWindowFocus);
   previewContainer?.removeEventListener('click', onPreviewClick);
   previewContainer = undefined;
@@ -2305,6 +3356,9 @@ onBeforeUnmount(() => {
   unsubscribeFileEvents?.();
   editorView?.destroy();
   editorView = undefined;
+  collab?.destroy();
+  collab = undefined;
+  stopCollaborators?.();
 });
 </script>
 
@@ -2461,6 +3515,65 @@ onBeforeUnmount(() => {
   color: var(--te-muted);
   font-size: 12px;
   white-space: nowrap;
+}
+
+/* Editing together: the connection and the people in the room. */
+.collab-status {
+  gap: 6px;
+}
+
+.collab-connection {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--te-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.collab-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--te-muted);
+}
+
+.collab-connection.connected .collab-dot {
+  background: #2e7d32;
+}
+
+.collab-connection.connecting .collab-dot {
+  opacity: 0.5;
+}
+
+.collab-connection.disconnected {
+  color: var(--te-error);
+}
+
+.collab-connection.disconnected .collab-dot {
+  background: var(--te-error);
+}
+
+.collab-people {
+  display: inline-flex;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.collab-person {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  text-shadow: 0 0 2px rgba(0, 0, 0, 0.6);
+  cursor: default;
 }
 
 .status-hint.error {
@@ -2653,6 +3766,12 @@ onBeforeUnmount(() => {
   height: 24px;
 }
 
+.image-strip-fetch {
+  padding: 0 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .image-tile-name {
   max-width: 100%;
   overflow: hidden;
@@ -2672,6 +3791,26 @@ onBeforeUnmount(() => {
   background: var(--te-accent);
   color: var(--te-on-accent);
   font-size: 11px;
+}
+
+.image-tile-play {
+  position: absolute;
+  top: 24px;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #ffffff;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.image-tile-play .te-icon {
+  width: 20px;
+  height: 20px;
 }
 
 .image-tile-badge.warn {
@@ -2790,6 +3929,30 @@ onBeforeUnmount(() => {
   max-width: 100%;
   margin: 0 auto;
   padding-top: 16px;
+}
+
+.present-offer {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 8px 16px 0;
+  padding: 12px 16px;
+  border: 1px solid var(--te-border);
+  border-radius: var(--te-radius-lg);
+  background: var(--te-bg);
+  color: var(--te-text);
+  font-size: 13px;
+}
+
+.present-start {
+  height: 40px;
+  padding: 0 18px;
+  font-size: 15px;
+  font-weight: 600;
 }
 
 .error-banner {
@@ -2925,6 +4088,53 @@ onBeforeUnmount(() => {
 .new-dialog p {
   margin: 0 0 8px;
   font-size: 12px;
+}
+
+.rename-dialog-row {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.rename-dialog-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.names-dialog {
+  width: min(620px, 92%);
+}
+
+.names-list {
+  max-height: 50vh;
+  margin: 0 0 8px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.names-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 0;
+  font-size: 12px;
+}
+
+.names-row input[type='text'] {
+  flex: 1;
+  min-width: 120px;
+}
+
+.names-old {
+  flex: 0 1 200px;
+}
+
+.names-note {
+  flex-basis: 100%;
+  padding-left: 22px;
+  color: var(--te-muted);
 }
 
 .new-dialog-error {

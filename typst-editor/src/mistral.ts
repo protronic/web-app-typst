@@ -156,6 +156,49 @@ export function loadServices(): Promise<ServicesOffered> {
   return servicesLoading;
 }
 
+/** A skill the server delivers: instructions for a recurring task, from the repository of the server. */
+export type Skill = {name: string; description: string};
+
+/** Lower-case letters, digits and single hyphens, 64 characters at most: the names the server gives. */
+const SKILL_NAME = /^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/** GET of an endpoint of this server with the user's token; an answer other than 200 throws with its status. */
+async function getService(path: string): Promise<unknown> {
+  if (!config) throw new Error('Der Assistent ist nicht eingerichtet.');
+  const token = config.accessToken();
+  const response = await fetch(`${config.base}${path}`, {
+    credentials: 'omit',
+    headers: token ? {Authorization: `Bearer ${token}`} : {},
+  });
+  if (!response.ok) throw new Error(`Status ${response.status}`);
+  return response.json();
+}
+
+/**
+ * The skills the server offers (service `skills`), without their texts. Only
+ * asked for when the assistant opens; a failure throws.
+ */
+export async function loadSkills(): Promise<Skill[]> {
+  const body = (await getService('/v1/skills')) as {skills?: unknown} | null;
+  if (!Array.isArray(body?.skills)) throw new Error('unerwartete Antwort');
+  const skills: Skill[] = [];
+  for (const entry of body.skills as Array<{name?: unknown; description?: unknown} | null>) {
+    const name = typeof entry?.name === 'string' ? entry.name : '';
+    if (SKILL_NAME.test(name) && !skills.some((skill) => skill.name === name)) {
+      skills.push({name, description: typeof entry?.description === 'string' ? entry.description : ''});
+    }
+  }
+  return skills;
+}
+
+/** The text of one skill, asked for when it is chosen; a failure throws. */
+export async function loadSkillText(name: string): Promise<string> {
+  if (!SKILL_NAME.test(name)) throw new Error('ungültiger Name');
+  const body = (await getService(`/v1/skills/${name}`)) as {text?: unknown} | null;
+  if (typeof body?.text !== 'string') throw new Error('unerwartete Antwort');
+  return body.text;
+}
+
 /**
  * What the answer to a failed request says, in Mistral's shapes of an error:
  * `{"object": "error", "message": "…", "type": "…", "code": 400}`, or the list

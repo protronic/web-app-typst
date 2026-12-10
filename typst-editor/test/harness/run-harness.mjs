@@ -9,7 +9,8 @@
 // (update:currentContent + save).
 import {readFileSync} from 'node:fs';
 import {chromium} from 'playwright-core';
-import {checkAssistant} from './assistant-checks.mjs';
+import {checkAssistant, checkImageNames} from './assistant-checks.mjs';
+import {checkYjs} from './yjs-checks.mjs';
 
 const browser = await chromium.launch({
   executablePath: process.env.HARNESS_CHROMIUM ?? '/opt/pw-browsers/chromium',
@@ -366,6 +367,249 @@ try {
   check(
     strip.length === 2 && strip.every((tile) => tile.used) && !strip.some((tile) => tile.name.includes('-klein')),
     `the strip should show the originals as used and hide the copy, got ${JSON.stringify(strip)}`,
+  );
+
+  // 5f. "Aus OpenCloud holen …": a picture from elsewhere in OpenCloud is
+  // copied to bilder/ through the (mocked) file dialog. It shows in the strip
+  // and is not inserted; the original stays where it is.
+  const fetchImage = async (path, space) => {
+    const before = await page.evaluate(
+      ([pick, pickSpace]) => {
+        window.__pick = pick;
+        window.__pickSpace = pickSpace;
+        return {
+          uploads: window.__harness.uploads.length,
+          notice: document.querySelector('.image-strip-notice')?.textContent ?? '',
+        };
+      },
+      [path, space],
+    );
+    await page.click('.image-strip-fetch:not([disabled])');
+    await page.waitForFunction(
+      (old) => {
+        const notice = document.querySelector('.image-strip-notice')?.textContent;
+        return !!notice && notice !== old;
+      },
+      before.notice,
+      {timeout: 30000},
+    );
+    return page.evaluate(
+      (from) => ({
+        uploads: window.__harness.uploads.slice(from).map((upload) => upload.path),
+        notice: document.querySelector('.image-strip-notice')?.textContent?.trim() ?? '',
+      }),
+      before.uploads,
+    );
+  };
+  await page.evaluate((screenshotPath) => {
+    window.__files.set('/fotos/Gehäuse außen.png', window.__files.get(screenshotPath));
+    window.__files.set('/fotos/Foto-vom-Handy.jpg', window.__files.get('/bilder/Foto-vom-Handy.jpg'));
+  }, pasted.path);
+  const sourceBeforeFetch = await page.evaluate(() => document.querySelector('.cm-content')?.textContent);
+  let fetched = await fetchImage('/fotos/Gehäuse außen.png');
+  check(
+    JSON.stringify(await page.evaluate(() => window.__harness.picks.at(-1))) ===
+      '["png","jpg","jpeg","gif","webp"]',
+    'the file dialog should offer the image types',
+  );
+  check(
+    JSON.stringify(fetched.uploads) === '["/bilder/Gehäuse-außen.png"]' && fetched.notice.includes('Gehäuse-außen.png'),
+    `the picked image should land in bilder/ under a cleaned name, got ${JSON.stringify(fetched)}`,
+  );
+  check(
+    await page.evaluate(() => window.__files.has('/fotos/Gehäuse außen.png')),
+    'the original of a fetched image should stay where it is',
+  );
+  strip = await tiles();
+  check(
+    strip.some((tile) => tile.name === 'Gehäuse-außen.png' && !tile.used),
+    `the fetched image should show in the strip as unused, got ${JSON.stringify(strip)}`,
+  );
+  check(
+    (await page.evaluate(() => document.querySelector('.cm-content')?.textContent)) === sourceBeforeFetch,
+    'a fetched image should not be inserted into the document',
+  );
+  // The same name again gets a number.
+  fetched = await fetchImage('/fotos/Gehäuse außen.png');
+  check(
+    JSON.stringify(fetched.uploads) === '["/bilder/Gehäuse-außen-2.png"]',
+    `the same name should get a number, got ${JSON.stringify(fetched)}`,
+  );
+  // A large photo gets its small copy at once; the strip hides the copy.
+  fetched = await fetchImage('/fotos/Foto-vom-Handy.jpg');
+  check(
+    JSON.stringify(fetched.uploads) === '["/bilder/Foto-vom-Handy-2.jpg","/bilder/Foto-vom-Handy-2-klein.jpg"]',
+    `a fetched large photo should get a small copy, got ${JSON.stringify(fetched)}`,
+  );
+  const fetchedSmall = await page.evaluate(async () => {
+    const small = await createImageBitmap(new Blob([window.__files.get('/bilder/Foto-vom-Handy-2-klein.jpg')]));
+    return [small.width, small.height];
+  });
+  check(
+    JSON.stringify(fetchedSmall) === '[2000,1333]',
+    `the small copy of a fetched photo should be 2000 pixels wide, got ${JSON.stringify(fetchedSmall)}`,
+  );
+  strip = await tiles();
+  check(
+    strip.some((tile) => tile.name === 'Foto-vom-Handy-2.jpg') && !strip.some((tile) => tile.name.includes('-klein')),
+    `the strip should show the fetched photo without its copy, got ${JSON.stringify(strip)}`,
+  );
+  // A file of the document's own bilder/ is not copied again …
+  fetched = await fetchImage('/bilder/Gehäuse-außen.png');
+  check(
+    fetched.uploads.length === 0 && fetched.notice.includes('liegt schon in bilder/'),
+    `a file of the own bilder/ should not be copied, got ${JSON.stringify(fetched)}`,
+  );
+  // … but the same path in another space is another file.
+  fetched = await fetchImage('/bilder/Gehäuse-außen.png', 'space-2');
+  check(
+    JSON.stringify(fetched.uploads) === '["/bilder/Gehäuse-außen-3.png"]',
+    `the same path in another space should be copied, got ${JSON.stringify(fetched)}`,
+  );
+  // A file that cannot be read leaves a notice in the strip.
+  fetched = await fetchImage('/fotos/fehlt.png');
+  check(
+    fetched.uploads.length === 0 && fetched.notice.includes('konnte nicht gelesen werden'),
+    `a failed read should show a notice, got ${JSON.stringify(fetched)}`,
+  );
+  // So does a failed upload.
+  await page.evaluate(() => {
+    window.__uploadFails = true;
+  });
+  fetched = await fetchImage('/fotos/Gehäuse außen.png');
+  check(
+    fetched.uploads.length === 0 && fetched.notice.includes('konnte nicht nach bilder/ kopiert werden'),
+    `a failed upload should show a notice, got ${JSON.stringify(fetched)}`,
+  );
+  await page.evaluate(() => {
+    window.__uploadFails = false;
+    window.__pick = undefined;
+    window.__pickSpace = undefined;
+  });
+
+  // 5g. "Umbenennen …": the file and its small copy get the new name, all
+  // references of the document follow in one step that Ctrl+Z takes back.
+  const bilder = () =>
+    page.evaluate(() => [...window.__files.keys()].filter((path) => path.startsWith('/bilder/')).sort());
+  const openRename = async (name) => {
+    await page.click(`.image-tile[data-name="${name}"]`);
+    await page.click('.image-menu [data-as="umbenennen"]');
+    await page.waitForSelector('.rename-dialog', {timeout: 5000});
+  };
+  const renameError = () =>
+    page.evaluate(() => document.querySelector('.rename-dialog .new-dialog-error')?.textContent?.trim() ?? '');
+  // A second reference, to the original itself.
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('\n#image("bilder/Foto-vom-Handy.jpg")');
+  const sourceBeforeRename = await editorText();
+  const filesBeforeRename = await bilder();
+  check(
+    sourceBeforeRename.includes('"bilder/Foto-vom-Handy-klein.jpg"') &&
+      sourceBeforeRename.includes('"bilder/Foto-vom-Handy.jpg"'),
+    'the document should refer to the photo and to its small copy before renaming',
+  );
+  await openRename('Foto-vom-Handy.jpg');
+  check(
+    (await page.inputValue('.rename-dialog input[name="name"]')) === 'Foto-vom-Handy' &&
+      (await page.locator('.rename-dialog-row span').textContent()) === '.jpg',
+    'the rename dialog should ask for the name without its extension',
+  );
+  const renameHint = (await page.locator('.rename-dialog .new-dialog-hint').textContent()) ?? '';
+  check(
+    renameHint.includes('2 Verweise') && renameHint.includes('Andere .typ-Dateien im selben Ordner bleiben unverändert'),
+    `the rename dialog should name the references and the other documents, got "${renameHint}"`,
+  );
+  // A taken name is refused.
+  await page.fill('.rename-dialog input[name="name"]', 'Foto vom Handy 2');
+  check(
+    (await renameError()).includes('„Foto-vom-Handy-2.jpg“ ist in bilder/ schon vergeben') &&
+      (await page.isDisabled('.rename-dialog button[type="submit"]')),
+    `a taken name should be refused, got "${await renameError()}"`,
+  );
+  // A failed move leaves the document and the files alone …
+  await page.fill('.rename-dialog input[name="name"]', 'Gehäuse: offen?');
+  check(
+    ((await page.locator('.rename-dialog .new-dialog-path').textContent()) ?? '').includes('bilder/Gehäuse-offen.jpg'),
+    'the rename dialog should show the cleaned name with the old extension',
+  );
+  await page.evaluate(() => {
+    window.__moveFails = '/bilder/';
+  });
+  await page.click('.rename-dialog button[type="submit"]');
+  await page.waitForFunction(
+    () => document.querySelector('.rename-dialog .new-dialog-error')?.textContent?.includes('Umbenennen fehlgeschlagen'),
+    null,
+    {timeout: 10000},
+  );
+  check((await editorText()) === sourceBeforeRename, 'a failed move must not change the document');
+  check(
+    JSON.stringify(await bilder()) === JSON.stringify(filesBeforeRename),
+    'a failed move must not rename anything',
+  );
+  // … also when only the small copy cannot be moved: the photo gets its old name back.
+  await page.evaluate(() => {
+    window.__moveFails = '-klein';
+  });
+  await page.click('.rename-dialog button[type="submit"]:not([disabled])');
+  await page.waitForFunction(() => window.__harness.moves.length === 2, null, {timeout: 10000});
+  await page.waitForSelector('.rename-dialog button[type="submit"]:not([disabled])', {timeout: 10000});
+  check(
+    JSON.stringify(await page.evaluate(() => window.__harness.moves)) ===
+      JSON.stringify([
+        {from: '/bilder/Foto-vom-Handy.jpg', to: '/bilder/Gehäuse-offen.jpg'},
+        {from: '/bilder/Gehäuse-offen.jpg', to: '/bilder/Foto-vom-Handy.jpg'},
+      ]) &&
+      (await editorText()) === sourceBeforeRename &&
+      (await renameError()).includes('Umbenennen fehlgeschlagen'),
+    `a failed move of the small copy should move the photo back, got ${JSON.stringify(await page.evaluate(() => window.__harness.moves))}`,
+  );
+  // Now it works.
+  await page.evaluate(() => {
+    window.__moveFails = undefined;
+  });
+  await page.click('.rename-dialog button[type="submit"]:not([disabled])');
+  await page.waitForFunction(() => !document.querySelector('.rename-dialog'), null, {timeout: 10000});
+  const filesAfterRename = await bilder();
+  check(
+    filesAfterRename.includes('/bilder/Gehäuse-offen.jpg') &&
+      filesAfterRename.includes('/bilder/Gehäuse-offen-klein.jpg') &&
+      !filesAfterRename.includes('/bilder/Foto-vom-Handy.jpg') &&
+      !filesAfterRename.includes('/bilder/Foto-vom-Handy-klein.jpg') &&
+      filesAfterRename.length === filesBeforeRename.length,
+    `the photo and its small copy should have the new name, got ${JSON.stringify(filesAfterRename)}`,
+  );
+  const sourceAfterRename = await editorText();
+  check(
+    sourceAfterRename ===
+      sourceBeforeRename
+        .replace('"bilder/Foto-vom-Handy-klein.jpg"', '"bilder/Gehäuse-offen-klein.jpg"')
+        .replace('"bilder/Foto-vom-Handy.jpg"', '"bilder/Gehäuse-offen.jpg"'),
+    `all references should follow the new name, got "${sourceAfterRename.slice(-160)}"`,
+  );
+  strip = await tiles();
+  check(
+    strip.some((tile) => tile.name === 'Gehäuse-offen.jpg' && tile.used) &&
+      !strip.some((tile) => tile.name === 'Foto-vom-Handy.jpg' || tile.name.includes('-klein')),
+    `the strip should show the renamed photo as used, got ${JSON.stringify(strip)}`,
+  );
+  check(
+    ((await page.locator('.image-strip-notice').textContent()) ?? '').includes('2 Verweise'),
+    'the strip should report the rename',
+  );
+  // One Ctrl+Z restores the text (the editor has the focus again).
+  await page.keyboard.press('Control+z');
+  check((await editorText()) === sourceBeforeRename, 'Ctrl+Z should restore all references in one step');
+  await page.keyboard.press('Control+y');
+  check((await editorText()) === sourceAfterRename, 'redo should bring the new references back');
+  await page.keyboard.press('Control+End');
+  for (let i = 0; i < '\n#image("bilder/Gehäuse-offen.jpg")'.length; i++) {
+    await page.keyboard.press('Backspace');
+  }
+  check(
+    !(await editorText()).includes('"bilder/Gehäuse-offen.jpg"') &&
+      (await editorText()).includes('"bilder/Gehäuse-offen-klein.jpg"'),
+    'the test reference should be gone again',
   );
 
   // The deleted pictures come back; the document compiles again.
@@ -840,6 +1084,72 @@ try {
     `the inserted slides should compile: ${await page.locator('.error-banner').allTextContents()}`,
   );
   check((await slideCount()) === 5, `every slide block should add one slide, got ${await slideCount()} of 5`);
+
+  // 6j'. A video dropped on a presentation: stored in bilder/ with a poster
+  // image taken from it, inserted as slide of its own; the strip shows the
+  // video with the poster as picture and hides the poster itself.
+  const videoBase64 = readFileSync(new URL('../../../examples/praesentation/bilder/06-nahaufnahme.mp4', import.meta.url)).toString('base64');
+  const uploadsBefore = await page.evaluate(() => window.__harness.uploads.length);
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.evaluate((base64) => {
+    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([bytes], 'Ablauf Montage.mp4', {type: 'video/mp4'}));
+    const target = document.querySelector('.cm-content');
+    const box = target.getBoundingClientRect();
+    target.dispatchEvent(
+      new DragEvent('drop', {dataTransfer: transfer, clientX: box.left + 40, clientY: box.bottom - 4, bubbles: true, cancelable: true}),
+    );
+  }, videoBase64);
+  await page.waitForFunction((count) => window.__harness.uploads.length === count + 2, uploadsBefore, {timeout: 30000});
+  const videoUploads = await page.evaluate((count) => window.__harness.uploads.slice(count), uploadsBefore);
+  check(
+    videoUploads[0].path.endsWith('/bilder/Ablauf-Montage.mp4') &&
+      videoUploads[0].size === Buffer.from(videoBase64, 'base64').length &&
+      videoUploads[1].path.endsWith('/bilder/Ablauf-Montage-vorschau.jpg') &&
+      videoUploads[1].size > 1000,
+    `the video should be stored unchanged with a poster image, got ${JSON.stringify(videoUploads)}`,
+  );
+  const videoSlide = '#videofolie("bilder/Ablauf-Montage.mp4", vorschau: image("bilder/Ablauf-Montage-vorschau.jpg"))[Folientitel]';
+  await page.waitForFunction((text) => document.querySelector('.cm-content')?.textContent?.includes(text), videoSlide, {timeout: 10000});
+  await page.keyboard.type('Ablauf');
+  await page.waitForFunction(
+    () => (document.querySelector('.typst-preview')?.shadowRoot?.querySelectorAll('.typst-page').length ?? 0) === 6,
+    null,
+    {timeout: 60000},
+  ).catch(() => undefined);
+  await previewIdle();
+  check(
+    (await page.locator('.error-banner').count()) === 0,
+    `the video slide should compile: ${await page.locator('.error-banner').allTextContents()}`,
+  );
+  check((await slideCount()) === 6, `the video should get a slide of its own, got ${await slideCount()} slides`);
+  await page.waitForSelector('.image-tile.video[data-name="Ablauf-Montage.mp4"]', {timeout: 20000});
+  check(
+    (await page.locator('.image-tile[data-name="Ablauf-Montage-vorschau.jpg"]').count()) === 0,
+    'the poster image should hide behind its video in the strip',
+  );
+  await page.waitForSelector('.image-tile.video.used .image-tile-play', {timeout: 10000});
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.click('.image-tile.video');
+  const videoChoices = await page.locator('.image-menu [data-as]').evaluateAll((items) => items.map((item) => item.dataset.as));
+  check(
+    JSON.stringify(videoChoices.slice(0, 2)) === '["videofolie","video"]',
+    `a video should offer a slide of its own or the video alone, got ${JSON.stringify(videoChoices)}`,
+  );
+  await page.click('.image-menu [data-as="video"]');
+  await page.waitForFunction(
+    () => document.querySelector('.cm-content')?.textContent?.includes('#video("bilder/Ablauf-Montage.mp4", vorschau: image("bilder/Ablauf-Montage-vorschau.jpg"))'),
+    null,
+    {timeout: 10000},
+  );
+  await previewIdle();
+  check(
+    (await page.locator('.error-banner').count()) === 0,
+    `the video alone should compile: ${await page.locator('.error-banner').allTextContents()}`,
+  );
   await shot('praesentation');
   await page.click('.help-toggle');
   const slideHelp = (await page.textContent('.help-dialog')) ?? '';
@@ -1078,6 +1388,9 @@ try {
   const enabledCount = await page.evaluate(
     () => document.querySelectorAll('.toolbar button:enabled').length,
   );
+  // Switching to the editor focuses it one frame later; wait for that, or it
+  // takes the focus from the toolbar again.
+  await page.waitForFunction(() => document.activeElement?.classList.contains('cm-content'));
   await page.focus('.toolbar button:enabled');
   for (let i = 1; i < enabledCount; i++) await page.keyboard.press('Tab');
   const lastFocused = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
@@ -1160,8 +1473,30 @@ try {
   const errors = await page.evaluate(() => window.__harness.errors);
   check(errors.length === 0, `page errors: ${errors.join(' | ')}`);
 
+  // 15b. Without write permission nothing can be fetched into bilder/.
+  await page.goto('http://localhost:5301/?readonly=1', {waitUntil: 'networkidle'});
+  await page.waitForSelector('.typst-preview svg', {timeout: 60000});
+  check(
+    (await page.locator('.image-strip-fetch').count()) === 0,
+    'a read-only document should not offer "Aus OpenCloud holen …"',
+  );
+  check(
+    (await page.locator('.image-tile').count()) === 0,
+    'a read-only document should not offer the pictures of the strip (insert, rename)',
+  );
+  check(
+    (await page.locator('.collab-status').count()) === 0,
+    'without a Yjs session the bar should show nothing about editing together',
+  );
+
   // 16. The assistant (#7) against the mocked Mistral services, see assistant-checks.mjs.
   await checkAssistant(browser, check);
+
+  // 17. "Namen vorschlagen …" of the image strip (#52) against the same mock.
+  await checkImageNames(browser, check);
+
+  // 18. Editing together (#38, #39): a shared Y.Doc with a second side, see yjs-checks.mjs.
+  await checkYjs(browser, check);
 } catch (error) {
   problems.push(`harness run failed: ${error.message}`);
 }
@@ -1170,7 +1505,7 @@ if (problems.length) {
   console.error(`✗ typst-editor harness\n  ${problems.join('\n  ')}`);
   console.error(consoleLines.slice(-30).join('\n'));
 } else {
-  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, own-templates, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant');
+  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, image-fetch, image-rename, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, own-templates, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant, image-names, yjs');
 }
 
 await browser.close();

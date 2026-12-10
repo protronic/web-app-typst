@@ -127,6 +127,18 @@ export class ProjectFiles {
   }
 
   /**
+   * Drops what is known about the paths (files moved by the editor itself):
+   * the next compile asks OpenCloud for them again.
+   */
+  async forget(paths: string[]): Promise<void> {
+    for (const path of paths) {
+      this.missing.delete(path);
+      if (!this.loaded.delete(path)) continue;
+      await this.unmapShadow(path);
+    }
+  }
+
+  /**
    * Re-reads the loaded files (changed elsewhere in OpenCloud) and retries
    * the missing ones (maybe created meanwhile) - the compiler does not ask
    * again for a path it could not read. Returns true when the next compile

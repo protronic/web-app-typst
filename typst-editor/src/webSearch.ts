@@ -1,9 +1,16 @@
 /**
- * Research on the web: Mistral's conversations API with its built-in web
- * search, in Mistral's own format and with Mistral's SDK, through the Mistral
- * services of the server (mistral.ts). They research with a model that can
- * search (their search model, whatever model is picked), set the tools
- * themselves and have nothing stored at Mistral.
+ * Research on the web, through the Mistral services of the server
+ * (mistral.ts), in one of two ways:
+ *
+ * - The search of the server itself (service `search`, `POST /v1/search`):
+ *   the search terms go to the server's own search, which answers with a few
+ *   hits (title, address, excerpt). No model takes part; the hits are the
+ *   result. Used wherever the server offers it.
+ * - Mistral's conversations API with its built-in web search (service
+ *   `web_search`), in Mistral's own format and with Mistral's SDK: the
+ *   fallback for an older server without `search`. It researches with a model
+ *   that can search (the server's search model, whatever model is picked),
+ *   sets the tools itself and has nothing stored at Mistral.
  *
  * Research is a step of the review dialog, like "Text auslesen": only the
  * search terms the dialog shows go out, on the click. The result comes back
@@ -112,6 +119,99 @@ export function sendSearchRequest(
   })();
   return {done, abort: () => controller.abort()};
 }
+
+// --- The search of the server itself ----------------------------------------------------
+
+/** The longest search terms the server takes, in characters. */
+export const OWN_SEARCH_QUERY_LIMIT = 400;
+
+/** The body of `POST /v1/search`: nothing but the search terms the dialog shows. */
+export function buildOwnSearchRequest(query: string): {query: string} {
+  return {query};
+}
+
+/** A hit of the server's search. */
+type SearchHit = {title: string; url: string; snippet: string};
+
+/** One line of Markdown text: no line breaks, no brackets that would end a link early. */
+const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
+/** The hits of an answer `{"results": [{title, url, snippet}]}`; what is no hit with a web address is left out. */
+function searchHits(body: unknown): SearchHit[] {
+  const results = (body as {results?: unknown} | null)?.results;
+  if (!Array.isArray(results)) return [];
+  const hits: SearchHit[] = [];
+  for (const entry of results as Array<{title?: unknown; url?: unknown; snippet?: unknown} | null>) {
+    const url = typeof entry?.url === 'string' ? entry.url.trim() : '';
+    if (!/^https?:\/\/[^\s()]+$/i.test(url) || hits.some((hit) => hit.url === url)) continue;
+    const title = typeof entry?.title === 'string' ? oneLine(entry.title).replace(/[[\]]/g, '') : '';
+    hits.push({title: title || url, url, snippet: typeof entry?.snippet === 'string' ? oneLine(entry.snippet) : ''});
+  }
+  return hits;
+}
+
+/** The hits as the dialog shows them: a list, each hit with its title and address as the source. */
+function hitsMarkdown(hits: SearchHit[]): string {
+  return hits.map((hit) => `- [${hit.title}](${hit.url})${hit.snippet ? `: ${hit.snippet}` : ''}`).join('\n');
+}
+
+/** A refusal of the server's search, with what its answer says. */
+class SearchFailure extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly retryAfter: number,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Sends the search terms to the server's search. The result is the list of
+ * hits as Markdown, its sources the hits; `abort()` cuts the connection, and
+ * the server stops the search with it.
+ */
+export function sendOwnSearch(request: {query: string}): RunningRequest {
+  const controller = new AbortController();
+  const done = (async () => {
+    const response = await postService('/v1/search', request, controller.signal);
+    if (!response.ok) {
+      let message = '';
+      try {
+        message = String(((await response.json()) as {message?: unknown}).message ?? '');
+      } catch {
+        // Not JSON: the answer of a proxy on the way.
+      }
+      throw new SearchFailure(response.status, message, Number(response.headers.get('retry-after')) || 0);
+    }
+    const hits = searchHits(await response.json());
+    return {text: hitsMarkdown(hits), stopReason: 'stop', sources: hits.map(({title, url}) => ({title, url}))};
+  })();
+  return {done, abort: () => controller.abort()};
+}
+
+/** A readable message from what the server's search reports. */
+export function describeOwnSearchError(err: unknown): string {
+  if (err instanceof SearchFailure) {
+    const {status, retryAfter} = err;
+    if (status === 401) return 'Die Sitzung ist abgelaufen. Bitte die Seite neu laden und erneut anmelden.';
+    if (status === 404) return 'Die Websuche ist auf diesem Server nicht eingerichtet.';
+    if (status === 429) {
+      const wait = retryAfter > 0 ? `in ${Math.ceil(retryAfter)} Sekunden` : 'später';
+      return `Das Anfragelimit ist erreicht. Bitte ${wait} noch einmal versuchen.`;
+    }
+    if (status === 504) return 'Die Suche des Servers hat zu lange gebraucht. Später noch einmal versuchen oder ohne Recherche senden.';
+    if (status >= 500) {
+      return `Die Suche des Servers ist gerade nicht erreichbar (Status ${status}). Später noch einmal versuchen oder ohne Recherche senden.`;
+    }
+    const detail = err.message.trim().slice(0, 300);
+    return `Der Server lehnt die Suchanfrage ab (Status ${status})${detail ? `: ${detail}` : '.'}`;
+  }
+  if (err instanceof TypeError) return 'Der Server ist nicht erreichbar (Netzverbindung prüfen).';
+  return `Die Recherche ist fehlgeschlagen: ${(err as {message?: string} | null)?.message ?? String(err)}`;
+}
+
+// --- Images the result names ------------------------------------------------------------
 
 export type WebImageLink = {alt: string; url: string};
 

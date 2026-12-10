@@ -7,8 +7,11 @@ import type {Plugin} from 'vite';
  * page. Everything is below `/llm/mistral`, in Mistral's own format:
  * `GET /v1/services` (what is offered and the name of the chat model),
  * `POST /v1/chat/completions` (streamed as server-sent events),
- * `POST /v1/ocr` (the document service), `POST /v1/conversations` (the
- * conversations API with web search, as server-sent events) and
+ * `POST /v1/ocr` (the document service; `ocrTexts` sets what it reads in images),
+ * `GET /v1/skills` and `GET /v1/skills/<name>` (skills, when `services` has
+ * `skills`), `POST /v1/search` (the search of the server itself, when
+ * `services` has `search`: hits as JSON, no model), `POST /v1/conversations`
+ * (the conversations API with web search, as server-sent events) and
  * `POST /v1/web_image` (an image the research names: a PNG for every
  * address on example.org but …/fehlt…, which the "site" answers with 404).
  * No real model is called and nothing is fetched from the web.
@@ -18,7 +21,10 @@ import type {Plugin} from 'vite';
  * cut the connection), DELETE resets both.
  */
 type Behaviour = {
-  /** What the server offers: `chat`, `ocr`, `web_search`, `web_images`. */
+  /**
+   * What the server offers: `chat`, `ocr`, `web_search`, `web_images`,
+   * `skills`, `search`. The default is an older server, without `search`.
+   */
   services: string[];
   /** The chat model the server uses, whatever a request names. */
   model: string;
@@ -26,6 +32,12 @@ type Behaviour = {
   models: Array<{id: string; effort: string}>;
   /** A fixed model for web search (`search_model`); empty: none. */
   searchModel: string;
+  /** The hits `POST /v1/search` answers with. */
+  searchResults: Array<{title: string; url: string; snippet: string}>;
+  /** Milliseconds the search takes. */
+  searchDelay: number;
+  /** Answer the search with this error status instead (429 with `Retry-After: 30`). */
+  searchStatus: number;
   /** Limit the server reports for the length of an answer (`max_tokens`); 0: none. */
   maxTokens: number;
   /** Answer text, streamed in pieces. */
@@ -36,6 +48,20 @@ type Behaviour = {
   delay: number;
   /** Answer chat completions and conversations with this error status instead. */
   status: number;
+  /**
+   * The texts the document service reads in the next images (`image_url`),
+   * one per request, "" for an image without text. Used up, or for a PDF: the
+   * document of two pages below.
+   */
+  ocrTexts: string[];
+  /** Answer the document service with this error status instead. */
+  ocrStatus: number;
+  /** The skills the server delivers when `services` has `skills`. */
+  skills: Array<{name: string; description: string; text: string}>;
+  /** Answer the list of skills with this error status instead. */
+  skillsStatus: number;
+  /** Answer the text of a skill with this error status instead. */
+  skillStatus: number;
 };
 
 type Entry = {
@@ -55,11 +81,38 @@ const defaults = (): Behaviour => ({
   model: 'mistral-large-latest',
   models: [],
   searchModel: '',
+  searchResults: [
+    {title: 'Drehmomente für Schrauben', url: 'https://example.org/drehmoment', snippet: 'M4, Festigkeitsklasse 8.8: 2,5 Nm.'},
+    {title: 'Schrauben [Tabelle]', url: 'https://example.com/tabelle?m=4', snippet: 'Anzugsmomente\nnach Norm.'},
+  ],
+  searchDelay: 40,
+  searchStatus: 0,
   maxTokens: 0,
   text: 'Antwort der nachgebildeten Mistral-Dienste.',
   finishReason: 'stop',
   delay: 15,
   status: 0,
+  ocrTexts: [],
+  ocrStatus: 0,
+  skills: [
+    {
+      name: 'pruefanweisung',
+      description: 'Gepflogenheiten einer Prüfanweisung mit Protokoll. Passt, wenn ein Prüfablauf beschrieben wird.',
+      text: '# Prüfanweisung\n\nJeder Prüfschritt nennt Prüfmerkmal, Sollwert mit Toleranz und Einheit.',
+    },
+    {
+      name: 'dateien-formatierung-erhalten',
+      description: 'Dateien mit Aufbau und Formatierung übernehmen.',
+      text: 'Erhalte Aufbau und Formatierung der Datei so genau, wie Typst es zulässt.',
+    },
+    {
+      name: 'dateien-nur-text',
+      description: 'Aus Dateien nur den Text übernehmen.',
+      text: 'Übernimm nur den Text der Datei.',
+    },
+  ],
+  skillsStatus: 0,
+  skillStatus: 0,
 });
 
 // What Mistral's OCR answers for a document of two pages with one image
@@ -160,8 +213,31 @@ export function mockGateway(base = '/llm'): Plugin {
       });
     }
     const offered = (service: string): boolean => behaviour.services.includes(service);
+    // Skills as mistral-services delivers them: the list without texts, one skill with its text.
+    if (route === 'GET /mistral/v1/skills') {
+      if (!offered('skills')) return refuse(404, 'skills are not offered');
+      if (behaviour.skillsStatus) return refuse(behaviour.skillsStatus, `mock status ${behaviour.skillsStatus}`);
+      return answer(200, {skills: behaviour.skills.map(({name, description}) => ({name, description}))});
+    }
+    if (req.method === 'GET' && path.startsWith('/mistral/v1/skills/')) {
+      if (!offered('skills')) return refuse(404, 'skills are not offered');
+      if (behaviour.skillStatus) return refuse(behaviour.skillStatus, `mock status ${behaviour.skillStatus}`);
+      const skill = behaviour.skills.find(({name}) => name === path.slice('/mistral/v1/skills/'.length));
+      return skill ? answer(200, skill) : refuse(404, 'unknown skill');
+    }
     if (route === 'POST /mistral/v1/ocr') {
       if (!offered('ocr')) return refuse(404, 'ocr is not offered');
+      if (behaviour.ocrStatus) return refuse(behaviour.ocrStatus, `mock status ${behaviour.ocrStatus}`);
+      const document = (entry.body as {document?: {type?: unknown}} | null)?.document;
+      if (document?.type === 'image_url' && behaviour.ocrTexts.length) {
+        const markdown = behaviour.ocrTexts.shift()!;
+        return answer(200, {
+          pages: [{index: 0, markdown, images: [], dimensions: {dpi: 200, height: 600, width: 800}}],
+          model: 'mistral-ocr-latest',
+          document_annotation: null,
+          usage_info: {pages_processed: 1, doc_size_bytes: 1},
+        });
+      }
       return answer(200, {
         pages: OCR_PAGES,
         model: 'mistral-ocr-latest',
@@ -174,6 +250,25 @@ export function mockGateway(base = '/llm'): Plugin {
       if (behaviour.status) return refuse(behaviour.status, `mock status ${behaviour.status}`);
       if (!Array.isArray((entry.body as {messages?: unknown} | null)?.messages)) return refuse(400, 'messages must be a list');
       return complete(res, entry);
+    }
+    // The search of the server itself: the hits in one piece, no model, no stream.
+    if (route === 'POST /mistral/v1/search') {
+      if (!offered('search')) return refuse(404, 'search is not offered');
+      if (behaviour.searchStatus) {
+        if (behaviour.searchStatus === 429) res.setHeader('Retry-After', '30');
+        return refuse(behaviour.searchStatus, `mock status ${behaviour.searchStatus}`);
+      }
+      const query = (entry.body as {query?: unknown} | null)?.query;
+      if (typeof query !== 'string' || !query.trim()) return refuse(400, 'query is missing');
+      if (query.trim().length > 400) return refuse(400, 'query must be at most 400 characters');
+      let closed = false;
+      res.on('close', () => {
+        closed = true;
+        if (!entry.completed) entry.aborted = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, behaviour.searchDelay));
+      if (closed) return;
+      return answer(200, {results: behaviour.searchResults});
     }
     if (route === 'POST /mistral/v1/conversations') {
       if (!offered('web_search')) return refuse(404, 'web_search is not offered');

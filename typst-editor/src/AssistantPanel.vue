@@ -18,7 +18,20 @@
         <option v-for="entry in models" :key="entry.id" :value="entry.id">{{ modelLabel(entry) }}</option>
       </select>
     </label>
-    <label class="ai-kind">
+    <label v-if="skills" class="ai-kind">
+      Skill
+      <select
+        v-model="skillName"
+        data-ai="skill"
+        :disabled="busy"
+        title="Gibt die Anweisungen dieses Skills vom Server mit; der Text steht im Prüfdialog und ist dort änderbar"
+      >
+        <option value="">Ohne Skill</option>
+        <option v-for="entry in skills" :key="entry.name" :value="entry.name" :title="entry.description">{{ entry.name }}</option>
+      </select>
+    </label>
+    <p v-if="skills && pickedSkill?.description" class="ai-muted" data-ai="skill-description">{{ pickedSkill.description }}</p>
+    <label v-if="!skills" class="ai-kind">
       Dokumentart
       <select
         v-model="documentKind"
@@ -29,6 +42,8 @@
         <option v-for="entry in DOCUMENT_CONTEXTS" :key="entry.id" :value="entry.id">{{ entry.label }}</option>
       </select>
     </label>
+
+    <p v-if="skillsError" class="ai-notice error" data-ai="skills-error" role="status">{{ skillsError }}</p>
 
     <textarea
       v-model="prompt"
@@ -163,7 +178,24 @@
           <textarea ref="instructionField" v-model="draft.instruction" class="ai-field" data-ai="instruction" rows="4" />
         </label>
 
-        <label>
+        <label v-if="skills">
+          Skill (Anweisungen vom Server, die mitgehen)
+          <select :value="draft.skill" data-ai="review-skill" @change="setSkill(($event.target as HTMLSelectElement).value)">
+            <option value="">Ohne Skill</option>
+            <option v-for="entry in skills" :key="entry.name" :value="entry.name" :title="entry.description">{{ entry.name }}</option>
+          </select>
+          <span v-if="draft.skillLoading" class="ai-muted" data-ai="skill-loading">Der Text des Skills wird geladen …</span>
+          <span v-else-if="draft.skillError" class="ai-warning" data-ai="skill-error" role="alert">{{ draft.skillError }}</span>
+          <textarea
+            v-else-if="draft.skill"
+            v-model="draft.skillText"
+            class="ai-field"
+            data-ai="skill-text"
+            aria-label="Text des Skills"
+            rows="6"
+          />
+        </label>
+        <label v-else>
           Dokumentart (Kontext, der mitgeht)
           <select :value="draft.documentKind" data-ai="review-kind" @change="setKind(($event.target as HTMLSelectElement).value)">
             <option v-for="entry in DOCUMENT_CONTEXTS" :key="entry.id" :value="entry.id">{{ entry.label }}</option>
@@ -233,6 +265,27 @@
             </span>
           </label>
           <p class="ai-muted">Bilder gehen nur mit, wenn sie hier angekreuzt sind.</p>
+        </fieldset>
+
+        <fieldset v-if="draft.more.length" data-ai="more-images">
+          <legend>Weitere Bilder aus bilder/</legend>
+          <div class="ai-picks">
+            <label v-for="image in draft.more" :key="image.path" class="ai-check ai-pick" :title="image.path">
+              <input v-model="image.include" type="checkbox" :disabled="image.loading" @change="loadImage(image)" />
+              <img v-if="image.preview" :src="image.preview" alt="" />
+              <span v-else class="ai-pick-blank" aria-hidden="true"><ToolbarIcon name="image" /></span>
+              <span>
+                {{ image.name }}
+                <template v-if="image.loading"> (wird gelesen …)</template>
+                <template v-else-if="image.error"> ({{ image.error }})</template>
+                <template v-else-if="image.loaded"> ({{ Math.round(image.loaded.bytes / 1024) }} kB)</template>
+              </span>
+            </label>
+          </div>
+          <p class="ai-muted">
+            Ein angekreuztes Bild geht mit seinem Namen mit, auch wenn der Ausschnitt es nicht nennt; der Vorschlag kann
+            es dann mit image("bilder/…") einbinden. Gibt es eine kleine Kopie, geht sie mit.
+          </p>
         </fieldset>
 
         <fieldset class="ai-context" data-ai="context-sources">
@@ -342,7 +395,7 @@
                 rows="6"
               />
             </div>
-            <label v-if="draft.files.length" class="ai-file-mode">
+            <label v-if="draft.files.length && !skills" class="ai-file-mode">
               Umgang mit den Dateien
               <select
                 :value="draft.fileMode"
@@ -404,7 +457,7 @@
                     ? 'Recherchiert …'
                     : draft.research.text
                       ? 'Neu recherchieren'
-                      : 'Recherchieren (sendet die Suchanfrage an Mistral)'
+                      : `Recherchieren (sendet die Suchanfrage an ${ownSearch ? 'die Suche des Servers' : 'Mistral'})`
                 }}
               </button>
               <button v-if="draft.research.running" type="button" class="ai-btn" data-ai="research-abort" @click="abortResearch">
@@ -462,7 +515,13 @@
                 </ul>
               </div>
             </template>
-            <p class="ai-muted">
+            <p v-if="ownSearch" class="ai-muted">
+              Recherche: Suche des Servers, ohne Modell. „Recherchieren“ schickt nur die Suchanfrage sofort an die Suche
+              des Servers, nicht erst mit „Senden“; der Server fragt damit Suchmaschinen im Internet. Die Treffer (Titel,
+              Adresse und Ausschnitt, als Markdown) lassen sich hier bearbeiten und gehen angekreuzt mit „Senden“ an das
+              gewählte Modell.
+            </p>
+            <p v-else class="ai-muted">
               {{ researchPlace }} „Recherchieren“ schickt nur die Suchanfrage sofort an Mistral, nicht erst mit „Senden“;
               die Suche berechnet Mistral zusätzlich. Das Ergebnis (Markdown mit Quellen) lässt sich hier bearbeiten und
               geht angekreuzt mit „Senden“ an das gewählte Modell.
@@ -637,17 +696,21 @@ import {
   toBase64,
 } from './assistant';
 import {type DocumentImage, documentRequest, readDocument} from './documentService';
-import {describeMistralError, type OfferedModel} from './mistral';
+import {describeMistralError, loadServices, loadSkills, loadSkillText, type OfferedModel, type Skill} from './mistral';
 import {
+  buildOwnSearchRequest,
   buildResearchRequest,
+  describeOwnSearchError,
+  OWN_SEARCH_QUERY_LIMIT,
   fetchWebImage,
   researchMarkdown,
   searchRequestBody,
+  sendOwnSearch,
   sendSearchRequest,
   webImageExtension,
   webImagesIn,
 } from './webSearch';
-import {downscaleImage, safeFileName} from './images';
+import {IMAGE_FOLDER, downscaleImage, safeFileName} from './images';
 import type {PickedFile} from './ocContext';
 import {officeText} from './officeText';
 
@@ -658,6 +721,15 @@ export type AssistantContext = {
   from: number;
   to: number;
   diagnostics: AssistantDiagnostic[];
+};
+/** An image of bilder/ a request can take along although the excerpt does not name it. */
+export type FolderImage = {
+  /** File name as the image strip shows it. */
+  name: string;
+  /** The file that is sent, as a document names it: `bilder/foto.jpg`, or its small copy. */
+  path: string;
+  /** URL of a thumbnail, if there is one. */
+  preview?: string;
 };
 /** A quick action (by its id) to start with a file that is picked already. */
 export type AssistantStart = {action: string; file: PickedFile};
@@ -678,6 +750,8 @@ const props = defineProps<{
   applyChange: (from: number, to: number, expected: string, insert: string) => boolean;
   /** Reads an image by its path as written in the document. */
   readImage?: (path: string) => Promise<ArrayBuffer>;
+  /** The images of bilder/ as the image strip shows them; offered as further context. */
+  folderImages?: FolderImage[];
   /** Opens OpenCloud's file dialog; `onPicked` gets the chosen file. Without it no files are offered. */
   pickFile?: (fileTypes: string[], onPicked: (file: PickedFile) => void) => void;
   /** The server offers Mistral's document service: "Text auslesen" for PDFs and scans. */
@@ -686,6 +760,12 @@ const props = defineProps<{
   saveImage?: (name: string, data: ArrayBuffer) => Promise<string>;
   /** The server offers web search: the review dialog can research on the web as context. */
   webSearch?: boolean;
+  /**
+   * The server has a search of its own (service `search`): the research asks
+   * it for hits, without a model. Without it the research goes to Mistral's
+   * web search (service `web_search`, an older server).
+   */
+  ownSearch?: boolean;
   /** The server fetches images the research names (service `web_images`), for bilder/. */
   webImages?: boolean;
   /** Opens the review dialog for this action and file, once; answered with `started`. */
@@ -695,6 +775,7 @@ const props = defineProps<{
 const emit = defineEmits<{(event: 'close'): void; (event: 'started'): void}>();
 
 const KIND_SETTING = 'typst-editor.aiDocumentKind';
+const SKILL_SETTING = 'typst-editor.aiSkill';
 const MODEL_SETTING = 'typst-editor.aiModel';
 const SCOPES: Scope[] = ['selection', 'section', 'document', 'none'];
 // Long side the models work with; larger photos only cost tokens.
@@ -742,7 +823,7 @@ const pickedModel = computed(() => props.models?.find((entry) => entry.id === mo
 
 /** Where the data goes; shown in the side panel and in the review dialog. */
 const place = computed(() => placeInfo(pickedModel.value ? modelLabel(pickedModel.value) : (props.model ?? '')));
-/** Who researches: the server's search model, whatever model is picked. */
+/** Who researches without a search of the server's own: its search model, whatever model is picked. */
 const researchPlace = computed(() => `Recherche: ${placeInfo(props.searchModel ?? '')}`.replace(/([^.])$/, '$1.'));
 /** The buttons of the review dialog that send at once, named in the note of the panel. */
 const immediateNote = computed(() => {
@@ -786,6 +867,75 @@ watch(documentKind, (id) => {
   }
 });
 
+// --- Skills of the server ---------------------------------------------------------
+
+/**
+ * The skills the server delivers, asked for when the assistant opens. While
+ * there are none (an older server, a failed request, an empty list) the fixed
+ * texts of "Dokumentart" and "Umgang mit den Dateien" stay.
+ */
+const skills = ref<Skill[] | null>(null);
+const skillsError = ref('');
+
+function rememberedSkill(): string {
+  try {
+    return window.localStorage.getItem(SKILL_SETTING) ?? '';
+  } catch {
+    // Without storage the choice lasts for this session.
+    return '';
+  }
+}
+
+const storedSkill = ref(rememberedSkill());
+/** The chosen skill: the one remembered in the browser while the server still lists it. */
+const skillName = computed({
+  get: () => (skills.value?.some((entry) => entry.name === storedSkill.value) ? storedSkill.value : ''),
+  set: (name: string) => {
+    storedSkill.value = name;
+    try {
+      window.localStorage.setItem(SKILL_SETTING, name);
+    } catch {
+      // See rememberedSkill.
+    }
+  },
+});
+const pickedSkill = computed(() => skills.value?.find((entry) => entry.name === skillName.value));
+
+const skillTexts = new Map<string, Promise<string>>();
+/** The text of a skill, asked for once; a failed request is made again with the next choice. */
+function skillText(name: string): Promise<string> {
+  let loading = skillTexts.get(name);
+  if (!loading) {
+    loading = loadSkillText(name);
+    skillTexts.set(name, loading);
+    loading.catch(() => skillTexts.delete(name));
+  }
+  return loading;
+}
+const skillFailure = (name: string, err: unknown): string =>
+  `Der Skill „${name}“ konnte nicht geladen werden (${err instanceof Error ? err.message : String(err)}). Die Anfrage geht ohne ihn; mit einer neuen Auswahl wird er noch einmal abgerufen.`;
+
+void loadServices()
+  .then(async ({services}) => {
+    if (!services.includes('skills')) return;
+    const list = await loadSkills();
+    if (list.length) skills.value = list;
+  })
+  .catch((err: unknown) => {
+    skillsError.value = `Die Skills des Servers konnten nicht geladen werden (${
+      err instanceof Error ? err.message : String(err)
+    }). Es gelten die festen Texte für „Dokumentart“ und „Umgang mit den Dateien“.`;
+  });
+
+// The text is asked for when a skill is chosen, so the dialog has it at hand.
+watch(skillName, (name) => {
+  skillsError.value = '';
+  if (!name) return;
+  skillText(name).catch((err: unknown) => {
+    if (skillName.value === name) skillsError.value = skillFailure(name, err);
+  });
+});
+
 const prompt = ref('');
 const notice = ref('');
 const noticeIsError = ref(false);
@@ -797,7 +947,16 @@ function say(text: string, isError = false): void {
 
 // --- The review dialog -----------------------------------------------------------
 
-type DraftImage = {path: string; include: boolean; loading: boolean; error: string; loaded?: AssistantImage};
+type DraftImage = {
+  path: string;
+  include: boolean;
+  loading: boolean;
+  error: string;
+  loaded?: AssistantImage;
+  /** Only for an image of bilder/ the excerpt does not name: its name in the strip and a thumbnail. */
+  name?: string;
+  preview?: string;
+};
 /** A file picked in OpenCloud's file dialog. */
 type DraftFile = {
   name: string;
@@ -883,10 +1042,17 @@ type Draft = {
   anchor: number;
   diagnostics: Array<{text: string; include: boolean}>;
   images: DraftImage[];
+  /** Images of bilder/ the excerpt does not name; they go along only when ticked. */
+  more: DraftImage[];
   files: DraftFile[];
   /** How the files are to be converted (FILE_MODES) and its text, editable. */
   fileMode: string;
   fileModeText: string;
+  /** The skill of the server (its name, "" for none) and its text, editable; only where the server delivers skills. */
+  skill: string;
+  skillText: string;
+  skillLoading: boolean;
+  skillError: string;
   previous?: string;
   error: string;
 };
@@ -902,11 +1068,34 @@ function scopeRange(scope: Scope, source: string, selection: Range, anchor: numb
   return {from: selection.to, to: selection.to};
 }
 
-function draftImages(excerpt: string, previous: DraftImage[] = []): DraftImage[] {
-  if (!props.readImage) return [];
-  return imagesIn(excerpt).map(
-    (path) => previous.find((image) => image.path === path) ?? {path, include: false, loading: false, error: ''},
+/**
+ * The images the dialog offers: those the excerpt names, ticked from the
+ * start, and the others of bilder/, to be ticked. An image keeps its state
+ * when the excerpt changes.
+ */
+function offerImages(current: Pick<Draft, 'images' | 'more'>, excerpt: string): void {
+  if (!props.readImage) return;
+  const previous = [...current.images, ...current.more];
+  const kept = (path: string): DraftImage | undefined => previous.find((image) => image.path === path);
+  const named = imagesIn(excerpt);
+  // An image the excerpt names newly is ticked, also one that was offered among the others before.
+  const images = named.map(
+    (path) =>
+      current.images.find((image) => image.path === path) ??
+      Object.assign(kept(path) ?? {path, loading: false, error: ''}, {include: true}),
   );
+  const inExcerpt = new Set(named.map((path) => path.replace(/^\.\//, '')));
+  const more = (props.folderImages ?? [])
+    .filter((image) => !inExcerpt.has(image.path) && !inExcerpt.has(`${IMAGE_FOLDER}/${image.name}`))
+    .map((image) => {
+      const entry = kept(image.path) ?? {path: image.path, include: false, loading: false, error: ''};
+      return Object.assign(entry, {name: image.name, preview: image.preview});
+    });
+  const paths = (list: DraftImage[]): string => list.map((image) => image.path).join('\n');
+  if (paths(images) !== paths(current.images)) current.images = images;
+  if (paths(more) !== paths(current.more)) current.more = more;
+  // Through the draft, so the dialog follows the reading.
+  for (const image of current.images) void loadImage(image);
 }
 
 /**
@@ -951,12 +1140,21 @@ function prepare(action?: QuickAction, picked?: PickedFile): void {
     selection,
     anchor,
     diagnostics: context.diagnostics.map((entry) => ({text: entry.text, include: entry.error || kind === 'fix'})),
-    images: draftImages(excerpt),
+    images: [],
+    more: [],
     files: [],
     fileMode: action?.fileMode ?? '',
     fileModeText: fileModeText(action?.fileMode ?? ''),
+    skill: '',
+    skillText: '',
+    skillLoading: false,
+    skillError: '',
     error: '',
   };
+  // The remembered skill; without one, the skill that stands for the file mode of the action.
+  const modeSkill = FILE_MODES.find((mode) => mode.id && mode.id === action?.fileMode)?.skill;
+  setSkill(skillName.value || (skills.value?.find((entry) => entry.name === modeSkill)?.name ?? ''));
+  offerImages(draft.value, scope === 'none' ? '' : excerpt);
   say('');
   void nextTick(() => (action?.search && props.webSearch ? researchField : instructionField).value?.focus());
   if (picked) attachFile(picked);
@@ -968,6 +1166,28 @@ function setKind(id: string): void {
   if (!current) return;
   current.documentKind = id;
   current.context = kindContext(id);
+}
+
+/** Chooses the skill of the dialog and fetches its text. */
+function setSkill(name: string): void {
+  const current = draft.value;
+  if (!current) return;
+  current.skill = name;
+  current.skillText = '';
+  current.skillError = '';
+  current.skillLoading = !!name;
+  if (!name) return;
+  const chosen = (): boolean => draft.value === current && current.skill === name;
+  skillText(name)
+    .then((text) => {
+      if (chosen()) current.skillText = text;
+    })
+    .catch((err: unknown) => {
+      if (chosen()) current.skillError = skillFailure(name, err);
+    })
+    .finally(() => {
+      if (chosen()) current.skillLoading = false;
+    });
 }
 
 const fileModeText = (id: string): string => FILE_MODES.find((mode) => mode.id === id)?.text ?? '';
@@ -987,11 +1207,11 @@ function setScope(scope: Scope): void {
   current.range = scopeRange(scope, source, current.selection, current.anchor);
   current.original = source.slice(current.range.from, current.range.to);
   current.excerpt = current.original;
-  current.images = draftImages(current.excerpt, current.images);
+  offerImages(current, scope === 'none' ? '' : current.excerpt);
 }
 
 async function loadImage(image: DraftImage): Promise<void> {
-  if (!image.include || image.loaded || !props.readImage) return;
+  if (!image.include || image.loaded || image.loading || !props.readImage) return;
   image.loading = true;
   image.error = '';
   try {
@@ -1116,34 +1336,51 @@ async function readFile(file: DraftFile): Promise<void> {
 let researching: {handle: RunningRequest; aborted: boolean} | undefined;
 
 /**
- * Sends the search terms to the research (the server's search model) and
- * takes its result, Markdown with sources, into the dialog. A request of its
- * own, made on the click and listed in the log.
+ * Sends the search terms to the research (the server's own search, or on an
+ * older server its search model) and takes the result, Markdown with sources,
+ * into the dialog. A request of its own, made on the click and listed in the
+ * log.
  */
 async function startResearch(): Promise<void> {
   const current = draft.value;
   const research = current?.research;
   if (!current || !research || research.running || !research.query.trim()) return;
-  const request = buildResearchRequest(research.query.trim());
-  const entry = record('Recherche', searchRequestBody(request));
+  const query = research.query.trim();
+  const own = !!props.ownSearch;
+  if (own && query.length > OWN_SEARCH_QUERY_LIMIT) {
+    current.error = `Die Suchanfrage ist zu lang (${query.length} Zeichen, höchstens ${OWN_SEARCH_QUERY_LIMIT}).`;
+    return;
+  }
+  const ownRequest = buildOwnSearchRequest(query);
+  const request = buildResearchRequest(query);
+  const entry = record('Recherche', own ? ownRequest : searchRequestBody(request));
   research.running = true;
   research.text = '';
   research.searches = [];
   research.sources = [];
   dropResearchImages(research);
   current.error = '';
-  const handle = sendSearchRequest(
-    request,
-    (text) => {
-      research.text = text;
-    },
-    (query) => research.searches.push(query),
-  );
+  // The server's search runs with the terms as they are; Mistral's model names its own.
+  if (own) research.searches.push(query);
+  const handle = own
+    ? sendOwnSearch(ownRequest)
+    : sendSearchRequest(
+        request,
+        (text) => {
+          research.text = text;
+        },
+        (terms) => research.searches.push(terms),
+      );
   const running = {handle, aborted: false};
   researching = running;
   try {
     const answer = await handle.done;
     if (running.aborted) return;
+    if (own && !answer.text) {
+      entry.outcome = 'keine Treffer';
+      current.error = 'Die Suche hat keine Treffer geliefert. Andere Suchbegriffe versuchen.';
+      return;
+    }
     if (!answer.text.trim()) throw new Error('Die Recherche hat keinen Text geliefert.');
     research.sources = answer.sources ?? [];
     research.text = researchMarkdown(answer.text, research.sources);
@@ -1158,7 +1395,7 @@ async function startResearch(): Promise<void> {
     entry.outcome = 'Fehler';
     research.text = '';
     research.include = false;
-    if (draft.value === current) current.error = describeMistralError(err, 'web_search');
+    if (draft.value === current) current.error = own ? describeOwnSearchError(err) : describeMistralError(err, 'web_search');
   } finally {
     if (running.aborted) entry.outcome = 'abgebrochen';
     research.running = false;
@@ -1491,15 +1728,21 @@ const draftParts = computed((): RequestParts | null => {
         .filter((file) => !file.read)
         .map((file) => file.loaded!),
     ],
+    folderImages: current.more.flatMap((image) => (image.include && image.loaded ? [image.loaded] : [])),
     files: current.files
       .filter((file) => file.include && !!file.loaded && (file.kind === 'text' || file.kind === 'office' || !!file.read))
       .map((file) => ({name: file.name, text: file.text})),
     documents: sentFiles(current, 'pdf')
       .filter((file) => !file.read)
       .map((file) => file.loaded!),
-    context: current.documentKind ? current.context : '',
+    // The fixed texts only where the server delivers no skills.
+    context: !skills.value && current.documentKind ? current.context : '',
     // Only with a file that goes along.
-    fileMode: current.fileMode && current.files.some((file) => file.include && !!file.loaded) ? current.fileModeText : '',
+    fileMode:
+      !skills.value && current.fileMode && current.files.some((file) => file.include && !!file.loaded)
+        ? current.fileModeText
+        : '',
+    skill: skills.value && current.skill && !current.skillLoading ? {name: current.skill, text: current.skillText} : undefined,
     research: current.research?.include && !current.research.running ? current.research.text : '',
     screenshots: current.shots
       .filter((shot) => shot.include && !!shot.loaded)
@@ -1533,25 +1776,19 @@ const canSend = computed(
   () =>
     !!draft.value &&
     !!draft.value.instruction.trim() &&
-    !draft.value.images.some((image) => image.loading) &&
+    !draft.value.skillLoading &&
+    ![...draft.value.images, ...draft.value.more].some((image) => image.loading) &&
     !draft.value.files.some((file) => file.loading || file.reading) &&
     !draft.value.research?.running &&
     !draft.value.research?.savingImages &&
     !draft.value.shots.some((shot) => shot.loading || shot.saving),
 );
 
-// The images offered are those the excerpt names, also after it was edited.
-watch(
-  () => draft.value?.excerpt,
-  (excerpt) => {
-    const current = draft.value;
-    if (!current || excerpt === undefined) return;
-    const images = draftImages(current.scope === 'none' ? '' : excerpt, current.images);
-    if (images.map((image) => image.path).join('\n') !== current.images.map((image) => image.path).join('\n')) {
-      current.images = images;
-    }
-  },
-);
+// The images offered follow the excerpt, also after it was edited, and the folder bilder/.
+watch([() => draft.value?.excerpt, () => props.folderImages], ([excerpt]) => {
+  const current = draft.value;
+  if (current && excerpt !== undefined) offerImages(current, current.scope === 'none' ? '' : excerpt);
+});
 
 /** The files that go along, for the label of the tab "Datei". */
 const includedFiles = computed(() => draft.value?.files.filter((file) => file.include && !file.error).length ?? 0);
@@ -2240,6 +2477,35 @@ ul.ai-warning,
   display: flex;
   align-items: flex-start;
   gap: 4px;
+}
+
+.ai-picks {
+  display: flex;
+  flex: 0 0 100%;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+.ai-pick {
+  align-items: center;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ai-pick img,
+.ai-pick-blank {
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border: 1px solid var(--te-border);
+  border-radius: 3px;
+  flex: none;
+}
+.ai-pick-blank {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--te-muted);
 }
 
 .ai-file {

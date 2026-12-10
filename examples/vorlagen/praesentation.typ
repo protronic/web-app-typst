@@ -70,7 +70,23 @@
   })
 }
 
-// Dünne Fußzeile: Kurztitel und Autor links, Foliennummer rechts.
+// Foliennummer mit kleinem Fortschrittsbalken davor: wie weit der Vortrag ist.
+#let _seitenangabe = context {
+  let n = counter(page).get().first()
+  let gesamt = calc.max(counter(page).final().first(), 1)
+  let breite = 2.2cm
+  let dicke = 2.4pt
+  grid(
+    columns: (breite, auto),
+    column-gutter: 0.3cm,
+    align: (left + horizon, right + horizon),
+    box(width: breite, height: dicke, radius: dicke / 2, fill: linie, clip: true,
+      box(width: breite * calc.min(n / gesamt, 1), height: dicke, radius: dicke / 2, fill: akzent)),
+    counter(page).display(),
+  )
+}
+
+// Dünne Fußzeile: Kurztitel und Autor links, Fortschritt und Foliennummer rechts.
 #let _fuss = context {
   set text(font: sans, size: 8pt, fill: grau)
   let angaben = _angaben.get()
@@ -78,7 +94,7 @@
   block(width: 100%, height: fuss-hoehe, {
     place(top + left, dx: -rand-x, line(length: folie-breite, stroke: 0.5pt + linie))
     place(left + horizon, links.join[ #sym.dot.c ])
-    place(right + horizon, counter(page).display())
+    place(right + horizon, _seitenangabe)
   })
 }
 
@@ -89,6 +105,94 @@
   set par(leading: 0.55em, spacing: 0.9em)
   set list(marker: text(fill: akzent, sym.bullet), indent: 0.1em, body-indent: 0.5em, spacing: 0.75em)
   set enum(indent: 0.1em, body-indent: 0.5em, spacing: 0.75em)
+  body
+}
+
+// ── Hervorhebungen ──────────────────────────────────────────────────────
+// Für einzelne Wörter, Zahlen und Botschaften im Folientext, sparsam:
+//
+//   #betont[Text]          fett in der Akzentfarbe: das Wichtigste im Satz
+//   #markiert[Text]        Textmarker hinter dem Text
+//   #status("offen")       kleines Etikett: "offen", "läuft", "erledigt";
+//                          anderer Text mit eigener Farbe: #status("geplant", farbe: grau)
+//   #kernaussage[Text]     Kasten mit Akzentbalken: die Botschaft der Folie
+//   #kennzahlen(([98 %], [Ausbeute]), ([12 h], [Aufwand je Gerät]))
+//                          große Zahlen mit Beschriftung nebeneinander
+//   #show: zahlen-und-status
+//                          (einmal nach dem Deckblatt) färbt Zahlen mit Einheit
+//                          (12 h, 80 %, 450 €, 3 Tage) in der Akzentfarbe, die
+//                          Wörter „offen“ rot und „erledigt“ grün.
+// Farben der Hervorhebungen: Textmarker und Linie über den Kennzahlen.
+#let markerfarbe = akzent.lighten(80%)
+#let schmuckfarbe = akzent
+
+#let farbe-offen = rgb("#c0392b")
+#let farbe-laeuft = rgb("#c77c02")
+#let farbe-erledigt = rgb("#2e7d32")
+#let _status-farben = (
+  "offen": farbe-offen,
+  "läuft": farbe-laeuft,
+  "in arbeit": farbe-laeuft,
+  "erledigt": farbe-erledigt,
+  "fertig": farbe-erledigt,
+)
+
+#let betont(body) = text(fill: akzent, weight: 700, body)
+
+#let markiert(body) = highlight(
+  fill: markerfarbe,
+  top-edge: "ascender",
+  bottom-edge: "descender",
+  extent: 0.1em,
+  radius: 2pt,
+  body,
+)
+
+#let status(wert, farbe: auto) = {
+  let schluessel = if type(wert) == str { lower(wert) } else { none }
+  let f = if farbe != auto { farbe } else { _status-farben.at(schluessel, default: grau) }
+  // outset statt inset in der Höhe: das Etikett macht die Zeile nicht höher.
+  box(
+    inset: (x: 0.5em),
+    outset: (y: 0.25em),
+    radius: 0.7em,
+    fill: f.lighten(88%),
+    stroke: 0.6pt + f.lighten(35%),
+    text(font: sans, size: 0.7em, weight: 700, tracking: 0.04em, fill: f, upper(wert)),
+  )
+}
+
+#let kernaussage(body) = block(
+  width: 100%,
+  inset: (left: 0.6cm, right: 0.5cm, y: 0.4cm),
+  fill: akzent-hell,
+  stroke: (left: 4pt + akzent),
+  radius: (right: 4pt),
+  text(font: sans, size: 21pt, weight: 700, fill: akzent.darken(10%), body),
+)
+
+#let kennzahlen(..paare) = {
+  let werte = paare.pos()
+  grid(
+    columns: (1fr,) * werte.len(),
+    column-gutter: 0.8cm,
+    ..werte.map(((zahl, beschriftung)) => block(
+      width: 100%,
+      inset: (top: 0.3cm),
+      stroke: (top: 2.5pt + schmuckfarbe),
+      stack(
+        spacing: 0.3cm,
+        text(font: sans, size: 34pt, weight: 700, fill: akzent, top-edge: "cap-height", bottom-edge: "baseline", zahl),
+        text(font: sans, size: 13pt, fill: grau, beschriftung),
+      ),
+    )),
+  )
+}
+
+#let zahlen-und-status(body) = {
+  show regex("\\d[\\d.,]*\\s?(h\\b|%|€|Std\\.|Tage?\\b|Wochen?\\b)"): set text(fill: akzent, weight: 700)
+  show regex("\\b[Oo]ffen\\b"): set text(fill: farbe-offen, weight: 700)
+  show regex("\\b[Ee]rledigt\\b"): set text(fill: farbe-erledigt, weight: 700)
   body
 }
 
@@ -157,8 +261,99 @@
     block(width: 100%, height: leiste, inset: (x: rand-x), {
       set text(font: sans)
       place(left + horizon, text(size: 18pt, beschriftung))
-      place(right + horizon, text(size: 8pt, fill: grau, context counter(page).display()))
+      place(right + horizon, text(size: 8pt, fill: grau, _seitenangabe))
     }),
+  )
+]
+
+// ── Videos ──────────────────────────────────────────────────────────────
+// Ein Video (MP4) aus `bilder/`, der Pfad zählt vom Dokument aus:
+//
+//   #videofolie("bilder/ablauf.mp4", vorschau: image("bilder/ablauf-vorschau.jpg"))[Titel]
+//   #video("bilder/ablauf.mp4", vorschau: image("bilder/ablauf-vorschau.jpg"), breite: 60%)
+//
+// Typst spielt keine Videos ab: Vorschau und PDF zeigen das Vorschaubild mit
+// einem Abspielzeichen, ohne Vorschaubild eine dunkle Fläche im Format
+// `format`. Beim Vorführen im Typst-Editor läuft an dieser Stelle das Video.
+// Die Bilderleiste legt das Vorschaubild beim Hochladen selbst an.
+//   autostart: läuft los, sobald die Folie erscheint (sonst Klick oder K)
+//   schleife:  beginnt am Ende von vorn
+//   stumm:     ohne Ton
+#let video(
+  datei,
+  vorschau: none,
+  breite: 100%,
+  hoehe: none,
+  format: 16 / 9,
+  autostart: true,
+  schleife: false,
+  stumm: false,
+) = box(width: breite, layout(platz => {
+  let verhaeltnis = if vorschau == none { format } else {
+    let probe = measure({
+      set image(width: 100pt, height: auto)
+      vorschau
+    })
+    probe.width / probe.height
+  }
+  let w = platz.width
+  let h = w / verhaeltnis
+  if hoehe != none and h > hoehe {
+    h = hoehe
+    w = h * verhaeltnis
+  }
+  let zeichen = calc.min(w, h) * 0.12
+  let flaeche = block(width: w, height: h, clip: true, {
+    // Für den Editor: Datei, Lage auf der Seite und Größe in pt.
+    context {
+      let ort = here().position()
+      [#metadata((
+        datei: datei,
+        seite: ort.page,
+        x: ort.x / 1pt,
+        y: ort.y / 1pt,
+        breite: w / 1pt,
+        hoehe: h / 1pt,
+        autostart: autostart,
+        schleife: schleife,
+        stumm: stumm,
+      ))<praesentation-video>]
+    }
+    if vorschau == none {
+      place(top + left, rect(width: w, height: h, fill: luma(35)))
+      place(bottom + left, dx: 0.3cm, dy: -0.25cm, text(font: sans, size: 9pt, fill: luma(200), datei))
+    } else {
+      place(top + left, {
+        set image(width: w, height: h, fit: "cover")
+        vorschau
+      })
+    }
+    place(center + horizon, circle(
+      radius: zeichen,
+      fill: black.transparentize(45%),
+      stroke: 1.5pt + white,
+      align(center + horizon, pad(left: zeichen * 0.18, polygon(
+        fill: white,
+        (0pt, 0pt),
+        (0pt, zeichen * 0.9),
+        (zeichen * 0.78, zeichen * 0.45),
+      ))),
+    ))
+  })
+  align(center, flaeche)
+}))
+
+// Folie mit einem Video, so groß wie der Platz unter dem Titel es zulässt.
+#let videofolie(datei, titel, vorschau: none, format: 16 / 9, autostart: true, schleife: false, stumm: false) = page(header: _kopf(titel))[
+  #v(0.45cm)
+  #video(
+    datei,
+    vorschau: vorschau,
+    format: format,
+    hoehe: folie-hoehe - kopf-hoehe - fuss-hoehe - 0.9cm,
+    autostart: autostart,
+    schleife: schleife,
+    stumm: stumm,
   )
 ]
 

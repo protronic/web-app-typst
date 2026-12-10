@@ -22,6 +22,7 @@ import {configureAssistant} from './mistral';
 import {ocContext} from './ocContext';
 import {configurePackageSource} from './packages';
 import {configuredTemplateSpace, findTemplateSpace, routeTemplateSpace} from './templateSpace';
+import {makeTypstAdapter} from './yjs';
 
 const appId = 'typst-editor';
 
@@ -29,6 +30,8 @@ export default defineWebApplication({
   setup({applicationConfig}) {
     const {$gettext} = useGettext();
     const routeName = 'typst-editor-file';
+    // "Öffnen mit" > "Präsentation vorführen": the same editor on its own route.
+    const presentRouteName = 'typst-editor-present';
 
     // Typst packages: packages.typst.org, or a mirror on the OpenCloud server
     // set in apps.yaml (`typst-editor: config: packageUrl: /typst-packages`).
@@ -106,6 +109,10 @@ export default defineWebApplication({
       ocContext.createFolder = async (space, path) => {
         await clientService.webdav.createFolder(space, {path, fetchFolder: false});
       };
+      // Renaming an image of the strip; an existing target is never replaced.
+      ocContext.moveFile = async (space, from, to) => {
+        await clientService.webdav.moveFiles(space, {path: from}, space, {path: to}, {overwrite: false});
+      };
       ocContext.loadThumbnail = (space, entry) =>
         previewService.loadPreview(
           {
@@ -140,6 +147,7 @@ export default defineWebApplication({
       ocContext.listFolder = undefined;
       ocContext.uploadFile = undefined;
       ocContext.createFolder = undefined;
+      ocContext.moveFile = undefined;
       ocContext.loadThumbnail = undefined;
       ocContext.onFilesChanged = undefined;
     }
@@ -188,6 +196,15 @@ export default defineWebApplication({
     }
 
     try {
+      // Opened to present: the editor shows the document for reading and
+      // offers the start (fullscreen needs a click of the user).
+      const router = useRouter();
+      ocContext.presentRequested = () => router.currentRoute.value.name === presentRouteName;
+    } catch {
+      ocContext.presentRequested = undefined;
+    }
+
+    try {
       // Shared templates: /vorlagen is read from the space named in apps.yaml
       // (`typst-editor: config: templateSpace: Vorlagen`, name or id) or at
       // build time (TYPST_TEMPLATE_SPACE), in every space the user works in.
@@ -218,11 +235,11 @@ export default defineWebApplication({
       const {dispatchModal} = useModals();
       const {getParentFolderLink} = useFolderLink();
       const {getMatchingSpace} = useGetMatchingSpace();
-      ocContext.pickFile = (resource, fileTypes, onPicked) => {
+      ocContext.pickFile = (resource, fileTypes, onPicked, title) => {
         if (!resource) return;
         dispatchModal({
           elementClass: 'file-picker-modal',
-          title: $gettext('Datei für den Assistenten wählen'),
+          title: title ?? $gettext('Datei für den Assistenten wählen'),
           customComponent: markRaw(FilePickerModal),
           hideActions: true,
           focusTrapInitial: false,
@@ -234,6 +251,7 @@ export default defineWebApplication({
                 name: picked.name ?? '',
                 path: picked.path ?? '',
                 size: Number(picked.size ?? 0) || 0,
+                spaceId: getMatchingSpace(picked)?.id,
                 read: async () => {
                   const space = getMatchingSpace(picked);
                   if (!space) throw new Error('Space nicht gefunden');
@@ -253,6 +271,11 @@ export default defineWebApplication({
       ocContext.pickFile = undefined;
     }
 
+    // Editing together: the AppWrapper runs a Yjs session per file and hands
+    // `ydoc` and `awareness` to the editor. Without `yjsServerUrl` in the
+    // configuration of the host the session stays local (nobody else joins).
+    const yjs = {makeAdapter: makeTypstAdapter};
+
     const routes = [
       {
         path: '/:driveAliasAndItem(.*)?',
@@ -262,10 +285,27 @@ export default defineWebApplication({
           fileContentOptions: {
             responseType: 'text',
           },
+          yjs,
         }),
         meta: {
           authContext: 'hybrid',
           title: $gettext('Typst Editor'),
+          patchCleanPath: true,
+        },
+      },
+      {
+        path: '/present/:driveAliasAndItem(.*)?',
+        name: presentRouteName,
+        component: AppWrapperRoute(App, {
+          applicationId: appId,
+          fileContentOptions: {
+            responseType: 'text',
+          },
+          yjs,
+        }),
+        meta: {
+          authContext: 'hybrid',
+          title: $gettext('Präsentation vorführen'),
           patchCleanPath: true,
         },
       },
@@ -286,6 +326,12 @@ export default defineWebApplication({
           newFileMenu: {
             menuTitle: () => $gettext('Typst-Dokument'),
           },
+        },
+        {
+          extension: 'typ',
+          routeName: presentRouteName,
+          label: () => $gettext('Präsentation vorführen'),
+          icon: 'slideshow-3',
         },
       ],
     };

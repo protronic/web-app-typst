@@ -293,6 +293,12 @@ export const SLIDE_BLOCKS: Block[] = [
     select: 'bilder/foto.jpg',
   },
   {
+    id: 'videofolie',
+    label: 'Folie: Video',
+    text: '#videofolie("bilder/video.mp4")[Folientitel]',
+    select: 'bilder/video.mp4',
+  },
+  {
     id: 'abschluss',
     label: 'Abschlussfolie',
     text: '#abschluss[Vielen Dank][\n  Name \\\n  Abteilung\n]',
@@ -392,6 +398,35 @@ export const SLIDE_HELP: typeof BLOCK_HELP = [
     name: 'Folie: Foto im Vollbild',
     purpose: 'Das Foto füllt die Folie, darunter eine kurze Beschriftung.',
     example: '#vollbild(image("bilder/01.jpg"))[Beschriftung]',
+  },
+  {
+    name: 'Folie: Video',
+    purpose:
+      'Ein Video (MP4) aus bilder/, so groß wie die Folie es zulässt. Vorschau und PDF zeigen das Vorschaubild, ' +
+      'beim Vorführen läuft das Video, sobald die Folie erscheint (K oder Klick hält es an). Ein Video in die ' +
+      'Bilderleiste ziehen legt das Vorschaubild an und fügt die Folie ein. #video(…) setzt ein Video in eine andere Folie.',
+    example: '#videofolie("bilder/ablauf.mp4", vorschau: image("bilder/ablauf-vorschau.jpg"))[Folientitel]',
+  },
+  {
+    name: 'Hervorheben im Text',
+    purpose:
+      'Sparsam einsetzen: betont färbt und fettet ein Wort in der Akzentfarbe, markiert legt einen Textmarker dahinter, ' +
+      'status setzt ein kleines Etikett („offen“ rot, „läuft“ orange, „erledigt“ grün, anderer Text mit farbe:).',
+    example: '- #betont[Zugentlastung] prüfen #status("offen") · #markiert[noch von Hand]',
+  },
+  {
+    name: 'Kernaussage und Kennzahlen',
+    purpose:
+      'In einer Folie: kernaussage setzt die Botschaft in einen Kasten mit Akzentbalken, kennzahlen zeigt große Zahlen ' +
+      'mit Beschriftung nebeneinander.',
+    example: '#kennzahlen(([96 %], [Ausbeute]), ([1,5 h], [Montage])) #kernaussage[Serienfreigabe im Januar]',
+  },
+  {
+    name: 'Zahlen und Status färben',
+    purpose:
+      'Einmal nach dem Deckblatt: Zahlen mit Einheit (h, %, €, Tage, Wochen) erscheinen in der Akzentfarbe, ' +
+      'die Wörter „offen“ rot und „erledigt“ grün, ohne weiteres Zutun.',
+    example: '#show: zahlen-und-status',
   },
   {
     name: 'Abschlussfolie',

@@ -414,34 +414,130 @@ export async function checkAssistant(browser, check) {
   check((await docText()) === beforeConvert, 'the conversion should not change the document before "Übernehmen"');
   await page.click(ai('discard'));
 
-  // A12b. Images of the excerpt go along only when ticked in the dialog.
+  // A12b. Images as context. Without raster images in bilder/ (the space
+  // starts with logo.svg only) the dialog offers none.
+  await review('korrigieren');
+  check((await page.locator(ai('more-images')).count()) === 0, 'without images in bilder/ there should be no choice of further images');
+  await page.click(ai('cancel'));
+  // Images of the excerpt are ticked from the start; the other images of
+  // bilder/ can be ticked and go along with their name, the small copy where
+  // there is one. Above eight images (Mistral's limit) the dialog warns.
   await page.evaluate(async () => {
     const canvas = document.createElement('canvas');
     canvas.width = 40;
     canvas.height = 30;
     canvas.getContext('2d').fillRect(5, 5, 20, 10);
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-    window.__files.set('/bilder/foto.png', await blob.arrayBuffer());
+    const bytes = async (type) => (await new Promise((resolve) => canvas.toBlob(resolve, type))).arrayBuffer();
+    const png = await bytes('image/png');
+    const jpeg = await bytes('image/jpeg');
+    window.__files.set('/bilder/foto.png', png);
+    window.__files.set('/bilder/werkzeug.jpg', jpeg);
+    window.__files.set('/bilder/werkzeug-klein.jpg', jpeg);
+    for (let index = 1; index <= 8; index++) window.__files.set(`/bilder/reihe-${index}.png`, png);
   });
+  await page.click('button[aria-label="Bilderliste neu laden"]');
+  await page.waitForSelector('.image-tile[data-name="werkzeug.jpg"]');
+  const imageCount = async () => ((await page.textContent(ai('request'))).match(/"type":\s*"image_url"/g) ?? []).length;
+  const waitForImages = (count) =>
+    page.waitForFunction(
+      ([selector, wanted]) => (document.querySelector(selector)?.textContent.match(/"type":\s*"image_url"/g) ?? []).length === wanted,
+      [ai('request'), count],
+    );
+  const imageReads = () => page.evaluate(() => window.__harness.reads.filter((path) => path.startsWith('/bilder/') && !path.endsWith('.svg')));
+  const more = (name) => page.locator(`${ai('more-images')} label`, {hasText: name}).locator('input');
   await review('korrigieren');
+  check((await imageCount()) === 0 && (await imageReads()).length === 0, 'without an image in the excerpt none should be read or go along');
   await page.fill(ai('excerpt'), '#image("bilder/foto.png")\n#image("bilder/logo.svg")');
   await page.waitForSelector(ai('images'));
   const offered = await page.textContent(ai('images'));
   check(offered.includes('bilder/foto.png') && !offered.includes('logo.svg'), `raster images of the excerpt should be offered, got "${offered}"`);
-  check(!(await page.textContent(ai('request'))).includes('"image_url"'), 'an image should not go along unasked');
-  await page.check(`${ai('images')} input`);
-  await page.waitForFunction((selector) => document.querySelector(selector)?.textContent.includes('"image_url"'), ai('request'));
+  await waitForImages(1);
+  check(await page.isChecked(`${ai('images')} input`), 'the image of the excerpt should be ticked from the start');
   check((await page.textContent(ai('hints'))).includes('bilder/foto.png'), 'the hints should name the image that goes along');
+  const further = (await page.textContent(ai('more-images'))).replace(/\s+/g, ' ');
+  check(
+    further.includes('Weitere Bilder aus bilder/') &&
+      further.includes('werkzeug.jpg') &&
+      further.includes('reihe-8.png') &&
+      !further.includes('foto.png') &&
+      !further.includes('logo.svg') &&
+      !further.includes('werkzeug-klein.jpg ('),
+    `the other raster images of bilder/ should be offered, small copies behind their original, got "${further}"`,
+  );
+  check(
+    (await page.locator(`${ai('more-images')} label`).count()) === 9 &&
+      (await page.locator(`${ai('more-images')} label img`).count()) === 9 &&
+      (await page.locator(`${ai('more-images')} input:checked`).count()) === 0,
+    'each further image should show a thumbnail and not be ticked',
+  );
+  check(!(await imageReads()).some((path) => !path.endsWith('/foto.png')), 'a further image should not be read before it is ticked');
+  await more('werkzeug.jpg').check();
+  await waitForImages(2);
+  check(
+    /und 2 Bilder \(\d+ kB\)/.test(await page.textContent(ai('size'))) &&
+      (await page.textContent(ai('hints'))).includes('2 Bilder gehen mit: bilder/foto.png, bilder/werkzeug-klein.jpg'),
+    'size and hints should count the further image',
+  );
+  await screenshot('assistent-weitere-bilder');
   await mock('POST', {text: 'Antwort.'});
   await page.click(ai('send'));
   await page.waitForSelector(ai('result'), {timeout: 15000});
   const withImage = sent(await mock()).at(-1).body.messages[1].content;
   check(
     Array.isArray(withImage) &&
-      withImage[0]?.type === 'image_url' &&
+      withImage.map((chunk) => chunk.type).join() === 'image_url,text,image_url,text' &&
       /^data:image\/png;base64,.{50,}$/.test(withImage[0].image_url) &&
-      withImage[1]?.type === 'text',
-    `the ticked image should be sent with the text, got ${JSON.stringify(withImage).slice(0, 200)}`,
+      withImage[1].text === 'bilder/werkzeug-klein.jpg:' &&
+      /^data:image\/jpeg;base64,.{50,}$/.test(withImage[2].image_url),
+    `the image of the excerpt and the ticked further image, after its name, should be sent, got ${JSON.stringify(withImage).slice(0, 300)}`,
+  );
+  check(
+    withImage[3].text.includes('Mitgesendete Bilder aus dem Ordner bilder/') &&
+      withImage[3].text.includes('image("bilder/…")') &&
+      withImage[3].text.includes('- bilder/werkzeug-klein.jpg') &&
+      !withImage[3].text.includes('reihe-1.png'),
+    'the message should say where the further image lies and how to use it',
+  );
+  const readForImages = await imageReads();
+  check(
+    readForImages.includes('/bilder/werkzeug-klein.jpg') && !readForImages.includes('/bilder/werkzeug.jpg') && readForImages.length === 2,
+    `the small copy should be read in place of the photo, and no image that is not ticked, got ${readForImages.join()}`,
+  );
+  await page.click(ai('discard'));
+
+  // An image of the excerpt that is unticked stays out; many images raise a hint.
+  await review('korrigieren');
+  await page.fill(ai('excerpt'), '#image("bilder/foto.png")');
+  await waitForImages(1);
+  await page.uncheck(`${ai('images')} input`);
+  await waitForImages(0);
+  for (const box of await page.locator(`${ai('more-images')} input`).all()) await box.check();
+  await waitForImages(9);
+  const manyHints = await page.textContent(ai('hints'));
+  check(
+    manyHints.includes('Zu viele Bilder: 9') && manyHints.includes('höchstens 8'),
+    `more than eight images should raise a hint, got "${manyHints}"`,
+  );
+  await more('reihe-8.png').uncheck();
+  await waitForImages(8);
+  check(!(await page.textContent(ai('hints'))).includes('Zu viele Bilder'), 'eight images should raise no hint');
+  const shownChunks = JSON.parse(await page.textContent(ai('request'))).messages[1].content;
+  await mock('POST', {text: 'Antwort.'});
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('result'), {timeout: 15000});
+  const withMany = sent(await mock()).at(-1).body.messages[1].content;
+  const texts = (chunks) => chunks.filter((chunk) => chunk.type === 'text').map((chunk) => chunk.text);
+  check(
+    withMany.filter((chunk) => chunk.type === 'image_url').length === 8 &&
+      withMany.every((chunk, index) => chunk.type !== 'image_url' || /^bilder\/(werkzeug-klein\.jpg|reihe-[1-7]\.png):$/.test(withMany[index - 1]?.text)) &&
+      !withMany.at(-1).text.includes('- bilder/foto.png') &&
+      !withMany.at(-1).text.includes('reihe-8.png'),
+    `the unticked images should not be sent, got ${JSON.stringify(texts(withMany)).slice(0, 400)}`,
+  );
+  check(
+    shownChunks.map((chunk) => chunk.type).join() === withMany.map((chunk) => chunk.type).join() &&
+      texts(shownChunks).join('\n') === texts(withMany).join('\n'),
+    'the request should carry exactly what the dialog showed',
   );
   await page.click(ai('discard'));
 
@@ -755,7 +851,9 @@ export async function checkAssistant(browser, check) {
   await page.click(ai('cancel'));
   await page.evaluate(() => (window.__pick = undefined));
 
-  // A12g. Research on the web as context, where the server offers it.
+  // A12g. Research on the web as context, where the server offers it. The
+  // mocked server is an older one here, without a search of its own
+  // (`search`, see A17a): the research falls back to Mistral's web search.
   // "Recherchieren" sends only the search terms, on the click, to the
   // server's search model; the result comes into the dialog as Markdown with
   // its sources, editable, and goes along with "Senden" to the picked model
@@ -805,7 +903,17 @@ export async function checkAssistant(browser, check) {
   await mock('POST', {text: 'M4, Festigkeitsklasse 8.8: 2,5 Nm.', delay: 30});
   await page.click(ai('research-start'));
   await page.waitForSelector(ai('searching'), {timeout: 10000});
-  check((await page.textContent(ai('searching'))).includes('Anzugsdrehmoment M4'), 'the running research should name what is searched for');
+  // The search terms arrive with the first event of the stream, after the hint itself.
+  check(
+    await page
+      .waitForFunction(
+        (selector) => document.querySelector(selector)?.textContent.includes('Anzugsdrehmoment M4'),
+        ai('searching'),
+        {timeout: 5000},
+      )
+      .then(() => true, () => false),
+    'the running research should name what is searched for',
+  );
   await page.waitForFunction(
     (selector) => document.querySelector(selector)?.textContent.includes('Neu recherchieren'),
     ai('research-start'),
@@ -1493,6 +1601,642 @@ export async function checkAssistant(browser, check) {
   await page.click(ai('cancel'));
   const modelErrors = await page.evaluate(() => window.__harness.errors);
   check(modelErrors.length === 0, `page errors with a choice of model: ${modelErrors.join(' | ')}`);
+
+  // A17a. A server with a search of its own (issue #48, service `search`):
+  // "Recherchieren" asks `POST /v1/search` for hits, without a model and
+  // without Mistral's conversations API, although `web_search` is offered
+  // too. The hits come into the dialog as Markdown, each with title and
+  // address as its source, and go along with "Senden" as <recherche>. (The
+  // older server without `search` is A12g, a server without any search A14a.)
+  const ownSearches = async () => (await mock()).log.filter((entry) => entry.path === '/mistral/v1/search');
+  const conversations = async () => (await mock()).log.filter((entry) => entry.path === '/mistral/v1/conversations');
+  const openResearch = async (terms) => {
+    await page.fill(ai('prompt'), terms);
+    await page.click('.cm-content');
+    await page.keyboard.press('Control+End');
+    await page.click('[data-action="recherche"]');
+    await page.waitForSelector(ai('review'));
+  };
+  const draftError = (text) =>
+    page.waitForFunction(([selector, part]) => document.querySelector(selector)?.textContent.includes(part), [ai('draft-error'), text], {
+      timeout: 15000,
+    });
+  await mock('DELETE');
+  await mock('POST', {services: ['chat', 'ocr', 'web_search', 'web_images', 'search'], searchModel: 'mistral-large-latest', searchDelay: 500});
+  await openEditor('?aiUrl=/llm');
+  await page.click('button[aria-label="Assistent"]');
+  await page.waitForSelector('.ai-panel');
+  await openResearch('Anzugsdrehmoment für Schrauben M4');
+  const ownPlace = (await page.textContent(ai('research'))).replace(/\s+/g, ' ');
+  check(
+    (await page.inputValue(ai('research-query'))) === 'Anzugsdrehmoment für Schrauben M4' &&
+      ownPlace.includes('Recherche: Suche des Servers, ohne Modell.') &&
+      ownPlace.includes('sendet die Suchanfrage an die Suche des Servers') &&
+      !ownPlace.includes('mistral-large-latest') &&
+      !ownPlace.includes('berechnet Mistral'),
+    `with a search of the server the dialog should say where the search terms go, got "${ownPlace}"`,
+  );
+  check((await ownSearches()).length === 0, 'nothing should be searched before "Recherchieren"');
+  const chatBeforeOwn = sent(await mock()).length;
+  await page.click(ai('research-start'));
+  await page.waitForSelector(ai('searching'), {timeout: 10000});
+  check(
+    (await page.textContent(ai('searching'))).includes('Sucht im Internet: Anzugsdrehmoment für Schrauben M4'),
+    'the running search should name the search terms',
+  );
+  await page.waitForSelector(ai('research-include'), {timeout: 30000});
+  const ownSearched = await ownSearches();
+  check(
+    ownSearched.length === 1 &&
+      ownSearched[0].authorization === 'Bearer harness-token' &&
+      ownSearched[0].apiKey === null &&
+      stable(ownSearched[0].body) === stable({query: 'Anzugsdrehmoment für Schrauben M4'}),
+    `only the search terms should go to the search of the server, with the token, got ${JSON.stringify(ownSearched).slice(0, 400)}`,
+  );
+  check(
+    (await conversations()).length === 0 && sent(await mock()).length === chatBeforeOwn,
+    'with a search of the server neither the conversations API nor a chat request should be used for the research',
+  );
+  const hitsText = await page.inputValue(ai('research-text'));
+  check(
+    hitsText ===
+      '- [Drehmomente für Schrauben](https://example.org/drehmoment): M4, Festigkeitsklasse 8.8: 2,5 Nm.\n' +
+        '- [Schrauben Tabelle](https://example.com/tabelle?m=4): Anzugsmomente nach Norm.',
+    `the hits should come as Markdown, each with title and address, got ${JSON.stringify(hitsText)}`,
+  );
+  check(
+    (await page.isChecked(ai('research-include'))) &&
+      (await page.textContent(`label:has(${ai('research-include')})`)).includes('2 Quellen') &&
+      (await page.locator(ai('research-save-images')).count()) === 0,
+    'the hits should be ticked to go along, with their number; no images are offered for them',
+  );
+  const ownEntry = await page.locator(ai('log-entry')).first().textContent();
+  check(
+    ownEntry.includes('Recherche') && ownEntry.includes('"query": "Anzugsdrehmoment für Schrauben M4"') && ownEntry.includes('2 Quellen'),
+    `the log should list the search with exactly what was sent, got "${ownEntry}"`,
+  );
+  const ownChat = JSON.parse(await page.textContent(ai('request')));
+  check(
+    ownChat.messages?.[1]?.content.includes(`<recherche>\n${hitsText}\n</recherche>`),
+    `the request should carry the hits as <recherche>, got ${JSON.stringify(ownChat).slice(0, 300)}`,
+  );
+  await mock('POST', {
+    text: 'Laut Recherche:\n<vorschlag>\nM4: 2,5 Nm #footnote[#link("https://example.org/drehmoment")[Drehmomente]]\n</vorschlag>',
+    delay: 15,
+  });
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('apply'), {timeout: 30000});
+  check(
+    sent(await mock()).length === chatBeforeOwn + 1 && stable(sent(await mock()).at(-1).body) === stable(ownChat),
+    '"Senden" should send the chat request the dialog showed, with the hits',
+  );
+  check((await ownSearches()).length === 1, '"Senden" should not search again');
+  const ownLinks = await page.$$eval(`${ai('sources')} a`, (links) =>
+    links.map((link) => `${link.textContent}|${link.href}|${link.target}|${link.rel}`),
+  );
+  check(
+    ownLinks.join() ===
+      'Drehmomente für Schrauben|https://example.org/drehmoment|_blank|noopener noreferrer,' +
+        'Schrauben Tabelle|https://example.com/tabelle?m=4|_blank|noopener noreferrer',
+    `the answer should list the hits as links, got ${ownLinks}`,
+  );
+  check((await page.textContent(ai('note'))).includes('Laut Recherche'), 'the answer to the request with the hits should be shown');
+  await screenshot('assistent-recherche-eigene-suche');
+  await page.click(ai('discard'));
+  // "Abbrechen" next to the search cuts the connection and drops it; the dialog stays.
+  await mock('POST', {searchDelay: 5000});
+  await openResearch('Anzugsdrehmoment für Schrauben M4');
+  await page.click(ai('research-start'));
+  await page.waitForSelector(ai('research-abort'));
+  await page.waitForTimeout(300);
+  await page.click(ai('research-abort'));
+  await page.waitForTimeout(400);
+  check((await ownSearches()).at(-1).aborted === true, 'aborting the search should cut the connection');
+  check(
+    (await page.locator(ai('review')).count()) === 1 &&
+      (await page.locator(ai('research-text')).count()) === 0 &&
+      (await page.locator(ai('searching')).count()) === 0 &&
+      (await page.locator(ai('log-entry')).first().textContent()).includes('abgebrochen'),
+    'after aborting the dialog should stay, without a result, the log naming the abort',
+  );
+  // "Abbrechen" of the dialog ends a running search as well.
+  await page.click(ai('research-start'));
+  await page.waitForSelector(ai('research-abort'));
+  await page.waitForTimeout(300);
+  await page.click(ai('cancel'));
+  await page.waitForTimeout(400);
+  check(
+    (await ownSearches()).length === 3 && (await ownSearches()).at(-1).aborted === true && (await page.locator(ai('review')).count()) === 0,
+    'closing the dialog should end a running search',
+  );
+  // What the search refuses is reported in the dialog, in words of the search, not of Mistral.
+  await mock('POST', {searchDelay: 10, searchStatus: 429});
+  await openResearch('Anzugsdrehmoment für Schrauben M4');
+  await page.click(ai('research-start'));
+  await draftError('Das Anfragelimit ist erreicht. Bitte in 30 Sekunden noch einmal versuchen.');
+  await mock('POST', {searchStatus: 502});
+  await page.click(ai('research-start'));
+  await draftError('Die Suche des Servers ist gerade nicht erreichbar (Status 502)');
+  await mock('POST', {searchStatus: 504});
+  await page.click(ai('research-start'));
+  await draftError('Die Suche des Servers hat zu lange gebraucht');
+  check((await page.locator(ai('research-text')).count()) === 0, 'a failed search should leave no result');
+  // Search terms the server would refuse as too long are not sent.
+  await mock('POST', {searchStatus: 0});
+  const ownBeforeLong = (await ownSearches()).length;
+  await page.fill(ai('research-query'), 'x'.repeat(401));
+  await page.click(ai('research-start'));
+  await draftError('Die Suchanfrage ist zu lang (401 Zeichen, höchstens 400)');
+  check((await ownSearches()).length === ownBeforeLong, 'search terms that are too long should not be sent');
+  // No hits: said so, nothing to send along.
+  await mock('POST', {searchResults: []});
+  await page.fill(ai('research-query'), 'Anzugsdrehmoment M4');
+  await page.click(ai('research-start'));
+  await draftError('Die Suche hat keine Treffer geliefert');
+  check(
+    (await page.locator(ai('research-text')).count()) === 0 && !(await page.textContent(ai('request'))).includes('<recherche>\n'),
+    'a search without hits should leave no result and nothing in the request',
+  );
+  await page.click(ai('cancel'));
+  check((await conversations()).length === 0, 'with a search of the server the conversations API should never be asked');
+  // A server with its own search only (Mistral's web search switched off) offers the research too.
+  await mock('DELETE');
+  await mock('POST', {services: ['chat', 'search']});
+  await openEditor('?aiUrl=/llm');
+  await page.click('button[aria-label="Assistent"]');
+  await page.waitForSelector('.ai-panel');
+  await openResearch('Anzugsdrehmoment M4');
+  await page.click(ai('research-start'));
+  await page.waitForSelector(ai('research-include'), {timeout: 30000});
+  check(
+    (await ownSearches()).length === 1 && (await page.inputValue(ai('research-text'))).includes('https://example.org/drehmoment'),
+    'a server with only its own search should offer the research and use it',
+  );
+  await page.click(ai('cancel'));
+  const ownSearchErrors = await page.evaluate(() => window.__harness.errors);
+  check(ownSearchErrors.length === 0, `page errors with the search of the server: ${ownSearchErrors.join(' | ')}`);
+
+  // A18. A server that delivers skills (issue #46): the panel offers them in
+  // place of "Dokumentart" and "Umgang mit den Dateien". The list is asked for
+  // when the assistant opens, the text of a skill when it is chosen; the text
+  // stands in the review dialog, editable, and goes along as a block of its own.
+  const SKILL_SERVICES = ['chat', 'ocr', 'web_search', 'web_images', 'skills'];
+  const skillRequests = async () =>
+    (await mock()).log.filter((entry) => entry.path.startsWith('/mistral/v1/skills')).map((entry) => entry.path.slice('/mistral/v1/'.length));
+  const openAssistant = async () => {
+    await openEditor('?aiUrl=/llm');
+    await page.click('button[aria-label="Assistent"]');
+    await page.waitForSelector('.ai-panel');
+  };
+  await mock('DELETE');
+  await mock('POST', {services: SKILL_SERVICES});
+  await page.evaluate(() => {
+    window.localStorage.removeItem('typst-editor.aiSkill');
+    window.localStorage.setItem('typst-editor.aiDocumentKind', 'pruefanweisung');
+  });
+  await openEditor('?aiUrl=/llm');
+  await page.waitForSelector('button[aria-label="Assistent"]', {timeout: 10000});
+  await page.waitForTimeout(500);
+  check((await skillRequests()).length === 0, 'opening the editor should not ask for skills');
+  await page.click('button[aria-label="Assistent"]');
+  await page.waitForSelector(ai('skill'), {timeout: 10000});
+  const offeredSkills = await page.$$eval(`${ai('skill')} option`, (options) => options.map((option) => option.value));
+  check(
+    offeredSkills.join() === ',pruefanweisung,dateien-formatierung-erhalten,dateien-nur-text',
+    `the panel should offer the skills of the server and "Ohne Skill", got ${offeredSkills}`,
+  );
+  check(
+    (await page.locator(ai('kind')).count()) === 0 && (await page.inputValue(ai('skill'))) === '',
+    'with skills the kind of document should give way, and no skill should be chosen unasked',
+  );
+  state = await mock();
+  check(
+    (await skillRequests()).join() === 'skills' &&
+      state.log.every((entry) => entry.authorization === 'Bearer harness-token' && entry.apiKey === null),
+    `opening the assistant should ask for the list only, with the token, got ${await skillRequests()}`,
+  );
+  await page.selectOption(ai('skill'), 'pruefanweisung');
+  check(
+    (await page.textContent(ai('skill-description'))).includes('Gepflogenheiten einer Prüfanweisung'),
+    'the panel should show the description of the chosen skill',
+  );
+  await page.fill(ai('prompt'), '');
+  await review('korrigieren');
+  await page.waitForSelector(ai('skill-text'));
+  check((await skillRequests()).join() === 'skills,skills/pruefanweisung', `choosing a skill should ask for its text once, got ${await skillRequests()}`);
+  check(
+    (await page.inputValue(ai('review-skill'))) === 'pruefanweisung' &&
+      (await page.inputValue(ai('skill-text'))).startsWith('# Prüfanweisung') &&
+      (await page.locator(ai('review-kind')).count()) === 0,
+    'the dialog should show the chosen skill with its text, and no kind of document',
+  );
+  const skillBlock = 'Skill „pruefanweisung“ (Anweisungen für diese Aufgabe):';
+  let shownSkill = JSON.parse(await page.textContent(ai('request'))).messages[1].content;
+  check(
+    shownSkill.includes(`${skillBlock}\n# Prüfanweisung\n\nJeder Prüfschritt`) && !shownSkill.includes('Kontext zur Art des Dokuments'),
+    `the skill should be a block of the request in place of the fixed context, got ${shownSkill}`,
+  );
+  await screenshot('assistent-skill');
+  await page.fill(ai('skill-text'), 'Sollwerte nie schätzen.');
+  shownSkill = JSON.parse(await page.textContent(ai('request'))).messages[1].content;
+  check(
+    shownSkill.includes(`${skillBlock}\nSollwerte nie schätzen.`) && !shownSkill.includes('Jeder Prüfschritt'),
+    'the changed text of the skill should be in the shown request',
+  );
+  // A file brings no "Umgang mit den Dateien": the skills stand in for it.
+  await page.evaluate(() => {
+    window.__files.set('/alt/anleitung.md', '# Montage\n\n1. Deckel aufsetzen.\n');
+    window.__pick = '/alt/anleitung.md';
+  });
+  await page.click(ai('add-file'));
+  await page.waitForSelector(ai('file-text'));
+  check((await page.locator(ai('file-mode')).count()) === 0, 'with skills there should be no fixed file mode');
+  shownSkill = JSON.parse(await page.textContent(ai('request'))).messages[1].content;
+  await mock('POST', {text: 'Gern.\n<vorschlag>\nKorrigiert.\n</vorschlag>'});
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('apply'), {timeout: 30000});
+  check(
+    sent(await mock()).at(-1)?.body.messages[1].content === shownSkill && shownSkill.includes(`${skillBlock}\nSollwerte nie schätzen.`),
+    'the request should carry the changed text of the skill, as the dialog showed it',
+  );
+  await page.click(ai('discard'));
+  check(
+    (await page.evaluate(() => window.localStorage.getItem('typst-editor.aiSkill'))) === 'pruefanweisung',
+    'the chosen skill should be remembered',
+  );
+  // A new dialog starts with the text of the server again; "Ohne Skill" in
+  // the dialog sends none and leaves the remembered choice.
+  await review('korrigieren');
+  await page.waitForSelector(ai('skill-text'));
+  check((await page.inputValue(ai('skill-text'))).startsWith('# Prüfanweisung'), 'a new dialog should start with the text of the server');
+  await page.selectOption(ai('review-skill'), '');
+  check(
+    (await page.locator(ai('skill-text')).count()) === 0 && !(await page.textContent(ai('request'))).includes('Skill „'),
+    'without a skill no block should go along',
+  );
+  await page.click(ai('cancel'));
+  check((await page.inputValue(ai('skill'))) === 'pruefanweisung', 'the choice in the dialog should not change the remembered skill');
+  check((await skillRequests()).join() === 'skills,skills/pruefanweisung', 'a text that is loaded should not be asked for again');
+  // Without a chosen skill "Datei nach Typst umwandeln" starts with the skill
+  // that stands for "Formatierung erhalten".
+  await page.selectOption(ai('skill'), '');
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.click('[data-action="datei-umwandeln"]');
+  await page.waitForSelector(ai('skill-text'));
+  check(
+    (await page.inputValue(ai('review-skill'))) === 'dateien-formatierung-erhalten' &&
+      (await page.textContent(ai('request'))).includes('Skill „dateien-formatierung-erhalten“'),
+    'converting a file should start with the skill for keeping the formatting',
+  );
+  // A text that cannot be fetched: a hint, and the request goes without the skill.
+  await mock('POST', {skillStatus: 503});
+  await page.selectOption(ai('review-skill'), 'dateien-nur-text');
+  await page.waitForSelector(ai('skill-error'));
+  check(
+    (await page.textContent(ai('skill-error'))).includes('konnte nicht geladen werden') &&
+      (await page.locator(ai('skill-text')).count()) === 0 &&
+      !(await page.textContent(ai('request'))).includes('Skill „') &&
+      !(await page.isDisabled(ai('send'))),
+    'a skill that cannot be fetched should show a hint and not block the request',
+  );
+  await mock('POST', {text: '<vorschlag>\n= Montage\n</vorschlag>'});
+  await page.click(ai('send'));
+  await page.waitForSelector(ai('apply'), {timeout: 30000});
+  check(!sent(await mock()).at(-1)?.body.messages[1].content.includes('Skill „'), 'the request should go without the skill that failed');
+  await page.click(ai('discard'));
+  await page.evaluate(() => (window.__pick = undefined));
+  // Loaded again the choice is still there; the list that cannot be fetched
+  // shows a hint and leaves the fixed texts.
+  await mock('POST', {skillStatus: 0});
+  await page.selectOption(ai('skill'), 'pruefanweisung');
+  await openAssistant();
+  await page.waitForSelector(ai('skill'), {timeout: 10000});
+  check((await page.inputValue(ai('skill'))) === 'pruefanweisung', 'the chosen skill should be there after loading again');
+  await mock('POST', {skillsStatus: 500});
+  await openAssistant();
+  await page.waitForSelector(ai('skills-error'), {timeout: 10000});
+  check(
+    (await page.textContent(ai('skills-error'))).includes('Skills des Servers konnten nicht geladen werden') &&
+      (await page.locator(ai('skill')).count()) === 0 &&
+      (await page.inputValue(ai('kind'))) === 'pruefanweisung',
+    'a list of skills that cannot be fetched should show a hint and leave the kind of document',
+  );
+  await review('korrigieren');
+  check(
+    (await page.inputValue(ai('context'))).includes('Prüfanweisung') &&
+      (await page.textContent(ai('request'))).includes('Kontext zur Art des Dokuments') &&
+      !(await page.isDisabled(ai('send'))),
+    'without the list the fixed context should go along and the assistant should work',
+  );
+  await page.click(ai('cancel'));
+  // A server without skills is not asked for them: the fixed texts as before.
+  await mock('DELETE');
+  await openAssistant();
+  await page.waitForSelector(ai('kind'));
+  await page.evaluate(() => (window.__pick = '/alt/anleitung.md'));
+  await page.evaluate(() => window.__files.set('/alt/anleitung.md', '# Montage\n'));
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.click('[data-action="datei-umwandeln"]');
+  await page.waitForSelector(ai('file-text'));
+  check(
+    (await page.locator(ai('skill')).count()) === 0 &&
+      (await page.locator(ai('skills-error')).count()) === 0 &&
+      (await page.locator(ai('review-skill')).count()) === 0 &&
+      (await page.inputValue(ai('review-kind'))) === 'pruefanweisung' &&
+      (await page.inputValue(ai('file-mode'))) === 'erhalten' &&
+      (await skillRequests()).length === 0,
+    'without skills at the server the kind of document and the file mode should be offered as before, and no skill asked for',
+  );
+  await page.click(ai('cancel'));
+  await page.evaluate(() => {
+    window.__pick = undefined;
+    window.localStorage.removeItem('typst-editor.aiSkill');
+    window.localStorage.removeItem('typst-editor.aiDocumentKind');
+  });
+  const skillErrors = await page.evaluate(() => window.__harness.errors);
+  check(skillErrors.length === 0, `page errors with skills: ${skillErrors.join(' | ')}`);
+
+  await mock('DELETE');
+  await context.close();
+}
+
+/**
+ * "Namen vorschlagen …" of the image strip (issue #52): the document service
+ * reads the text of the chosen images, one chat request makes the names, the
+ * dialog renames through "Umbenennen" (#51).
+ */
+export async function checkImageNames(browser, check) {
+  const context = await browser.newContext({viewport: {width: 1400, height: 1000}});
+  const page = await context.newPage();
+  const dialog = '.names-dialog';
+  const button = '.image-strip-names';
+  const CAMERA = 'IMG_20261201_0941.png';
+  const SCREEN = 'bildschirmfoto-2026-12-01-0941.png';
+  const DIGITS = '20261202_101500.jpg';
+  const NAMED = 'klemmen-alt.png';
+  const STEP = `#schritt(bild: image("bilder/${CAMERA}", width: 1cm))[Klemmleiste X1 anschließen][Adern auflegen.]`;
+  /** Opens the editor with four images in bilder/; the first one stands in a step. */
+  const openEditor = async (query) => {
+    await page.goto(`${BASE}/${query}`, {waitUntil: 'networkidle'});
+    await page.waitForSelector('.typst-preview svg', {timeout: 60000});
+    await page.click('button:has-text("Bearbeiten")');
+    await page.waitForSelector('.cm-content', {timeout: 20000});
+    await page.evaluate(
+      async ([camera, screen, digits, named]) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 40;
+        canvas.height = 30;
+        canvas.getContext('2d').fillRect(5, 5, 20, 10);
+        const bytes = async (type) => (await new Promise((resolve) => canvas.toBlob(resolve, type))).arrayBuffer();
+        const png = await bytes('image/png');
+        const jpeg = await bytes('image/jpeg');
+        // Newest first in the strip: camera, screenshot, digits, named.
+        const files = [[named, png], [`${digits.replace('.jpg', '')}-klein.jpg`, jpeg], [digits, jpeg], [screen, png], [camera, png]];
+        files.forEach(([name, data], index) => {
+          window.__files.set(`/bilder/${name}`, data);
+          window.__mtimes.set(`/bilder/${name}`, 1000 + index);
+        });
+      },
+      [CAMERA, SCREEN, DIGITS, NAMED],
+    );
+    await page.click('button[aria-label="Bilderliste neu laden"]');
+    await page.waitForSelector(`.image-tile[data-name="${CAMERA}"]`);
+    await page.click('.cm-content');
+    await page.keyboard.press('Control+End');
+    await page.keyboard.insertText(`\n#let schritt(bild: none, titel, body) = [#titel #bild #body]\n${STEP}\n`);
+    await page.waitForSelector(`.image-tile.used[data-name="${CAMERA}"]`);
+  };
+  const editorText = () =>
+    page.evaluate(() => [...document.querySelectorAll('.cm-content .cm-line')].map((line) => line.textContent).join('\n'));
+  const bilder = () =>
+    page.evaluate(() => [...window.__files.keys()].filter((path) => path.startsWith('/bilder/')).sort());
+  const row = (name) => `${dialog} .names-row[data-name="${name}"]`;
+  const requests = async (path) => (await mock()).log.filter((entry) => entry.path === path);
+  const suggest = async () => {
+    await page.click(`${dialog} button[type="submit"]`);
+    await page.waitForSelector(`${dialog}[data-phase="result"]`, {timeout: 20000});
+  };
+
+  // N1. Without the document service there is no action, without write
+  // permission neither.
+  await mock('DELETE');
+  await mock('POST', {services: ['chat', 'web_search']});
+  await openEditor('?aiUrl=/llm');
+  check((await page.$(button)) === null, 'without the service ocr the strip should not offer name suggestions');
+  await mock('POST', {services: ['ocr']});
+  await openEditor('?aiUrl=/llm');
+  check((await page.$(button)) === null, 'without the service chat the strip should not offer name suggestions');
+  await mock('DELETE');
+  await page.goto(`${BASE}/?aiUrl=/llm&readonly=1`, {waitUntil: 'networkidle'});
+  await page.waitForSelector('.typst-preview svg', {timeout: 60000});
+  check((await page.$(button)) === null, 'a read-only document should not offer name suggestions');
+
+  // N2. The dialog lists the raster images of the strip; those with a name
+  // of a camera or a screenshot tool are chosen. Nothing is sent before the click.
+  await openEditor('?aiUrl=/llm');
+  await page.waitForSelector(button);
+  await page.click(button);
+  await page.waitForSelector(`${dialog}[data-phase="pick"]`);
+  const listed = await page.$$eval(`${dialog} .names-row`, (rows) =>
+    rows.map((entry) => [entry.getAttribute('data-name'), entry.querySelector('input').checked]),
+  );
+  check(
+    JSON.stringify(listed) === JSON.stringify([[CAMERA, true], [SCREEN, true], [DIGITS, true], [NAMED, false]]),
+    `the dialog should list the images and choose the cryptic names, got ${JSON.stringify(listed)}`,
+  );
+  check(
+    (await requests('/mistral/v1/ocr')).length === 0 && (await requests('/mistral/v1/chat/completions')).length === 0,
+    'opening the dialog should not send anything',
+  );
+
+  // N3. An error of the document service shows a notice and changes nothing.
+  const sourceBefore = await editorText();
+  const filesBefore = await bilder();
+  await mock('POST', {ocrStatus: 503});
+  await page.click(`${dialog} button[type="submit"]`);
+  await page.waitForSelector(`${dialog} .new-dialog-error`, {timeout: 20000});
+  check(
+    (await page.textContent(`${dialog} .new-dialog-error`)).includes('Mistral ist gerade nicht erreichbar') &&
+      (await page.getAttribute(dialog, 'data-phase')) === 'pick',
+    `a failing document service should leave a notice, got "${await page.textContent(`${dialog} .new-dialog-error`)}"`,
+  );
+  check(
+    (await requests('/mistral/v1/chat/completions')).length === 0,
+    'after a failing document service nothing should go to the chat model',
+  );
+  // … and so does an error of the chat model, or an answer without names.
+  await mock('POST', {ocrStatus: 0, status: 429, ocrTexts: ['X1 L1 N PE', 'Diagnose Status OK', '']});
+  await page.click(`${dialog} button[type="submit"]`);
+  await page.waitForSelector(`${dialog} .new-dialog-error`, {timeout: 20000});
+  check(
+    (await page.textContent(`${dialog} .new-dialog-error`)).includes('Das Anfragelimit ist erreicht'),
+    `a failing chat request should leave a notice, got "${await page.textContent(`${dialog} .new-dialog-error`)}"`,
+  );
+  await mock('POST', {status: 0, text: 'Dazu fällt mir nichts ein.', ocrTexts: ['X1 L1 N PE', 'Diagnose Status OK', '']});
+  await page.click(`${dialog} button[type="submit"]`);
+  await page.waitForSelector(`${dialog} .new-dialog-error`, {timeout: 20000});
+  check(
+    (await page.textContent(`${dialog} .new-dialog-error`)).includes('keine Namensliste'),
+    `an answer without names should leave a notice, got "${await page.textContent(`${dialog} .new-dialog-error`)}"`,
+  );
+  check(
+    (await editorText()) === sourceBefore && JSON.stringify(await bilder()) === JSON.stringify(filesBefore),
+    'a failing service must not rename anything or change the document',
+  );
+
+  // N4. Suggestions: one read per chosen image (in Mistral's format, the
+  // small copy of a photo), then one chat request with names, texts and step
+  // titles and without any image. The image without text that the document
+  // does not use is not asked about and gets no suggestion.
+  await mock('DELETE');
+  await mock('POST', {
+    ocrTexts: ['X1 L1 N PE', '![img-0.jpeg](img-0.jpeg)\n\nDiagnose Status OK', ''],
+    text: `Gern:\n{"${CAMERA}": "Klemmleiste X1.png", "${SCREEN}": "klemmen-alt", "${DIGITS}": "erfunden"}`,
+  });
+  await suggest();
+  const reads = await requests('/mistral/v1/ocr');
+  check(
+    reads.length === 3 &&
+      reads.every(
+        (entry) =>
+          entry.authorization === 'Bearer harness-token' &&
+          entry.body.document?.type === 'image_url' &&
+          entry.body.include_image_base64 === false,
+      ) &&
+      reads[0].body.document.image_url.startsWith('data:image/png;base64,') &&
+      reads[2].body.document.image_url.startsWith('data:image/jpeg;base64,'),
+    `every chosen image should be read once by the document service, got ${JSON.stringify(reads).slice(0, 300)}`,
+  );
+  const smallRead = await page.evaluate(
+    (digits) => window.__harness.reads.filter((path) => path.includes(digits.replace('.jpg', ''))),
+    DIGITS,
+  );
+  check(
+    smallRead.length > 0 && smallRead.every((path) => path === `/bilder/${DIGITS.replace('.jpg', '-klein.jpg')}`),
+    `the small copy of a photo should be read, got ${JSON.stringify(smallRead)}`,
+  );
+  const chats = await requests('/mistral/v1/chat/completions');
+  const asked = chats.length === 1 ? JSON.parse(chats[0].body.messages[1].content) : [];
+  check(
+    chats.length === 1 &&
+      typeof chats[0].body.messages[1].content === 'string' &&
+      !JSON.stringify(chats[0].body).includes('base64') &&
+      JSON.stringify(asked) ===
+        JSON.stringify([
+          {datei: CAMERA, text: 'X1 L1 N PE', schritt: 'Klemmleiste X1 anschließen'},
+          {datei: SCREEN, text: 'Diagnose Status OK', schritt: ''},
+        ]),
+    `one chat request should carry names, texts and step titles only, got ${JSON.stringify(chats.map((entry) => entry.body.messages?.[1])).slice(0, 400)}`,
+  );
+  const rows = await page.$$eval(`${dialog} .names-row`, (entries) =>
+    entries.map((entry) => ({
+      old: entry.getAttribute('data-name'),
+      chosen: entry.querySelector('input[type="checkbox"]').checked,
+      name: entry.querySelector('input[type="text"]').value,
+      note: entry.querySelector('.names-note')?.textContent.trim() ?? '',
+    })),
+  );
+  check(
+    JSON.stringify(rows) ===
+      JSON.stringify([
+        {old: CAMERA, chosen: true, name: 'klemmleiste-x1', note: ''},
+        // The suggested name is taken in bilder/: it gets a number.
+        {old: SCREEN, chosen: true, name: 'klemmen-alt-2', note: ''},
+        {old: DIGITS, chosen: false, name: '', note: 'kein lesbarer Text, im Dokument nicht verwendet'},
+      ]),
+    `the dialog should show old and new names side by side, got ${JSON.stringify(rows)}`,
+  );
+  if (process.env.HARNESS_SCREENSHOTS) await page.screenshot({path: `${process.env.HARNESS_SCREENSHOTS}/namen-vorschlagen.png`});
+
+  // N5. A suggestion can be changed and deselected; a taken name blocks.
+  await page.fill(`${row(SCREEN)} input[type="text"]`, 'klemmen-alt');
+  check(
+    (await page.textContent(`${row(SCREEN)} .names-note`)).includes('schon vergeben') &&
+      (await page.isDisabled(`${dialog} button[type="submit"]`)),
+    'a taken name should block "Übernehmen"',
+  );
+  await page.fill(`${row(SCREEN)} input[type="text"]`, 'Diagnose Anzeige');
+  await page.fill(`${row(CAMERA)} input[type="text"]`, 'klemmleiste-x1-netz');
+  await page.uncheck(`${row(SCREEN)} input[type="checkbox"]`);
+  await page.click(`${dialog} button[type="submit"]:not([disabled])`);
+  await page.waitForFunction((selector) => !document.querySelector(selector), dialog, {timeout: 10000});
+  const filesAfter = await bilder();
+  check(
+    filesAfter.includes('/bilder/klemmleiste-x1-netz.png') &&
+      !filesAfter.includes(`/bilder/${CAMERA}`) &&
+      filesAfter.includes(`/bilder/${SCREEN}`) &&
+      filesAfter.includes(`/bilder/${DIGITS}`) &&
+      filesAfter.length === filesBefore.length,
+    `only the chosen image should be renamed, to the changed suggestion, got ${JSON.stringify(filesAfter)}`,
+  );
+  check(
+    (await editorText()) === sourceBefore.replace(`bilder/${CAMERA}`, 'bilder/klemmleiste-x1-netz.png'),
+    'the reference in the document should follow the new name',
+  );
+  await page.waitForSelector('.image-tile.used[data-name="klemmleiste-x1-netz.png"]');
+  check(
+    (await page.textContent('.image-strip-notice')).includes('1 Bild umbenannt, 1 Verweis im Dokument angepasst'),
+    'the strip should report the renamed images',
+  );
+  check(
+    (await requests('/mistral/v1/ocr')).length === 3 && (await requests('/mistral/v1/chat/completions')).length === 1,
+    'renaming should not send anything',
+  );
+
+  // N6. Several at once, the small copy goes along; a typed name for an image
+  // without suggestion counts as well.
+  await mock('POST', {
+    ocrTexts: ['Diagnose Status OK', ''],
+    text: `{"${SCREEN}": "diagnose-status"}`,
+  });
+  await page.click(button);
+  await page.waitForSelector(`${dialog}[data-phase="pick"]`);
+  check(
+    JSON.stringify(
+      await page.$$eval(`${dialog} .names-row`, (entries) =>
+        entries.filter((entry) => entry.querySelector('input').checked).map((entry) => entry.getAttribute('data-name')),
+      ),
+    ) === JSON.stringify([SCREEN, DIGITS]),
+    'a renamed image should not be chosen again',
+  );
+  await suggest();
+  await page.fill(`${row(DIGITS)} input[type="text"]`, 'Gehäuse offen');
+  check(await page.isChecked(`${row(DIGITS)} input[type="checkbox"]`), 'a typed name should choose its image');
+  await page.click(`${dialog} button[type="submit"]:not([disabled])`);
+  await page.waitForFunction((selector) => !document.querySelector(selector), dialog, {timeout: 10000});
+  const filesAtEnd = await bilder();
+  check(
+    filesAtEnd.includes('/bilder/diagnose-status.png') &&
+      filesAtEnd.includes('/bilder/Gehäuse-offen.jpg') &&
+      filesAtEnd.includes('/bilder/Gehäuse-offen-klein.jpg') &&
+      filesAtEnd.length === filesBefore.length,
+    `all chosen images should be renamed with their small copies, got ${JSON.stringify(filesAtEnd)}`,
+  );
+
+  // N7. Closing the dialog while the names are asked for cuts the request.
+  await mock('POST', {ocrTexts: ['Klemmen'], text: `{"${NAMED}": "${'x'.repeat(200)}"}`, delay: 250});
+  await page.click(button);
+  await page.waitForSelector(`${dialog}[data-phase="pick"]`);
+  await page.check(`${row(NAMED)} input[type="checkbox"]`);
+  await page.click(`${dialog} button[type="submit"]`);
+  await page.waitForFunction(
+    (selector) => document.querySelector(selector)?.textContent.includes('Namen werden vorgeschlagen'),
+    `${dialog} .names-progress`,
+    {timeout: 20000},
+  );
+  await page.click(`${dialog} .about-actions button[type="button"]`);
+  await page.waitForFunction((selector) => !document.querySelector(selector), dialog);
+  await page.waitForTimeout(600);
+  check(
+    (await requests('/mistral/v1/chat/completions')).at(-1)?.aborted === true,
+    'closing the dialog should cut the running request',
+  );
+  check(JSON.stringify(await bilder()) === JSON.stringify(filesAtEnd), 'a closed dialog must not rename anything');
+
+  const errors = await page.evaluate(() => window.__harness.errors);
+  check(errors.length === 0, `page errors with name suggestions: ${errors.join(' | ')}`);
 
   await mock('DELETE');
   await context.close();
