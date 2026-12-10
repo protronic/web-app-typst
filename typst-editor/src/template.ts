@@ -408,6 +408,27 @@ export const SLIDE_HELP: typeof BLOCK_HELP = [
     example: '#videofolie("bilder/ablauf.mp4", vorschau: image("bilder/ablauf-vorschau.jpg"))[Folientitel]',
   },
   {
+    name: 'Hervorheben im Text',
+    purpose:
+      'Sparsam einsetzen: betont färbt und fettet ein Wort in der Akzentfarbe, markiert legt einen Textmarker dahinter, ' +
+      'status setzt ein kleines Etikett („offen“ rot, „läuft“ orange, „erledigt“ grün, anderer Text mit farbe:).',
+    example: '- #betont[Zugentlastung] prüfen #status("offen") · #markiert[noch von Hand]',
+  },
+  {
+    name: 'Kernaussage und Kennzahlen',
+    purpose:
+      'In einer Folie: kernaussage setzt die Botschaft in einen Kasten mit Akzentbalken, kennzahlen zeigt große Zahlen ' +
+      'mit Beschriftung nebeneinander.',
+    example: '#kennzahlen(([96 %], [Ausbeute]), ([1,5 h], [Montage])) #kernaussage[Serienfreigabe im Januar]',
+  },
+  {
+    name: 'Zahlen und Status färben',
+    purpose:
+      'Einmal nach dem Deckblatt: Zahlen mit Einheit (h, %, €, Tage, Wochen) erscheinen in der Akzentfarbe, ' +
+      'die Wörter „offen“ rot und „erledigt“ grün, ohne weiteres Zutun.',
+    example: '#show: zahlen-und-status',
+  },
+  {
     name: 'Abschlussfolie',
     purpose: 'Letzte Folie mit Dank und Kontakt.',
     example: '#abschluss[Vielen Dank][Name \\ Abteilung]',

@@ -84,7 +84,7 @@ const EXAMPLES = [
     // Slides 16:9 from the presentation template, which imports the template
     // for work instructions: one slide of each kind, photos from bilder/.
     doc: '/praesentation/praesentation.typ',
-    pages: 8,
+    pages: 9,
     reads: [
       '/praesentation/bilder/04-klemmen.jpg',
       '/praesentation/bilder/05-fertig.jpg',
@@ -144,7 +144,7 @@ const TEMPLATE_SPACE = [
     // it imports comes from the template space again.
     doc: '/praesentation/praesentation.typ',
     own: ['/vorlagen/praesentation.typ'],
-    pages: 8,
+    pages: 9,
     reads: [
       '/praesentation/bilder/04-klemmen.jpg',
       '/praesentation/bilder/05-fertig.jpg',
@@ -397,13 +397,14 @@ async function checkPresentation(example, fail) {
       ['Space', 6],
       ['PageDown', 7],
       ['PageDown', 8],
-      ['PageDown', 8],
-      ['ArrowLeft', 7],
-      ['ArrowUp', 6],
-      ['PageUp', 5],
+      ['PageDown', 9],
+      ['PageDown', 9],
+      ['ArrowLeft', 8],
+      ['ArrowUp', 7],
+      ['PageUp', 6],
       ['Home', 1],
       ['PageUp', 1],
-      ['End', 8],
+      ['End', 9],
     ];
     for (const [key, slide] of keys) {
       await page.keyboard.press(key);

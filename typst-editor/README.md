@@ -147,6 +147,14 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
     - Einstellungen je Video: `autostart: false` (erst auf Klick oder K),
       `schleife: true`, `stumm: true`, `format: 4 / 3` (ohne Vorschaubild).
       `#video` nimmt dazu `breite` und `hoehe`.
+  - Hervorhebungen im Design der Vorlage (die Kurzhilfe zeigt sie):
+    `#betont[…]` (Akzentfarbe, fett), `#markiert[…]` (Textmarker),
+    `#status("offen")` (Etikett: offen rot, läuft orange, erledigt grün),
+    `#kernaussage[…]` (Kasten mit Akzentbalken), `#kennzahlen(([96 %],
+    [Ausbeute]), …)` (große Zahlen) und `#show: zahlen-und-status` (färbt
+    Zahlen mit Einheit und die Wörter „offen“ und „erledigt“ von selbst).
+    Die Fußzeile trägt neben der Foliennummer einen kleinen
+    Fortschrittsbalken.
   - „Vorführen“ in der Werkzeugleiste (nur bei Dokumenten mit der
     Präsentationsvorlage, auch im Lesemodus und bei schreibgeschützten
     Dateien) zeigt die Folien im Vollbild, eine Folie pro Bildschirm auf

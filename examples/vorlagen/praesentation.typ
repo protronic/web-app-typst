@@ -108,6 +108,94 @@
   body
 }
 
+// ── Hervorhebungen ──────────────────────────────────────────────────────
+// Für einzelne Wörter, Zahlen und Botschaften im Folientext, sparsam:
+//
+//   #betont[Text]          fett in der Akzentfarbe: das Wichtigste im Satz
+//   #markiert[Text]        Textmarker hinter dem Text
+//   #status("offen")       kleines Etikett: "offen", "läuft", "erledigt";
+//                          anderer Text mit eigener Farbe: #status("geplant", farbe: grau)
+//   #kernaussage[Text]     Kasten mit Akzentbalken: die Botschaft der Folie
+//   #kennzahlen(([98 %], [Ausbeute]), ([12 h], [Aufwand je Gerät]))
+//                          große Zahlen mit Beschriftung nebeneinander
+//   #show: zahlen-und-status
+//                          (einmal nach dem Deckblatt) färbt Zahlen mit Einheit
+//                          (12 h, 80 %, 450 €, 3 Tage) in der Akzentfarbe, die
+//                          Wörter „offen“ rot und „erledigt“ grün.
+// Farben der Hervorhebungen: Textmarker und Linie über den Kennzahlen.
+#let markerfarbe = akzent.lighten(80%)
+#let schmuckfarbe = akzent
+
+#let farbe-offen = rgb("#c0392b")
+#let farbe-laeuft = rgb("#c77c02")
+#let farbe-erledigt = rgb("#2e7d32")
+#let _status-farben = (
+  "offen": farbe-offen,
+  "läuft": farbe-laeuft,
+  "in arbeit": farbe-laeuft,
+  "erledigt": farbe-erledigt,
+  "fertig": farbe-erledigt,
+)
+
+#let betont(body) = text(fill: akzent, weight: 700, body)
+
+#let markiert(body) = highlight(
+  fill: markerfarbe,
+  top-edge: "ascender",
+  bottom-edge: "descender",
+  extent: 0.1em,
+  radius: 2pt,
+  body,
+)
+
+#let status(wert, farbe: auto) = {
+  let schluessel = if type(wert) == str { lower(wert) } else { none }
+  let f = if farbe != auto { farbe } else { _status-farben.at(schluessel, default: grau) }
+  // outset statt inset in der Höhe: das Etikett macht die Zeile nicht höher.
+  box(
+    inset: (x: 0.5em),
+    outset: (y: 0.25em),
+    radius: 0.7em,
+    fill: f.lighten(88%),
+    stroke: 0.6pt + f.lighten(35%),
+    text(font: sans, size: 0.7em, weight: 700, tracking: 0.04em, fill: f, upper(wert)),
+  )
+}
+
+#let kernaussage(body) = block(
+  width: 100%,
+  inset: (left: 0.6cm, right: 0.5cm, y: 0.4cm),
+  fill: akzent-hell,
+  stroke: (left: 4pt + akzent),
+  radius: (right: 4pt),
+  text(font: sans, size: 21pt, weight: 700, fill: akzent.darken(10%), body),
+)
+
+#let kennzahlen(..paare) = {
+  let werte = paare.pos()
+  grid(
+    columns: (1fr,) * werte.len(),
+    column-gutter: 0.8cm,
+    ..werte.map(((zahl, beschriftung)) => block(
+      width: 100%,
+      inset: (top: 0.3cm),
+      stroke: (top: 2.5pt + schmuckfarbe),
+      stack(
+        spacing: 0.3cm,
+        text(font: sans, size: 34pt, weight: 700, fill: akzent, top-edge: "cap-height", bottom-edge: "baseline", zahl),
+        text(font: sans, size: 13pt, fill: grau, beschriftung),
+      ),
+    )),
+  )
+}
+
+#let zahlen-und-status(body) = {
+  show regex("\\d[\\d.,]*\\s?(h\\b|%|€|Std\\.|Tage?\\b|Wochen?\\b)"): set text(fill: akzent, weight: 700)
+  show regex("\\b[Oo]ffen\\b"): set text(fill: farbe-offen, weight: 700)
+  show regex("\\b[Ee]rledigt\\b"): set text(fill: farbe-erledigt, weight: 700)
+  body
+}
+
 // ── Folienarten ─────────────────────────────────────────────────────────
 
 // Inhaltsfolie: Titel in der Kopfzeile, darunter Aufzählung oder Text.

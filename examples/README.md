@@ -11,7 +11,7 @@ Ordner, Fotos und Bildschirmfotos im Unterordner `bilder/` daneben.
 | `petition/` | Petition, zwei Seiten Fließtext | Ein Dokument, das außerhalb des Editors mit der Typst-Kommandozeile entstanden ist: eigene Funktionen, Kopf- und Fußzeile, Schriften, die der Editor nicht mitbringt |
 | `hausschrift/` | Eine Seite mit vier Schriften | Eine Schrift aus dem Space (`vorlagen/schriften/`), eine mitgelieferte Schrift, die erst bei Bedarf lädt, und die Standardschriften für Text, Code und Formeln |
 | `paket/` | Eine Seite mit einem Rahmen aus dem Paket `showybox` | Ein Paket aus Typst Universe (`#import "@preview/showybox:2.0.4"`). Im Test kommt das Archiv aus `typst-editor/test/harness/packages/` statt von `packages.typst.org` |
-| `praesentation/` | Präsentation mit acht Folien (16:9) | Die Folienarten der Vorlage `vorlagen/praesentation.typ`: Deckblatt, Inhaltsfolie, Abschnittsfolie, Text neben Foto mit Marken, Foto im Vollbild, Video, Abschlussfolie. Die Fotos in `bilder/` sind Kopien aus `montage-steuerung/bilder/`. Das Video `06-nahaufnahme.mp4` ist eine Fahrt in `05-fertig.jpg` hinein (5 s, VP9 in MP4), `06-nahaufnahme-vorschau.jpg` sein Bild nach einer Sekunde |
+| `praesentation/` | Präsentation mit neun Folien (16:9) | Die Folienarten der Vorlage `vorlagen/praesentation.typ`: Deckblatt, Inhaltsfolie, Abschnittsfolie, Text neben Foto mit Marken, Foto im Vollbild, Video, eine Folie mit den Hervorhebungen (Kennzahlen, Status, Kernaussage), Abschlussfolie. Die Fotos in `bilder/` sind Kopien aus `montage-steuerung/bilder/`. Das Video `06-nahaufnahme.mp4` ist eine Fahrt in `05-fertig.jpg` hinein (5 s, VP9 in MP4), `06-nahaufnahme-vorschau.jpg` sein Bild nach einer Sekunde |
 | `vorlagen/` | `praesentation.typ` | Vorlage für Präsentationen. Sie bindet `arbeitsanweisung.typ` ein und übernimmt daraus Farben, Schrift, `foto()` und `marke()`. Auch diese Datei liefert der Editor als Startfassung mit |
 | `vorlagen/` | `arbeitsanweisung.typ` | Gemeinsame Vorlage der beiden Anweisungen; sie wird über einen Pfad außerhalb des Dokumentordners eingebunden. Der Editor liefert diese Datei als Startfassung mit und legt sie im Space unter `/vorlagen/arbeitsanweisung.typ` an, wenn dort keine liegt |
 | `vorlagen/muster/` | `Besprechungsprotokoll.typ` | Musterdokument (eigene Vorlage) mit den Platzhaltern `{{titel}}`, `{{nummer}}`, `{{autor}}` und `{{datum}}`: Kopf aus `arbeitsanweisung.typ`, Teilnehmer, Themen, Beschlüsse als Tabelle, offene Punkte zum Abhaken. Der Smoke-Test des Editors (`run-harness.mjs`) legt daraus ein Dokument an |
@@ -70,6 +70,9 @@ Folie, 25,4 cm × 14,29 cm):
 | `vollbild` | Foto über die ganze Folie mit kurzer Beschriftung |
 | `videofolie` | Video aus `bilder/` unter dem Folientitel; Vorschau und PDF zeigen das Vorschaubild, die Vorführung im Editor spielt das Video ab |
 | `video` | Ein Video in einer anderen Folie, mit `breite` und `hoehe` |
+| `betont`, `markiert`, `status` | Hervorhebungen im Text: Akzentfarbe, Textmarker, Etikett „offen“/„läuft“/„erledigt“ |
+| `kernaussage`, `kennzahlen` | Botschaft der Folie im Kasten, große Zahlen mit Beschriftung |
+| `zahlen-und-status` | Show-Regel: Zahlen mit Einheit und die Wörter „offen“/„erledigt“ färben sich von selbst |
 | `abschluss` | Abschlussfolie mit Kontakt |
 
 Kopfzeile höchstens 10 %, Fußzeile höchstens 5 % der Folienhöhe; Fließtext
