@@ -81,6 +81,16 @@
           >
             <ToolbarIcon name="listOrdered" />
           </button>
+          <button
+            type="button"
+            class="tb-btn format-document"
+            title="Dokument formatieren (Shift+Alt+F)"
+            aria-label="Dokument formatieren (Shift+Alt+F)"
+            :disabled="languageServerStatus !== 'ready'"
+            @click="formatCurrentDocument"
+          >
+            <ToolbarIcon name="format" />
+          </button>
         </div>
         <div
           class="toolbar-group insert-group"
@@ -837,7 +847,7 @@ import compilerWasmUrl from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_w
 import rendererWasmUrl from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url';
 import {basicSetup} from 'codemirror';
 import {EditorView, keymap} from '@codemirror/view';
-import {Compartment, EditorState, StateEffect, StateField, type Text, Transaction} from '@codemirror/state';
+import {Compartment, EditorState, StateEffect, StateField, type ChangeSpec, type Text, Transaction} from '@codemirror/state';
 import {indentWithTab, isolateHistory, redo, undo} from '@codemirror/commands';
 import {
   defaultHighlightStyle,
@@ -865,8 +875,11 @@ import {type Handover, handOver, takeHandover, withdrawHandover} from './handove
 import {
   LANGUAGE_SERVER_ERROR_MESSAGE,
   LanguageServerSession,
+  type DefinitionTarget,
   documentUri,
+  isPackagePath,
   languageServerEnabled,
+  spacePathFromUri,
   spaceRootUri,
 } from './lsp';
 import {assistantConfigured, describeMistralError, loadServices, type OfferedModel} from './mistral';
@@ -902,6 +915,7 @@ import {
   type CompilerDiagnostic,
   diagnosticPath,
   documentPath,
+  isSpacePath,
   parseRange,
   ProjectFiles,
   relativeTo,
@@ -1127,7 +1141,12 @@ async function startLanguageServer(): Promise<void> {
   languageServerStatus.value = 'starting';
   let session: LanguageServerSession | undefined;
   try {
-    session = new LanguageServerSession(spaceRootUri(), (error) => failLanguageServer(run, error));
+    session = new LanguageServerSession(spaceRootUri(), (error) => failLanguageServer(run, error), {
+      readFile: readLanguageServerFile,
+      applyFormatting: applyLanguageServerFormatting,
+      openDefinition: openLanguageServerDefinition,
+      notice: showNotice,
+    });
     languageServerSession = session;
     await session.ready;
   } catch (error) {
@@ -1140,6 +1159,7 @@ async function startLanguageServer(): Promise<void> {
     if (languageServerSession === session) languageServerSession = undefined;
     return;
   }
+  syncLanguageServerFiles();
   languageServerStatus.value = 'ready';
   activateLanguageServer();
 }
@@ -1154,6 +1174,98 @@ function syncLanguageServer(): void {
     return;
   }
   if (!languageServerSession && languageServerStatus.value !== 'error') void startLanguageServer();
+}
+
+/** Publish only bytes already present in the compiler's two file caches. */
+function syncLanguageServerFiles(): void {
+  const session = languageServerSession;
+  if (!session || destroyed) return;
+  session.syncFiles([...(projectFiles?.snapshot ?? []), ...configureTypst().packageSnapshot]);
+}
+
+/** Toolbar counterpart of the Shift-Alt-F binding in the LSP compartment. */
+function formatCurrentDocument(): void {
+  const view = editorView;
+  if (!view || languageServerStatus.value !== 'ready' || props.isReadOnly || viewMode.value) return;
+  if (languageServerSession?.format(view)) view.focus();
+}
+
+/** Apply the server's minimal edits as one ordinary editor/Yjs transaction. */
+function applyLanguageServerFormatting(view: EditorView, changes: ChangeSpec[]): void {
+  if (
+    destroyed ||
+    view !== editorView ||
+    props.isReadOnly ||
+    viewMode.value ||
+    languageServerStatus.value !== 'ready'
+  ) {
+    return;
+  }
+  asOneUndoStep(() =>
+    view.dispatch({
+      changes,
+      annotations: [Transaction.userEvent.of('format'), isolateHistory.of('full')],
+      scrollIntoView: true,
+    }),
+  );
+  view.focus();
+}
+
+/** Open a space target through the existing wiki flow, or explain its location. */
+async function openLanguageServerDefinition(target: DefinitionTarget): Promise<void> {
+  const path = spacePathFromUri(target.uri);
+  const location = `${path ?? target.uri}:${target.position.line + 1}`;
+  if (path && !isPackagePath(path)) {
+    // Wiki links reserve # and ? for anchors and queries. A real filename with
+    // those characters gets a precise hint instead of a wrong navigation.
+    if (/\.typ$/i.test(path) && !/[#?]/.test(path)) {
+      const opened = await openWikiTarget(path, `Definition: ${location}`);
+      if (!opened) showNotice(`Definition in ${location}`, 8000);
+    } else {
+      showNotice(`Definition in ${location}`, 8000);
+    }
+    return;
+  }
+  const kind = path && isPackagePath(path) ? 'Definition im Paket' : 'Definition in Standardbibliothek oder außerhalb des Space';
+  showNotice(`${kind}: ${location}`, 8000);
+}
+
+/** Wait for the normal compiler to unpack a package into RequestRecorder. */
+async function ensureLanguageServerPackage(path: string, docPath: string): Promise<void> {
+  for (let attempt = 0; attempt < 2 && !destroyed && docPath === documentPath(props.resource?.path); attempt++) {
+    if (configureTypst().packageFile(path)) return;
+    await compileNow();
+    const started = Date.now();
+    while ((compileRunning || compileQueued) && !destroyed && Date.now() - started < 15000) {
+      await new Promise((resolve) => window.setTimeout(resolve, 25));
+    }
+  }
+}
+
+/**
+ * Shared read side of the file bridge. Space reads go through ProjectFiles;
+ * package reads use the unpacked recorder and, if necessary, a normal compile.
+ */
+async function readLanguageServerFile(path: string): Promise<Uint8Array | undefined> {
+  const docPath = documentPath(props.resource?.path);
+  if (path === docPath && editorView) return new TextEncoder().encode(editorView.state.doc.toString());
+  if (path === WRAPPER_PATH) return new TextEncoder().encode(wrapperSource(docPath));
+  if (!isSpacePath(path)) {
+    const recorder = configureTypst();
+    const cached = recorder.packageFile(path);
+    if (cached) return cached;
+    if (path.startsWith('/@memory/fetch/packages/')) {
+      await ensureLanguageServerPackage(path, docPath);
+      return recorder.packageFile(path);
+    }
+    return undefined;
+  }
+  const space = props.space;
+  if (!projectFiles || !space || !ocContext.readFile) return undefined;
+  const data = await projectFiles.read(path, (requested) => ocContext.readFile!(space, requested));
+  if (docPath !== documentPath(props.resource?.path)) return undefined;
+  if (data) syncLanguageServerFiles();
+  return data;
 }
 
 const fontWarningTitle =
@@ -1459,6 +1571,7 @@ async function compileSource(source: string, docPath: string, forPreview: boolea
     }
     const more = await projectFiles!.loadRequested(readFile, new Set([docPath, WRAPPER_PATH]));
     const fonts = await fontLibrary().provide(unknownFontFamilies(outcome.diagnostics ?? []), spaceFonts());
+    syncLanguageServerFiles();
     if (destroyed) break;
     if (!more && !fonts && !(forPreview && (await restoreTemplate()))) break;
   }
@@ -1524,6 +1637,7 @@ async function resetProjectFiles(docPath: string): Promise<void> {
     await $typst.resetShadow();
   }
   filesDocPath = docPath;
+  syncLanguageServerFiles();
 }
 
 function isError(diagnostic: CompilerDiagnostic): boolean {
@@ -1677,6 +1791,7 @@ async function onWindowFocus(): Promise<void> {
   // A package that failed to download (no network): try again.
   if (packageStore()?.retry()) scheduleCompile();
   if (await projectFiles.refresh((path) => ocContext.readFile!(space, path))) scheduleCompile();
+  syncLanguageServerFiles();
 }
 
 function formatCompileError(err: unknown): string {
@@ -1819,23 +1934,26 @@ function saveBeforeLeaving(): void {
   emit('save');
 }
 
-async function openWikiTarget(target: string): Promise<void> {
+async function openWikiTarget(target: string, successNotice = ''): Promise<boolean> {
   const currentPath = props.resource?.path ?? '/';
   const resolved = resolveWikiPath(currentPath, target);
-  if (!resolved || resolved === currentPath) return;
+  if (!resolved || resolved === currentPath) return false;
   if (!ocContext.openTyp || !props.space) {
     pdfNotice.value = 'Wiki-Navigation außerhalb von OpenCloud nicht verfügbar';
     window.setTimeout(() => (pdfNotice.value = ''), 4000);
-    return;
+    return false;
   }
   saveBeforeLeaving();
   pdfNotice.value = `Öffne ${resolved.split('/').pop()} …`;
   try {
     await ocContext.openTyp(props.space, resolved);
-    pdfNotice.value = '';
+    if (successNotice) showNotice(successNotice, 6000);
+    else pdfNotice.value = '';
+    return true;
   } catch (err) {
     pdfNotice.value = `Navigation fehlgeschlagen: ${formatCompileError(err)}`;
     window.setTimeout(() => (pdfNotice.value = ''), 6000);
+    return false;
   }
 }
 
@@ -2384,6 +2502,7 @@ async function renameImage(oldName: string, wanted: string): Promise<RenameResul
     }
     // The compiler reads the moved files anew under their new paths.
     await projectFiles?.forget(moves.flatMap((move) => [`${folder}/${move.from}`, `${folder}/${move.to}`]));
+    syncLanguageServerFiles();
     const changes = renameImageReferences(view.state.doc.toString(), moves);
     if (changes.length && !destroyed) {
       asOneUndoStep(() =>
@@ -2731,6 +2850,7 @@ async function ensureTemplate(template: Template): Promise<boolean> {
     return false;
   }
   await projectFiles?.provide(template.path, data);
+  syncLanguageServerFiles();
   showNotice(`Vorlage angelegt: ${template.path}`);
   return true;
 }

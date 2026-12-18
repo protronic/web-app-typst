@@ -1,5 +1,7 @@
-// Browser checks for the optional Tinymist language server (issue #42).
+// Browser checks for the optional Tinymist language server (issues #42/#43).
 // All completion/hover/signature assertions use CodeMirror's real tooltip DOM.
+import {readFileSync} from 'node:fs';
+
 const BASE = 'http://localhost:5301';
 const ERROR_TEXT = 'Sprachserver nicht verfügbar: Vervollständigung und Hilfe sind eingeschränkt.';
 
@@ -91,6 +93,85 @@ async function hoverWord(page, word, last = false) {
   await page.mouse.move(point.x, point.y);
   await page.waitForSelector('.cm-lsp-hover-tooltip', {timeout: 30000});
   return page.textContent('.cm-lsp-hover-tooltip');
+}
+
+async function clickWord(page, word, last = false, lineNeedle = '') {
+  await page.bringToFront();
+  await page.locator('.cm-content').focus();
+  const point = await page.evaluate(
+    ({word: wanted, last: useLast, lineNeedle: neededLine}) => {
+      const lines = [...document.querySelectorAll('.cm-content .cm-line')].filter(
+        (line) => line.textContent.includes(wanted) && line.textContent.includes(neededLine),
+      );
+      const line = useLast ? lines.at(-1) : lines[0];
+      if (!line) return null;
+      line.scrollIntoView({block: 'center'});
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const at = node.textContent.indexOf(wanted);
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + wanted.length);
+        const box = range.getBoundingClientRect();
+        return {x: box.x + box.width / 2, y: box.y + box.height / 2};
+      }
+      return null;
+    },
+    {word, last, lineNeedle},
+  );
+  if (!point) throw new Error(`no visible source position for ${word}`);
+  await page.mouse.click(point.x, point.y);
+}
+
+async function waitNotice(page, text) {
+  await page.waitForFunction(
+    (wanted) => [...document.querySelectorAll('.status-hint')].some((element) => element.textContent.includes(wanted)),
+    text,
+    {timeout: 15000},
+  );
+}
+
+async function waitActiveLine(page, text) {
+  await page.waitForFunction(
+    (wanted) => document.querySelector('.cm-content .cm-line.cm-activeLine')?.textContent.includes(wanted),
+    text,
+    {timeout: 15000},
+  );
+}
+
+async function currentSourceInPage(page) {
+  return page.evaluate(() =>
+    [...document.querySelectorAll('.cm-content .cm-line')].map((line) => line.textContent).join('\n'),
+  );
+}
+
+async function formatAndUndo(page, messy, keyboard = false) {
+  await setSource(page, messy);
+  await page.waitForTimeout(400);
+  if (keyboard) {
+    await page.click('.cm-content');
+    await page.keyboard.press('Shift+Alt+F');
+  } else {
+    await page.click('.format-document');
+  }
+  await page.waitForFunction(
+    (before) =>
+      [...document.querySelectorAll('.cm-content .cm-line')].map((line) => line.textContent).join('\n') !== before,
+    messy,
+    {timeout: 30000},
+  );
+  const formatted = await currentSourceInPage(page);
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+z');
+  await page.waitForFunction(
+    (before) =>
+      [...document.querySelectorAll('.cm-content .cm-line')].map((line) => line.textContent).join('\n') === before,
+    messy,
+    {timeout: 15000},
+  );
+  return formatted;
 }
 
 async function clickWikiLink(page) {
@@ -229,6 +310,7 @@ async function checkFailure(browser, check) {
   await openDocument(page);
   await waitLanguageServer(page, 'error');
   check((await page.textContent('.language-server-warning'))?.includes(ERROR_TEXT), 'WASM failure should show the German notice');
+  check(await page.locator('.format-document').isDisabled(), 'formatting should be disabled after a WASM failure');
 
   await setSource(page, '= Fallback\n\nDer Editor arbeitet weiter.');
   await page.waitForFunction(
@@ -274,6 +356,7 @@ async function checkLoadingAndDisabled(browser, check) {
   await openDocument(page, '', false);
   await page.waitForTimeout(500);
   check(workerRequests(requests).length === 0 && wasmRequests(requests).length === 0, 'reading mode must not request worker or WASM');
+  check((await page.locator('.format-document').count()) === 0, 'reading mode must not offer document formatting');
   await page.click('button:has-text("Bearbeiten")');
   await waitLanguageServer(page, 'ready');
   check(workerRequests(requests).length > 0 && wasmRequests(requests).length > 0, 'edit mode should request worker and WASM');
@@ -298,9 +381,15 @@ async function checkLoadingAndDisabled(browser, check) {
       wasmRequests(disabledRequests).length === 0,
     'languageServer=false must leave worker and WASM unrequested',
   );
+  check(await disabled.locator('.format-document').isDisabled(), 'formatting should be disabled with languageServer=false');
   await setSource(disabled, '#ima');
   await complete(disabled);
   check((await completionLabels(disabled)).includes('image'), 'simple completion should work with languageServer=false');
+  await disabled.keyboard.press('Escape');
+  const beforeShortcut = await sourceText(disabled);
+  await disabled.keyboard.press('Shift+Alt+F');
+  await disabled.waitForTimeout(250);
+  check((await sourceText(disabled)) === beforeShortcut, 'the formatting shortcut must be harmless without a language server');
   await context.close();
 }
 
@@ -367,9 +456,155 @@ async function checkSynchronization(browser, check) {
   await shared.keyboard.press('Escape');
   const replacedHover = await hoverWord(shared, 'ersetzt');
   check(replacedHover.includes('ersetzt'), 'hover after a Y.Doc replacement should use the new state');
+  await shared.keyboard.press('Escape');
+  const messy = '#let f(x)={\n      x\n}\n#let g( a,b )=[#a #b]\n';
+  const formatted = await formatAndUndo(shared, messy, true);
+  check(formatted.includes('#let f(x) = {'), `Yjs formatting should apply the server edits: ${formatted}`);
+  await shared.waitForFunction((before) => window.__yjs.peerText() === before, messy, {timeout: 15000});
+  check((await shared.evaluate(() => window.__yjs.peerText())) === messy, 'one Yjs undo should restore the complete messy document');
   check(
     (await shared.evaluate(() => window.__harness.errors)).length === 0,
     `Yjs/LSP page errors: ${await shared.evaluate(() => window.__harness.errors.join(' | '))}`,
+  );
+  await context.close();
+}
+
+async function openExample(page, doc) {
+  await page.goto(`${BASE}/examples.html?doc=${encodeURIComponent(doc)}`, {waitUntil: 'networkidle'});
+  await page.waitForSelector('.typst-preview svg', {timeout: 60000});
+  await page.click('button:has-text("Bearbeiten")');
+  await page.waitForSelector('.cm-content', {timeout: 20000});
+  await waitLanguageServer(page, 'ready');
+}
+
+async function checkSharedSpaceAndFormatting(browser, check) {
+  const context = await browser.newContext({viewport: {width: 1280, height: 900}});
+  const page = await context.newPage();
+  await openDocument(page);
+  await waitLanguageServer(page, 'ready');
+  await page.waitForTimeout(500);
+  const readCount = (path) => page.evaluate((wanted) => window.__harness.reads.filter((read) => read === wanted).length, path);
+  check((await readCount('/kapitel.typ')) === 1, 'the language server must reuse the compiler read of kapitel.typ');
+  check((await readCount('/bilder/logo.svg')) === 1, 'the language server must reuse the compiler read of the image');
+
+  await setSource(page, '#import "kapitel.typ": *\n#gr');
+  await page.waitForTimeout(400);
+  await complete(page);
+  const imported = await completionLabels(page);
+  check(imported.includes('gruss'), `completion should include names from the imported space file: ${JSON.stringify(imported)}`);
+  check((await readCount('/kapitel.typ')) === 1, 'completion must not read the imported file a second time');
+  await page.keyboard.press('Escape');
+
+  await setSource(page, '#let lokal(x) = x\n\n#lokal(1)');
+  await page.waitForTimeout(400);
+  await clickWord(page, 'lokal', true);
+  await page.keyboard.press('F12');
+  await waitActiveLine(page, '#let lokal');
+  check(true, 'F12 should move the cursor to a definition in the same document');
+  await page.keyboard.down('Control');
+  await clickWord(page, 'lokal', true);
+  await page.keyboard.up('Control');
+  await waitActiveLine(page, '#let lokal');
+  check(true, 'Ctrl+click should use the same definition command');
+
+  const messy = '#let f(x)={\n      x\n}\n#let g( a,b )=[#a #b]\n';
+  const formatted = await formatAndUndo(page, messy, false);
+  check(formatted.includes('#let f(x) = {'), `the toolbar should format the document: ${formatted}`);
+  check((await sourceText(page)) === messy, 'one Ctrl+Z should undo the complete formatting edit');
+
+  await setSource(page, '#import "kapitel.typ": *\n#gruss');
+  await page.waitForTimeout(400);
+  const navigationBefore = await page.evaluate(() => window.__harness.wikiNav.length);
+  await clickWord(page, 'gruss', true);
+  await page.keyboard.press('F12');
+  await page.waitForFunction((count) => window.__harness.wikiNav.length > count, navigationBefore, {timeout: 15000});
+  const navigation = await page.evaluate(() => window.__harness.wikiNav.at(-1));
+  check(navigation?.to === '/kapitel.typ', `a definition in another space file should use wiki navigation: ${JSON.stringify(navigation)}`);
+  check(
+    (await page.evaluate(() => window.__harness.errors)).length === 0,
+    `shared-file/definition page errors: ${await page.evaluate(() => window.__harness.errors.join(' | '))}`,
+  );
+  await context.close();
+}
+
+async function checkMontageTemplate(browser, check) {
+  const context = await browser.newContext({viewport: {width: 1280, height: 900}});
+  const page = await context.newPage();
+  await openExample(page, '/montage-steuerung/montage-steuerung.typ');
+  await page.waitForTimeout(500);
+  const initialReads = await page.evaluate(() => [...window.__examples.reads]);
+  const paths = [...new Set(initialReads)];
+  check(paths.includes('/vorlagen/arbeitsanweisung.typ'), 'the montage example should load its shared template');
+
+  await setSource(page, '#import "../vorlagen/arbeitsanweisung.typ": *\n#hin');
+  await page.waitForTimeout(400);
+  await complete(page);
+  const labels = await completionLabels(page);
+  check(labels.includes('hinweis'), `completion should offer a name from the montage template: ${JSON.stringify(labels)}`);
+  await page.keyboard.press('Escape');
+
+  await setSource(page, '#import "../vorlagen/arbeitsanweisung.typ": *\n#hinweis(art: "hinweis")[Text]');
+  await page.waitForTimeout(400);
+  await clickWord(page, 'hinweis', true);
+  await page.keyboard.press('F12');
+  await waitNotice(page, '/vorlagen/arbeitsanweisung.typ:34');
+  check(true, 'a template definition should report its file and line when no wiki router exists');
+
+  const messy = '#let f(x)={\n      x\n}\n#let g( a,b )=[#a #b]\n';
+  const formatted = await formatAndUndo(page, messy, false);
+  check(formatted.includes('#let f(x) = {'), `formatting should work in the examples harness: ${formatted}`);
+  const reads = await page.evaluate(() => [...window.__examples.reads]);
+  check(
+    paths.every((path) => reads.filter((read) => read === path).length === 1),
+    `the language server must not duplicate example file reads: ${JSON.stringify(reads)}`,
+  );
+  check(
+    (await page.evaluate(() => window.__examples.errors)).length === 0,
+    `montage LSP page errors: ${await page.evaluate(() => window.__examples.errors.join(' | '))}`,
+  );
+  await context.close();
+}
+
+async function checkPackageBridge(browser, check) {
+  const context = await browser.newContext({viewport: {width: 1280, height: 900}});
+  const page = await context.newPage();
+  const requests = [];
+  const archive = readFileSync(new URL('./packages/preview/showybox-2.0.4.tar.gz', import.meta.url));
+  await page.route('https://packages.typst.org/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    requests.push(path);
+    if (path !== '/preview/showybox-2.0.4.tar.gz') return route.fulfill({status: 404, body: 'not found'});
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/gzip',
+      headers: {'access-control-allow-origin': '*'},
+      body: archive,
+    });
+  });
+  await openExample(page, '/paket/paket.typ');
+  await page.waitForTimeout(500);
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+Home');
+  for (let line = 0; line < 12; line++) await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Home');
+  for (let column = 0; column < 5; column++) await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('F12');
+  await waitNotice(page, 'Definition im Paket:');
+  const notice = (await page.locator('.status-hint').allTextContents()).join(' ');
+  check(notice.includes('showy.typ:30'), `a package definition should be reported without navigation: ${notice}`);
+  check(
+    JSON.stringify(requests) === JSON.stringify(['/preview/showybox-2.0.4.tar.gz']),
+    `the package mirror should be read once: ${JSON.stringify(requests)}`,
+  );
+
+  await setSource(page, '#import "@preview/showybox:2.0.4": showybox\n#showy');
+  await page.waitForTimeout(400);
+  await complete(page);
+  check((await completionLabels(page)).includes('showybox'), 'completion should use names from the unpacked package');
+  check(requests.length === 1, 'package completion must not download the archive again');
+  check(
+    (await page.evaluate(() => window.__examples.errors)).length === 0,
+    `package LSP page errors: ${await page.evaluate(() => window.__examples.errors.join(' | '))}`,
   );
   await context.close();
 }
@@ -380,6 +615,9 @@ export async function checkLsp(browser, check) {
     ['WASM failure fallback', checkFailure],
     ['reading mode, read-only and disabled loading', checkLoadingAndDisabled],
     ['document and Yjs synchronization', checkSynchronization],
+    ['shared space files, definitions and formatting', checkSharedSpaceAndFormatting],
+    ['montage template completion, definition and formatting', checkMontageTemplate],
+    ['unpacked package files and mirror cache', checkPackageBridge],
   ];
   for (const [name, scenario] of scenarios) {
     try {

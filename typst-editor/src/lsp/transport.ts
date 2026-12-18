@@ -4,11 +4,17 @@ export type TinymistWorkerStatus = 'loading' | 'ready' | 'error';
 type StatusHandler = (status: TinymistWorkerStatus, detail?: string) => void;
 type MessageHandler = (message: string) => void;
 
+/** A server-side file watch request, answered outside the LSP client. */
+export type TinymistFileRequest = {id: number; inserts: string[]; removes: string[]};
+export type TinymistFileUpdate = {uri: string; data?: Uint8Array; error?: string};
+type FileRequestHandler = (request: TinymistFileRequest) => void;
+
 type WorkerMessage = {
-  type: 'message' | 'status';
+  type: 'message' | 'status' | 'fileRequest';
   message?: string;
   status?: TinymistWorkerStatus;
   detail?: string;
+  request?: TinymistFileRequest;
 };
 
 type RpcMessage = {
@@ -21,6 +27,7 @@ export class TinymistTransport {
   private readonly worker: Worker;
   private readonly messageHandlers = new Set<MessageHandler>();
   private readonly statusHandlers = new Set<StatusHandler>();
+  private readonly fileRequestHandlers = new Set<FileRequestHandler>();
   private readonly pendingRequests = new Map<number | string, string>();
   private dead = false;
   private status: TinymistWorkerStatus = 'loading';
@@ -50,10 +57,37 @@ export class TinymistTransport {
     return () => this.statusHandlers.delete(handler);
   }
 
+  /** Register the shared-cache side of the optional file bridge. */
+  onFileRequest(handler: FileRequestHandler): () => void {
+    this.fileRequestHandlers.add(handler);
+    return () => this.fileRequestHandlers.delete(handler);
+  }
+
+  /** Push bytes already held by the compiler caches; never reads OpenCloud. */
+  sendFiles(files: TinymistFileUpdate[], removes: string[] = []): void {
+    this.post({type: 'files', files, removes});
+  }
+
+  /** Answer a watch request with bytes from the same shared caches. */
+  sendFileResponse(id: number, files: TinymistFileUpdate[]): void {
+    this.post({type: 'fileResponse', id, files});
+  }
+
   dispose(): void {
     this.close(new Error('Tinymist language server stopped'), false);
     this.messageHandlers.clear();
     this.statusHandlers.clear();
+    this.fileRequestHandlers.clear();
+  }
+
+  private post(message: unknown): void {
+    if (this.dead) return;
+    try {
+      this.worker.postMessage(message);
+    } catch (error) {
+      // File forwarding is optional and must not break the compiler caller.
+      this.fail(error);
+    }
   }
 
   private send(message: string): void {
@@ -78,6 +112,19 @@ export class TinymistTransport {
 
   private receive(data: WorkerMessage): void {
     if (this.dead) return;
+    if (data.type === 'fileRequest' && data.request) {
+      for (const handler of [...this.fileRequestHandlers]) {
+        try {
+          handler(data.request);
+        } catch (error) {
+          this.sendFileResponse(
+            data.request.id,
+            data.request.inserts.map((uri) => ({uri, error: error instanceof Error ? error.message : String(error)})),
+          );
+        }
+      }
+      return;
+    }
     if (data.type === 'status' && data.status) {
       if (data.status === 'error') {
         this.fail(new Error(data.detail || 'Tinymist language server failed to start'));
