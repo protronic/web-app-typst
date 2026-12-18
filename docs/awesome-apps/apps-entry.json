@@ -1,0 +1,73 @@
+{
+  "id": "com.github.protronic.web-app-typst",
+  "name": "Typst Editor",
+  "subtitle": "Edit Typst documents with live preview, directly in OpenCloud.",
+  "description": "Edit `.typ` files in OpenCloud with a CodeMirror source editor and live preview. The app bundles the typst.ts WASM compiler, renderer and fonts, so compilation runs entirely in the browser without a document server or CDN. Includes diagnostics, imports and files from the current space, wiki reading mode, PDF export, templates, slide presentations and an optional AI assistant. Optional Typst Universe packages are loaded from packages.typst.org or an instance-local mirror. The UI is German. OpenCloud's CSP must allow 'unsafe-eval' in `script-src` for typst.ts; 'wasm-unsafe-eval' alone is not sufficient. Direct package downloads also require `https://packages.typst.org/` in `connect-src`.",
+  "license": "MIT",
+  "requiresSetup": true,
+  "versions": [
+    {
+      "version": "1.0.0",
+      "releaseDate": "1970-01-01",
+      "minOpenCloud": "9.2.0",
+      "url": "https://github.com/protronic/web-app-typst/releases/download/v1.0.0/typst-editor-1.0.0.zip"
+    }
+  ],
+  "authors": [
+    {
+      "name": "protronic",
+      "url": "https://github.com/protronic"
+    }
+  ],
+  "tags": [
+    "editor",
+    "viewer",
+    "documents",
+    "productivity",
+    "presentations",
+    "typst"
+  ],
+  "coverImage": {
+    "url": "https://raw.githubusercontent.com/opencloud-eu/awesome-apps/main/webApps/protronic/web-app-typst/cover.png",
+    "caption": "Editor with Typst source and live preview of a test instruction"
+  },
+  "screenshots": [
+    {
+      "url": "https://raw.githubusercontent.com/opencloud-eu/awesome-apps/main/webApps/protronic/web-app-typst/screenshots/1.png",
+      "caption": "Editor with a test instruction preview and the expanded image strip"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/opencloud-eu/awesome-apps/main/webApps/protronic/web-app-typst/screenshots/2.png",
+      "caption": "Reading mode with the test instruction title page"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/opencloud-eu/awesome-apps/main/webApps/protronic/web-app-typst/screenshots/3.png",
+      "caption": "Presentation in the editor with slide preview"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/opencloud-eu/awesome-apps/main/webApps/protronic/web-app-typst/screenshots/4.png",
+      "caption": "Presentation mode with key figures and status highlights"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/opencloud-eu/awesome-apps/main/webApps/protronic/web-app-typst/screenshots/5.png",
+      "caption": "AI assistant with a before-and-after suggestion"
+    }
+  ],
+  "resources": [
+    {
+      "url": "https://github.com/protronic/web-app-typst",
+      "label": "GitHub",
+      "icon": "github"
+    },
+    {
+      "url": "https://github.com/protronic/web-app-typst/blob/main/README.md#installation",
+      "label": "Installation and configuration",
+      "icon": "book-open"
+    },
+    {
+      "url": "https://typst.app/docs/",
+      "label": "Typst documentation",
+      "icon": "book-open"
+    }
+  ]
+}
