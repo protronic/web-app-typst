@@ -1,5 +1,5 @@
 <template>
-  <div class="typst-editor">
+  <div class="typst-editor" :data-language-server="languageServerStatus">
     <!-- Groups from left to right: Verlauf, Formatierung, Einfügen, then the
          status, then Ansicht, Dokument/Export and Info. The bar wraps; in a
          narrow container the labelled buttons shrink to their icon. -->
@@ -169,6 +169,9 @@
       </span>
       <span v-else-if="missingFonts.length" class="status-hint font-warning" :title="fontWarningTitle">
         Schrift fehlt: {{ missingFonts.join(', ') }}
+      </span>
+      <span v-if="languageServerStatus === 'error'" class="status-hint language-server-warning" role="status">
+        {{ LANGUAGE_SERVER_ERROR_MESSAGE }}
       </span>
       <span class="spacer" />
       <!-- Reserved: the people present (#3) go here, as their own
@@ -859,6 +862,13 @@ import {bindCollab, type CollabBinding, type Collaborator, connectionInfo, watch
 import {CONTEXT_FILE_TYPES, IMAGE_FILE_TYPES, imageMediaType, toBase64, TRANSFER_ACTION} from './assistant';
 import {readDocument} from './documentService';
 import {type Handover, handOver, takeHandover, withdrawHandover} from './handover';
+import {
+  LANGUAGE_SERVER_ERROR_MESSAGE,
+  LanguageServerSession,
+  documentUri,
+  languageServerEnabled,
+  spaceRootUri,
+} from './lsp';
 import {assistantConfigured, describeMistralError, loadServices, type OfferedModel} from './mistral';
 import {imagePlace, isCrypticImageName, type NameItem, readableText, requestNames} from './imageNames';
 import {FontLibrary, SPACE_FONT_FOLDER, STARTUP_FONTS, unknownFontFamilies} from './fonts';
@@ -1035,6 +1045,12 @@ const presentation = shallowRef<{svg: SVGSVGElement; start: number; videos: Pres
 let previewVideos: PresentVideo[] = [];
 
 let editorView: EditorView | undefined;
+type LanguageServerStatus = 'off' | 'starting' | 'ready' | 'error';
+const languageServerStatus = ref<LanguageServerStatus>('off');
+const languageServerState = new Compartment();
+let languageServerSession: LanguageServerSession | undefined;
+let languageServerRun = 0;
+let activeLanguageServerUri: string | undefined;
 let previewContainer: HTMLDivElement | undefined;
 let emitTimer = 0;
 let compileTimer = 0;
@@ -1064,6 +1080,82 @@ const statusText = computed(() => {
   return '';
 });
 
+function languageServerWanted(): boolean {
+  return languageServerEnabled() && !destroyed && !!editorView && !props.isReadOnly && !viewMode.value;
+}
+
+function deactivateLanguageServer(): void {
+  activeLanguageServerUri = undefined;
+  editorView?.dispatch({effects: languageServerState.reconfigure([])});
+}
+
+function stopLanguageServer(): void {
+  languageServerRun++;
+  const session = languageServerSession;
+  languageServerSession = undefined;
+  deactivateLanguageServer();
+  session?.dispose();
+  languageServerStatus.value = 'off';
+}
+
+function failLanguageServer(run: number, error: unknown): void {
+  if (run !== languageServerRun) return;
+  languageServerRun++;
+  const session = languageServerSession;
+  languageServerSession = undefined;
+  languageServerStatus.value = 'error';
+  deactivateLanguageServer();
+  session?.dispose();
+  console.warn('typst-editor: language server unavailable', error);
+}
+
+function activateLanguageServer(): void {
+  const session = languageServerSession;
+  if (!session || languageServerStatus.value !== 'ready' || !languageServerWanted()) {
+    if (activeLanguageServerUri) deactivateLanguageServer();
+    return;
+  }
+  const uri = documentUri(documentPath(props.resource?.path));
+  if (activeLanguageServerUri === uri) return;
+  editorView!.dispatch({effects: languageServerState.reconfigure(session.extension(uri))});
+  activeLanguageServerUri = uri;
+}
+
+async function startLanguageServer(): Promise<void> {
+  if (!languageServerWanted() || languageServerSession || languageServerStatus.value === 'error') return;
+  const run = ++languageServerRun;
+  languageServerStatus.value = 'starting';
+  let session: LanguageServerSession | undefined;
+  try {
+    session = new LanguageServerSession(spaceRootUri(), (error) => failLanguageServer(run, error));
+    languageServerSession = session;
+    await session.ready;
+  } catch (error) {
+    if (run === languageServerRun) failLanguageServer(run, error);
+    else session?.dispose();
+    return;
+  }
+  if (run !== languageServerRun || !languageServerWanted() || languageServerSession !== session) {
+    session.dispose();
+    if (languageServerSession === session) languageServerSession = undefined;
+    return;
+  }
+  languageServerStatus.value = 'ready';
+  activateLanguageServer();
+}
+
+function syncLanguageServer(): void {
+  if (!languageServerWanted()) {
+    if (languageServerSession || languageServerStatus.value !== 'off') stopLanguageServer();
+    return;
+  }
+  if (languageServerStatus.value === 'ready') {
+    activateLanguageServer();
+    return;
+  }
+  if (!languageServerSession && languageServerStatus.value !== 'error') void startLanguageServer();
+}
+
 const fontWarningTitle =
   'Diese Schriften sind weder mitgeliefert noch im Space. Typst nimmt die nächste Schrift ' +
   `der Liste oder eine Ersatzschrift. Eigene Schriften (TTF, OTF) gehören nach ${SPACE_FONT_FOLDER}; ` +
@@ -1083,6 +1175,7 @@ function toggleViewMode(): void {
 }
 
 watch(viewMode, (isViewing) => {
+  syncLanguageServer();
   if (isViewing) return;
   void refreshImages();
   // CodeMirror was mounted inside a v-show-hidden pane and needs a
@@ -3167,6 +3260,7 @@ watch(
     if (pendingDocSwitch) {
       setEditorContent(text);
       enterDocument(text);
+      syncLanguageServer();
       return;
     }
     // Ignore the echo of our own update:currentContent emissions.
@@ -3185,6 +3279,7 @@ watch(
   (isReadOnly) => {
     editorView?.dispatch({effects: readOnlyState.reconfigure(EditorState.readOnly.of(isReadOnly))});
     collab?.setSilent(isReadOnly || viewMode.value);
+    syncLanguageServer();
   },
 );
 watch(viewMode, (isViewing) => collab?.setSilent(props.isReadOnly || isViewing));
@@ -3201,6 +3296,7 @@ function createEditorState(doc: string, cursor?: number): EditorState {
       basicSetup,
       keymap.of([indentWithTab]),
       typstLanguage(),
+      languageServerState.of([]),
       compilerMarkers,
       linter((view) => view.state.field(compilerMarkers), {
         delay: 0,
@@ -3247,6 +3343,21 @@ function createEditorState(doc: string, cursor?: number): EditorState {
           backgroundColor: 'var(--te-accent)',
           color: 'var(--te-on-accent)',
         },
+        '.cm-completionInfo, .cm-lsp-hover-tooltip, .cm-lsp-signature-tooltip': {
+          backgroundColor: 'var(--te-bg)',
+          color: 'var(--te-text)',
+          maxWidth: 'min(36em, 80vw)',
+        },
+        '.cm-lsp-documentation': {
+          padding: '4px 8px',
+          maxHeight: '20em',
+          overflow: 'auto',
+          overflowWrap: 'anywhere',
+          lineHeight: '1.45',
+        },
+        '.cm-lsp-documentation pre': {whiteSpace: 'pre-wrap', fontFamily: "'DejaVu Sans Mono', monospace"},
+        '.cm-lsp-documentation a': {color: 'var(--te-accent)'},
+        '.cm-lsp-active-parameter': {color: 'var(--te-accent)', fontWeight: 'bold'},
         '.cm-panels': {backgroundColor: 'var(--te-bg)', color: 'var(--te-text)'},
         ...themedSyntaxColours(defaultHighlightStyle),
         ...themedSyntaxColours(TypstHighlightSytle),
@@ -3271,11 +3382,13 @@ watch(
     if (!editorView) return;
     const text = collab ? collab.text.toString() : editorView.state.doc.toString();
     lastEmitted = text;
+    activeLanguageServerUri = undefined;
     editorView.setState(createEditorState(text));
     sourceRevision.value++;
     // With a session the text of another file arrives here, not as currentContent.
     if (collab && pendingDocSwitch) enterDocument(text);
     else scheduleCompile();
+    syncLanguageServer();
   },
 );
 
@@ -3323,6 +3436,7 @@ onMounted(() => {
   }
 
   void compileNow();
+  syncLanguageServer();
 
   // What the server offers is all that is asked without a click, once per
   // opening of the editor; the request carries no content of the document.
@@ -3342,6 +3456,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   destroyed = true;
+  stopLanguageServer();
   if (nameRun) {
     nameRun.cancelled = true;
     nameRun.abort?.();

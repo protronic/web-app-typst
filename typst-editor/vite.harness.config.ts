@@ -11,6 +11,7 @@ export default defineConfig({
   // The mocked Mistral services answer /llm/mistral/v1/… on the address of the page.
   plugins: [vue(), mockGateway('/llm')],
   define: buildInfoDefine(),
+  worker: {format: 'es'},
   server: {
     port: 5301,
     strictPort: true,

@@ -1,7 +1,9 @@
 # Typst-Sprachserver (Tinymist): Herkunft des WASM-Builds
 
 Ergebnis der Klärung aus Issue #40 (erster Schritt von #8), Stand 9. Dezember 2026.
-Eingebunden ist noch nichts: `typst-editor/src/` und `package.json` sind unverändert.
+Am 18. Dezember 2026 wurde der Empfehlung aus #41 gefolgt. Seit #42 ist der
+Sprachserver eingebunden (`typst-editor/src/lsp/`, Beschreibung in
+`typst-editor/README.md`).
 
 ## Empfehlung
 
@@ -143,7 +145,8 @@ Vorschlag für 4.5:
    Nichts wird zur Laufzeit von fremden Servern geladen.
 3. Der Worker wird erst gestartet, wenn ein Dokument geöffnet ist, und die WASM-Datei
    erst dann geladen. Vorschau und Export hängen nicht davon ab.
-4. Dazu kommt `@codemirror/lsp-client` 6.3.1 (MIT) als Client im Editor.
+4. Dazu kommt `@codemirror/lsp-client` 6.3.1 (MIT) als Client im Editor
+   (eingebunden in #42: 6.3.2).
 5. Apache-2.0 verlangt, den Lizenztext mitzugeben; ein Hinweis auf Tinymist und die
    Lizenz gehört in die README der App.
 

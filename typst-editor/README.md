@@ -13,6 +13,9 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
   -Symbole, Einklappen von Abschnitten, Listen werden mit Enter fortgesetzt
   ([codemirror-lang-typst](https://github.com/kxxt/codemirror-lang-typst),
   reiner Lezer-Parser ohne WASM)
+- Sprachserver Tinymist für Vervollständigung mit Dokumentation, Hilfe beim
+  Überfahren mit der Maus und Parameterhilfe: siehe
+  [Sprachserver](#sprachserver)
 - Weitere Dateien aus OpenCloud: `#import`/`#include`, Bilder und Daten
   (`csv`, `json`, `yaml`, …) relativ zum Dokument (`kapitel.typ`,
   `../Vorlagen/kopf.typ`) oder absolut im Space (`/Vorlagen/kopf.typ`).
@@ -245,6 +248,59 @@ kompilierte Vorschau rechts. Die Kompilierung läuft vollständig im Browser
 - Über-Dialog mit Git-Commit des Builds (`TYPST_GIT_COMMIT` beim
   Docker-Build, siehe `build-web-extensions.sh` in
   [opencloud-compose](https://github.com/protronic/opencloud-compose))
+
+## Sprachserver
+
+Der optionale [Tinymist](https://github.com/Myriad-Dreamin/tinymist)-Sprachserver
+vervollständigt Funktionen und Parameter mit Dokumentation. Dazu kommen Hilfe
+beim Überfahren mit der Maus und Parameterhilfe. Die Texte kommen englisch vom
+Server. Eingebunden ist Tinymist v0.14.20 (Typst 0.14.2, passend zu typst.ts
+0.7.0) über `@codemirror/lsp-client` (`src/lsp/`). Er läuft als WebAssembly in
+einem Web Worker.
+
+Der offizielle Web-Build `tinymist-web.tar.gz` aus dem
+[GitHub-Release v0.14.20](https://github.com/Myriad-Dreamin/tinymist/releases/tag/v0.14.20)
+ist als pnpm-Abhängigkeit über die Release-Adresse eingebunden, mit Prüfsumme im
+Lockfile. Worker und WASM-Datei werden mit der App ausgeliefert
+(`dist/web/assets/tinymist.worker-….js`, `tinymist_bg-….wasm`). Zur Laufzeit
+kommt nichts von fremden Servern.
+
+Gestartet wird der Sprachserver erst, wenn ein Dokument zum Bearbeiten geöffnet
+ist, nicht im Lesemodus und nicht bei schreibgeschützten Dateien. Vorschau,
+PDF-Export und Fehlermeldungen hängen nicht von ihm ab. Fehlermeldungen kommen
+weiter vom Compiler, Diagnosen des Sprachservers werden nicht angezeigt.
+
+Solange Tinymist bereit ist, ersetzt seine Vervollständigung die einfache von
+`codemirror-lang-typst`, ohne doppelte Einträge. Sonst bleibt die einfache
+erhalten. Bei einem Fehlschlag arbeitet der Editor weiter und zeigt den Hinweis
+„Sprachserver nicht verfügbar: Vervollständigung und Hilfe sind eingeschränkt.“
+
+Abgeschaltet wird er in `apps.yaml` (Vorgabe: an):
+
+```yaml
+typst-editor:
+  config:
+    languageServer: false
+```
+
+Die Auslieferung wächst von 42,7 MB auf 73,7 MB. Die WASM-Datei ist 30,9 MB roh
+und 11,9 MB mit gzip groß. Der einmalige Abruf erfolgt beim ersten Bearbeiten,
+danach kommen die Dateien wegen des Hashs im Namen aus dem Browser-Cache.
+
+Importierte Dateien, Vorlagen und Pakete kennt der Sprachserver noch nicht;
+Vorschläge aus importierten Dateien fehlen daher. Auch der Sprung zur Definition
+und das Formatieren sind noch nicht enthalten. Das folgt mit Teilaufgabe 4.7 von
+Issue #8. Tinymist wird nur zusammen mit typst.ts angehoben.
+
+Für den Build in opencloud-compose braucht `pnpm install` Zugriff auf
+`github.com`, um das Archiv zu laden. Die CSP muss Worker und WASM von der
+eigenen Adresse erlauben, wie für den Compiler: `worker-src 'self'` und
+`script-src 'self' 'wasm-unsafe-eval'`. `.wasm`-Dateien sollten möglichst
+komprimiert ausgeliefert werden.
+
+Tinymist von Myriad-Dreamin steht unter Apache-2.0, `@codemirror/lsp-client`
+unter MIT. Das Paket `tinymist-web` enthält keine LICENSE-Datei; der Lizenztext
+liegt im [Tinymist-Repository bei v0.14.20](https://github.com/Myriad-Dreamin/tinymist/blob/v0.14.20/LICENSE).
 
 ## KI-Assistent
 
@@ -660,6 +716,11 @@ und dass nur diese Dateien gelesen werden), die Syntaxhervorhebung, editiert
 den Quelltext, verifiziert den AppWrapper-Kontrakt (`update:currentContent` +
 `save`) und testet, dass Kompilierfehler und fehlende Dateien angezeigt,
 im Quelltext markiert und wieder aufgeräumt werden.
+
+`run-harness.mjs` prüft den Sprachserver außerdem über
+`test/harness/lsp-checks.mjs`: Vervollständigung mit Dokumentation, Hover und
+Parameterhilfe, die Startbedingungen, den Fallback bei Fehlern und die
+Synchronisation mit Dokumentwechseln und Yjs.
 
 Zur Bilderleiste prüft er gegen den nachgebildeten Space: Auflisten von
 `bilder/`, Vorschaubilder, Einfügen per Klick (Menü: Schritt mit Foto oder

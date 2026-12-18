@@ -19,6 +19,7 @@ import {markRaw} from 'vue';
 import {useGettext} from 'vue3-gettext';
 import App from './App.vue';
 import {configureAssistant} from './mistral';
+import {configureLanguageServer} from './lsp';
 import {ocContext} from './ocContext';
 import {configurePackageSource} from './packages';
 import {configuredTemplateSpace, findTemplateSpace, routeTemplateSpace} from './templateSpace';
@@ -32,6 +33,10 @@ export default defineWebApplication({
     const routeName = 'typst-editor-file';
     // "Öffnen mit" > "Präsentation vorführen": the same editor on its own route.
     const presentRouteName = 'typst-editor-present';
+
+    // Optional Tinymist completion/hover/signature help. False in apps.yaml
+    // disables both the worker and its WASM asset; the default is on.
+    configureLanguageServer(applicationConfig?.languageServer);
 
     // Typst packages: packages.typst.org, or a mirror on the OpenCloud server
     // set in apps.yaml (`typst-editor: config: packageUrl: /typst-packages`).

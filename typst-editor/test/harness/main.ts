@@ -4,6 +4,7 @@ import * as Y from 'yjs';
 import type {Resource} from '@opencloud-eu/web-client';
 import App from '../../src/App.vue';
 import {configureAssistant} from '../../src/mistral';
+import {configureLanguageServer} from '../../src/lsp';
 import {ocContext} from '../../src/ocContext';
 import {makeTypstAdapter, sourceText} from '../../src/yjs';
 
@@ -90,6 +91,8 @@ window.__harness = {
 // (mock-gateway.ts) and want the user's token. Without the parameter there is
 // no assistant.
 configureAssistant(new URLSearchParams(location.search).get('aiUrl') ?? undefined, () => 'harness-token');
+// Like apps.yaml, Tinymist is on by default; ?lsp=0 exercises the opt-out.
+configureLanguageServer(new URLSearchParams(location.search).get('lsp') !== '0');
 
 // Mocks the other files of the space: #import/#include/#image targets are
 // read through this bridge on demand.

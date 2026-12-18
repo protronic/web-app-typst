@@ -10,6 +10,7 @@
 import {readFileSync} from 'node:fs';
 import {chromium} from 'playwright-core';
 import {checkAssistant, checkImageNames} from './assistant-checks.mjs';
+import {checkLsp} from './lsp-checks.mjs';
 import {checkYjs} from './yjs-checks.mjs';
 
 const browser = await chromium.launch({
@@ -1497,6 +1498,9 @@ try {
 
   // 18. Editing together (#38, #39): a shared Y.Doc with a second side, see yjs-checks.mjs.
   await checkYjs(browser, check);
+
+  // 19. Optional Tinymist completion, hover, signature help and fallback (#42).
+  await checkLsp(browser, check);
 } catch (error) {
   problems.push(`harness run failed: ${error.message}`);
 }
@@ -1505,7 +1509,7 @@ if (problems.length) {
   console.error(`✗ typst-editor harness\n  ${problems.join('\n  ')}`);
   console.error(consoleLines.slice(-30).join('\n'));
 } else {
-  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, image-fetch, image-rename, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, own-templates, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant, image-names, yjs');
+  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, image-fetch, image-rename, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, own-templates, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant, image-names, yjs, lsp');
 }
 
 await browser.close();
