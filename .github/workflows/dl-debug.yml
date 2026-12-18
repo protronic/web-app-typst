@@ -1,0 +1,19 @@
+name: dl-debug
+on:
+  push:
+    branches: [debug/delegate]
+
+jobs:
+  agent:
+    uses: protronic/ai-agent/.github/workflows/ai-agent.yml@ai/delegate
+    secrets: inherit
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+    with:
+      issue-number: "57"
+      variant: "claude"
+      setup: |
+        true
