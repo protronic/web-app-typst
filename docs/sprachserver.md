@@ -1,7 +1,9 @@
 # Typst-Sprachserver (Tinymist): Herkunft des WASM-Builds
 
 Ergebnis der Klärung aus Issue #40 (erster Schritt von #8), Stand 9. Dezember 2026.
-Eingebunden ist noch nichts: `typst-editor/src/` und `package.json` sind unverändert.
+Am 18. Dezember 2026 wurde der Empfehlung aus #41 gefolgt. Seit #42 ist der
+Sprachserver eingebunden (`typst-editor/src/lsp/`, Beschreibung in
+`typst-editor/README.md`).
 
 ## Empfehlung
 
@@ -143,7 +145,8 @@ Vorschlag für 4.5:
    Nichts wird zur Laufzeit von fremden Servern geladen.
 3. Der Worker wird erst gestartet, wenn ein Dokument geöffnet ist, und die WASM-Datei
    erst dann geladen. Vorschau und Export hängen nicht davon ab.
-4. Dazu kommt `@codemirror/lsp-client` 6.3.1 (MIT) als Client im Editor.
+4. Dazu kommt `@codemirror/lsp-client` 6.3.1 (MIT) als Client im Editor
+   (eingebunden in #42: 6.3.2).
 5. Apache-2.0 verlangt, den Lizenztext mitzugeben; ein Hinweis auf Tinymist und die
    Lizenz gehört in die README der App.
 
@@ -200,6 +203,80 @@ Folgen:
    Definition, Umbenennen und Formatieren über den Server?
 5. Liefert der Server in opencloud-compose `.wasm` komprimiert aus?
 
+## Messwerte vor und nach #8
+
+Gemessen am **18.12.2026** auf dem CI-Runner (Linux, Node 22.24.0, pnpm 10.33.3,
+Chrome **159.0.8154.58** über `HARNESS_CHROMIUM`). „Vor #8“ ist Commit `cb7b262`,
+„nach #8“ der Stand 4.6 mit Commit `c2364b3`. Beide Stände wurden in getrennten
+Kopien mit `pnpm install --frozen-lockfile` und `pnpm run check` gebaut und
+typgeprüft.
+
+### Auslieferungsgröße
+
+Grundlage ist `dist/web` nach dem Build. MiB bedeutet 1024² Bytes. JavaScript
+umfasst hier `.js` und `.mjs`, weil der Build die Hauptdateien als `.mjs` ablegt.
+gzip ist die Summe der einzeln mit `node:zlib` in der Standardstufe komprimierten
+Dateien, nicht die Kompression eines zusammengesetzten Stroms.
+
+| Stand | dist gesamt | Dateien | JavaScript roh / gzip (MiB) | WASM roh / gzip (MiB) | Tinymist (`tinymist*`) roh / gzip (MiB) |
+|---|---:|---:|---:|---:|---:|
+| vor #8 (`cb7b262`) | 40,69 MiB (42.662.083 B) | 59 | 1,07 / 0,33 | 27,94 / 10,70 | entfällt |
+| nach #8, Stand 4.6 (`c2364b3`) | 70,24 MiB (73.652.610 B) | 61 | 1,15 / 0,35 | 57,41 / 22,11 | 29,49 / 11,42 |
+| **nach 4.7** | 70,25 MiB (73.663.769 B) | 61 | 1,16 / 0,36 | 57,41 / 22,11 | 29,49 / 11,42 |
+
+Tinymist besteht im Stand nach #8 aus der Worker-JavaScript-Datei und
+`tinymist_bg-….wasm`. Die JavaScript- und WASM-Spalten enthalten Tinymist bereits;
+die eigene Tinymist-Spalte weist es zusätzlich gesondert aus.
+
+### Ladezeit im Harness
+
+Pro Stand gab es einen ungezählten Warm-up-Lauf (Vite und Browserprozess) und fünf
+gemessene Läufe. Jeder Lauf benutzt einen frischen Browser-Kontext mit
+deaktiviertem Cache. Alle Zeitzellen zeigen den **Median in ms (Spanne von Minimum
+bis Maximum)**. Editor und Sprachserver werden ab dem Klick auf „Bearbeiten“
+gemessen; `ready` kommt aus `data-language-server` an `.typst-editor`. Die
+Byte-Werte sind Response-Nutzdaten (`Content-Length`, sonst Body) ohne HTTP-Header,
+einschließlich Worker-Anfragen; summiert wird nach 500 ms Netzwerkruhe. Der
+Tinymist-Anteil wird über die URL bestimmt.
+
+| Stand | erste Vorschau (`.typst-preview svg`) | Editor (`.cm-content`) | Sprachserver `ready` | Nutzdaten gesamt | davon Tinymist |
+|---|---:|---:|---:|---:|---:|
+| vor #8 (`cb7b262`) | 1027,7 (916,0–1074,5) | 52,6 (42,3–57,7) | entfällt (Attribut fehlt) | 42,89 MiB | 0 MiB (0 %) |
+| nach #8, Stand 4.6 (`c2364b3`) | 960,5 (911,5–1031,2) | 64,6 (55,4–72,6) | 267,6 (224,8–282,0) | 72,97 MiB | 29,59 MiB (40,5 %) |
+| **nach 4.7** | 928,0 (901,0–969,3) | 66,1 (64,8–76,6) | 227,7 (224,7–284,7) | 73,06 MiB | 29,60 MiB (40,5 %) |
+
+**Einordnung:** Der Harness-Dev-Server liefert lokal ohne Netzstrecke und ohne
+gzip. Die Zeiten messen deshalb nicht die Übertragung über das echte Netz; die
+Byte-Werte sind unkomprimierte Nutzdaten des Dev-Servers und wegen dessen einzeln
+ausgelieferter Module nicht mit `dist/web` gleichzusetzen. Für die Auslieferung ist
+zusätzlich die gzip-Spalte oben maßgeblich. Die Messungen für die beiden
+Vergleichskopien liefen neben der parallelen Arbeit an 4.7, daher sind besonders
+deren Zeit-Spannen nur als Größenordnung zu lesen. Der Stand **nach 4.7** wurde am
+**18.12.2026** im Checkout mit dem fertigen Stand 4.7 in derselben Umgebung und
+mit demselben Befehl gemessen (ein Warm-up, fünf Läufe). 4.7 ändert Größe und
+Ladezeit praktisch nicht (rund 11 kB mehr in `dist/`); die Unterschiede der Zeiten
+liegen innerhalb der Streuung. Für die erste Vorschau wird Tinymist nicht geladen; der
+Sprachserver startet erst beim Bearbeiten. Mit `--lsp-off` setzt das Skript
+`?lsp=0`; vor #8 bleibt die Sprachserver-Zeit `entfällt`.
+
+Nachstellen im Verzeichnis `typst-editor/` (für den fertigen 4.7-Stand auf Port
+5301; der Server bleibt im ersten Terminal laufen):
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run check
+pnpm exec vite --config vite.harness.config.ts --port 5301 --strictPort
+```
+
+Im zweiten Terminal, ebenfalls in `typst-editor/`:
+
+```sh
+node test/harness/measure-load.mjs --dist dist/web --url http://localhost:5301 --runs 5 --warmup 1
+```
+
+Für die beiden Vergleichskopien wurden stattdessen die Ports 5311 (vor #8) und
+5312 (nach #8) mit entsprechend angepasstem `--url` verwendet.
+
 ## Nachgeschlagen
 
 - Myriad-Dreamin/tinymist: Release-Liste und Dateien (GitHub-API), Tag `v0.15.14`
@@ -210,3 +287,75 @@ Folgen:
   `@myriaddreamin/typst.ts`.
 - Gakusyun/typst-online-editor, Commit `b8a7f3f`: `src/lib/lsp/`, `AGENTS.md`, `README.md`.
 - npm: `tinymist-web`, `shiki-tinymist@0.1.0` (Archiv entpackt), `@codemirror/lsp-client`.
+
+## Stand 4.7
+
+**Dateien und Pakete.** Die Brücke in `src/lsp/files.ts` und
+`tinymist.worker.ts` verwendet `delegateFsRequests: true`. Der Server schickt
+`tinymist/fs/watch`; die Hauptseite beantwortet die Anfragen aus den bereits
+vorhandenen Caches und der Worker reicht die Bytes als base64-codierte
+`tinymist/fsChange`-Inserts weiter (`removes` und `isSync` einschließlich).
+`ProjectFiles.read` dedupliziert gleichzeitige Lesezugriffe und legt dieselben
+Shadow-Dateien wie der Compiler an. `RequestRecorder.packageFile` und
+`packageSnapshot` lesen die entpackten Paketdateien, ohne einen weiteren
+Compiler-Request auszulösen. Fehlt ein Paket noch, wartet die Brücke auf einen
+normalen Compiler-Lauf; es gibt keinen zweiten Download. `resolveFn` liefert für
+`@preview` den typst.ts-Pfad `/@memory/fetch/packages/...`. Space-Dateien,
+Bilder, `/vorlagen` (auch über `routeTemplateSpace`), Provide/Forget/Refresh/
+Clear und Dokumentwechsel werden so weitergereicht. Ein Browser-Versuch mit einem
+SVG wurde erfolgreich kompiliert; die frühere Bildanalyse-Meldung `failed to
+load file` entfällt damit.
+
+**URI-Abbildung.** `file:///` ist bei Tinymist ein Sentinel für ein unbenanntes
+Dokument, und die WASM-Funktion `url_to_file_path` dekodiert Prozentzeichen nicht.
+Space-Dateien verwenden deshalb ein festes virtuelles Wurzelpräfix im
+`untitled:`-Schema; dieses Schema dekodiert die Segmente dagegen. Die Brücke
+bildet es auf die echten Space-Pfade ab und antwortet auf rohe Watch-URIs mit
+kanonisch prozentkodierten URIs. Dadurch funktionieren auch Leerzeichen und `#`
+in Dateinamen. Paketdateien bleiben bei den `file:`-Pfaden von typst.ts. Bei
+Definitionszielen in anderen Space-Dateien wird die vorhandene Wiki-Navigation
+verwendet; ohne Router oder bei `#`/`?` im echten Dateinamen steht ein deutscher
+Hinweis mit Datei und Zeile. Paket- und Standardbibliotheksziele werden nur
+gemeldet.
+
+**Definition und Formatierung.** Aktiviert sind zusätzlich `definition` und
+`formatting`; Rename, References und Diagnosen bleiben wie in 4.6 unverwendet.
+F12 und Strg/Cmd+Klick nutzen `textDocument/definition`. „Dokument formatieren“
+ist über Shift+Alt+F und einen Toolbar-Knopf erreichbar. `formatterMode` steht
+explizit auf `typstyle` (in v0.14.20 ist das auch der Default, nicht `disable`).
+Die Minimal-Edits werden in einer normalen `view.dispatch`-Transaktion mit
+`isolateHistory` beziehungsweise Yjs-Isolierung angewendet; ein Undo genügt.
+Ohne bereiten Server ist der Knopf deaktiviert beziehungsweise im Lesemodus
+nicht vorhanden.
+
+**Offen: Schriften.** Der offizielle Web-Build hat keinen Font-Callback in
+`TinymistLanguageServer` (`crates/tinymist/src/web.rs:35-58`; die vier
+JS-Callbacks stehen in `crates/sync-lsp/src/server.rs:291-303`). Der
+`BrowserFontSearcher.resolve_opts` verarbeitet nur `with_embedded_fonts` und
+ignoriert `font_paths` (`crates/tinymist-world/src/font/web/mod.rs:408-419`).
+Ein Browser-Versuch mit `fontPaths` und NewCMMath per `fsChange` lieferte
+weiterhin `no font could be found`. Eigene/mathematische Schriften können daher
+nicht sauber an die Analyse übergeben werden; Compiler, Vorschau und PDF sind
+unberührt und Server-Diagnosen bleiben verworfen. Keine Umbauten oder eigenen
+WASM-Builds dafür in 4.7.
+
+**Nachgeschlagen für 4.7** (Tinymist-Commit
+`1ecbb264e517594dcf66b5e1d6cd77310f9c2656`, Tag v0.14.20):
+- `crates/tinymist/src/input.rs:128-161,344-389` (`fsChange`),
+  `crates/tinymist/src/input/watch.rs:112-134` (`fs/watch`),
+  `crates/tinymist/src/config.rs:380-389,981-992` (Optionen/Formatter),
+  `crates/tinymist-package/src/registry/browser.rs:90-117` und
+  `crates/tinymist-project/src/lsp.rs:323-333` (`resolveFn`/`JsRegistry`).
+- `crates/tinymist-query/src/lsp_typst_boundary.rs:50-108` (URI-Konvertierung),
+  `crates/tinymist/src/web.rs` und die oben genannten Font-Quellen.
+  URLs: <https://github.com/Myriad-Dreamin/tinymist/tree/1ecbb264e517594dcf66b5e1d6cd77310f9c2656>.
+- `@codemirror/lsp-client` 6.3.2, lokale Quellen `src/definition.ts`,
+  `src/formatting.ts`, `src/client.ts` und `src/workspace.ts`; Paket:
+  <https://www.npmjs.com/package/@codemirror/lsp-client/v/6.3.2>.
+
+Die Browser-Tests in `test/harness/lsp-checks.mjs` decken Importnamen, lokale
+und dateiübergreifende Definitionen, Vorlage/Paket, Formatieren mit einem Undo
+(auch Yjs), deaktivierten Server und die Lesezählung ab. `pnpm run check`,
+`run-harness.mjs` und `run-examples.mjs` waren nach diesem Stand grün. Die
+Messwerte stehen ausschließlich im oben stehenden Abschnitt „Messwerte vor und
+nach #8“.

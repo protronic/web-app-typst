@@ -58,6 +58,16 @@ export class RequestRecorder {
   removeFile(path: string): void {
     this.packageFiles.delete(path);
   }
+
+  /** Unpacked package bytes, without recording a new compiler request. */
+  packageFile(path: string): Uint8Array | undefined {
+    return this.packageFiles.get(path)?.data;
+  }
+
+  /** A snapshot for the language-server bridge (the compiler owns the cache). */
+  get packageSnapshot(): {path: string; data: Uint8Array}[] {
+    return [...this.packageFiles].map(([path, file]) => ({path, data: file.data}));
+  }
 }
 
 type ReadFile = (path: string) => Promise<ArrayBuffer>;
@@ -68,6 +78,8 @@ type UnmapShadow = (path: string) => Promise<void>;
 export class ProjectFiles {
   private readonly loaded = new Map<string, Uint8Array>();
   private readonly missing = new Set<string>();
+  private readonly loading = new Map<string, Promise<boolean>>();
+  private generation = 0;
 
   constructor(
     private readonly recorder: RequestRecorder,
@@ -78,6 +90,11 @@ export class ProjectFiles {
   /** Paths loaded from OpenCloud (for tests and the status line). */
   get loadedPaths(): string[] {
     return [...this.loaded.keys()];
+  }
+
+  /** Bytes loaded from OpenCloud, shared with the language-server bridge. */
+  get snapshot(): {path: string; data: Uint8Array}[] {
+    return [...this.loaded].map(([path, data]) => ({path, data}));
   }
 
   /** The loaded Typst files as text (scanned for package imports). */
@@ -92,6 +109,50 @@ export class ProjectFiles {
   }
 
   /**
+   * Read through the same cache as the compiler. Concurrent users share one
+   * OpenCloud read and one shadow mapping; a missing file stays missing until
+   * refresh, just as it does for the compiler.
+   */
+  async read(path: string, readFile: ReadFile | undefined): Promise<Uint8Array | undefined> {
+    if (!isSpacePath(path)) return undefined;
+    await this.loadOne(path, readFile);
+    return this.loaded.get(path);
+  }
+
+  /** Load one path, deduplicated with loadRequested and language-server reads. */
+  private loadOne(path: string, readFile: ReadFile | undefined): Promise<boolean> {
+    if (this.loaded.has(path) || this.missing.has(path) || !readFile || !isSpacePath(path)) {
+      return Promise.resolve(false);
+    }
+    const running = this.loading.get(path);
+    if (running) return running;
+    const generation = this.generation;
+    const task = Promise.resolve().then(async (): Promise<boolean> => {
+      try {
+        const buffer = await readFile(path);
+        if (buffer.byteLength > MAX_FILE_BYTES) throw new Error('too large');
+        if (generation !== this.generation) return false;
+        const data = new Uint8Array(buffer);
+        await this.mapShadow(path, data);
+        if (generation !== this.generation) {
+          await this.unmapShadow(path).catch((): void => undefined);
+          return false;
+        }
+        this.loaded.set(path, data);
+        this.missing.delete(path);
+        return true;
+      } catch {
+        if (generation === this.generation) this.missing.add(path);
+        return false;
+      } finally {
+        if (generation === this.generation) this.loading.delete(path);
+      }
+    });
+    this.loading.set(path, task);
+    return task;
+  }
+
+  /**
    * Loads the files the last compile asked for. Returns true when at least
    * one new file arrived (worth compiling again).
    */
@@ -103,17 +164,9 @@ export class ProjectFiles {
     if (!paths.length || !readFile) return false;
     const results = await Promise.all(
       paths.map(async (path) => {
-        try {
-          const buffer = await readFile(path);
-          if (buffer.byteLength > MAX_FILE_BYTES) throw new Error('too large');
-          const data = new Uint8Array(buffer);
-          await this.mapShadow(path, data);
-          this.loaded.set(path, data);
-          return true;
-        } catch {
-          this.missing.add(path);
-          return false;
-        }
+        const hadFile = this.loaded.has(path);
+        await this.loadOne(path, readFile);
+        return !hadFile && this.loaded.has(path);
       }),
     );
     return results.some(Boolean);
@@ -121,7 +174,12 @@ export class ProjectFiles {
 
   /** Hands over a file the editor just created itself (no re-read needed). */
   async provide(path: string, data: Uint8Array): Promise<void> {
+    const generation = this.generation;
     await this.mapShadow(path, data);
+    if (generation !== this.generation) {
+      await this.unmapShadow(path).catch((): void => undefined);
+      return;
+    }
     this.loaded.set(path, data);
     this.missing.delete(path);
   }
@@ -146,50 +204,53 @@ export class ProjectFiles {
    */
   async refresh(readFile: ReadFile | undefined): Promise<boolean> {
     if (!readFile) return false;
+    const generation = this.generation;
     let changed = false;
     const retry = [...this.missing];
     this.missing.clear();
     await Promise.all(
       retry.map(async (path) => {
-        try {
-          const buffer = await readFile(path);
-          if (buffer.byteLength > MAX_FILE_BYTES) throw new Error('too large');
-          const data = new Uint8Array(buffer);
-          await this.mapShadow(path, data);
-          this.loaded.set(path, data);
-          changed = true;
-        } catch {
-          this.missing.add(path);
-        }
+        const hadFile = this.loaded.has(path);
+        await this.loadOne(path, readFile);
+        if (generation === this.generation && !hadFile && this.loaded.has(path)) changed = true;
       }),
     );
     await Promise.all(
       [...this.loaded].filter(([path]) => !retry.includes(path)).map(async ([path, previous]) => {
+        if (generation !== this.generation) return;
         try {
           const data = new Uint8Array(await readFile(path));
-          if (sameBytes(previous, data)) return;
+          if (sameBytes(previous, data) || generation !== this.generation) return;
           await this.mapShadow(path, data);
+          if (generation !== this.generation) {
+            await this.unmapShadow(path).catch((): void => undefined);
+            return;
+          }
           this.loaded.set(path, data);
         } catch {
+          if (generation !== this.generation) return;
           await this.unmapShadow(path);
           this.loaded.delete(path);
         }
-        changed = true;
+        if (generation === this.generation) changed = true;
       }),
     );
-    return changed;
+    return generation === this.generation && changed;
   }
 
   async clear(): Promise<void> {
-    await Promise.all([...this.loaded.keys()].map((path) => this.unmapShadow(path)));
+    this.generation++;
+    const paths = [...this.loaded.keys()];
     this.loaded.clear();
     this.missing.clear();
+    this.loading.clear();
     this.recorder.requested.clear();
+    await Promise.all(paths.map((path) => this.unmapShadow(path)));
   }
 }
 
 /** Package files and the editor's own wrapper never come from OpenCloud. */
-function isSpacePath(path: string): boolean {
+export function isSpacePath(path: string): boolean {
   return path.startsWith('/') && !path.startsWith('/@') && !path.startsWith('/__typst-editor__/');
 }
 
