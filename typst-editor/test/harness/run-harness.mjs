@@ -80,6 +80,27 @@ try {
     `only referenced files should be read, got ${JSON.stringify(reads)}`,
   );
 
+  // 1c. The about dialog links to the license file next to manifest.json.
+  await page.click('button[aria-label="Über Typst Editor"]');
+  await page.waitForSelector('.about-dialog[aria-label="Über Typst Editor"]', {timeout: 5000});
+  const licenseLink = page.locator('.about-dialog a:has-text("Lizenzen der mitgelieferten Bestandteile")');
+  check(await licenseLink.isVisible(), 'about dialog should show the third-party license link');
+  const licenseHref = await licenseLink.getAttribute('href');
+  check(
+    licenseHref?.endsWith('THIRD-PARTY-LICENSES.txt'),
+    `license link should end on THIRD-PARTY-LICENSES.txt, got "${licenseHref}"`,
+  );
+  check(
+    (await licenseLink.getAttribute('target')) === '_blank' &&
+      (await licenseLink.getAttribute('rel')) === 'noopener',
+    'license link should open safely in a new tab',
+  );
+  await page.click('.about-dialog button:has-text("Schließen")');
+  check(
+    (await page.locator('.about-dialog[aria-label="Über Typst Editor"]').count()) === 0,
+    'about dialog should close',
+  );
+
   // 2. Switching to edit mode shows the CodeMirror source.
   await page.click('button:has-text("Bearbeiten")');
   await page.waitForSelector('.cm-content', {timeout: 20000});
@@ -1509,7 +1530,7 @@ if (problems.length) {
   console.error(`✗ typst-editor harness\n  ${problems.join('\n  ')}`);
   console.error(consoleLines.slice(-30).join('\n'));
 } else {
-  console.log('✓ typst-editor harness: render, folder-files, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, image-fetch, image-rename, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, own-templates, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant, image-names, yjs, lsp');
+  console.log('✓ typst-editor harness: render, folder-files, about-licenses, highlighting, compile, view-toggle, edit, format, zoom, pdf, emit, save, image-strip, image-insert, image-missing, image-paste, image-drop, image-fetch, image-rename, error-recovery, missing-file, refresh, wiki-link, wiki-new-page, no-wysiwyg, blocks, template-created, block-help, new-from-template, photo-steps, template-change, presentation, own-templates, remount, toolbar-a11y, toolbar-keyboard, theme, narrow, assistant, image-names, yjs, lsp');
 }
 
 await browser.close();
