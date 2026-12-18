@@ -639,6 +639,61 @@ Was sie speichern, erreicht eine laufende Sitzung der angemeldeten Benutzer als
 Änderung von außen, die der AppWrapper behandelt (übernehmen oder Konflikt
 melden).
 
+## Tastenkürzel
+
+Die folgenden Kürzel gelten in der App; auf dem Mac steht Cmd für Strg. Die Vorführung
+reagiert nicht auf Tastenkombinationen mit Strg, Alt oder Cmd.
+
+**Quelltext**
+
+| Taste | Wirkung |
+| --- | --- |
+| Tab | Rückt die markierten Zeilen ein, ohne Auswahl die Zeile an der Schreibmarke. |
+| Umschalt+Tab | Rückt die markierten Zeilen aus, ohne Auswahl ebenso die Zeile an der Schreibmarke. |
+| Strg+Z | Rückgängig. In einer Yjs-Sitzung nimmt der UndoManager nur die eigenen Änderungen zurück; ein übernommener Vorschlag des Assistenten ist ein eigener Schritt. |
+| Strg+Y bzw. Strg+Umschalt+Z | Wiederholen, ebenfalls nur die eigenen Änderungen (auf dem Mac Cmd+Umschalt+Z). |
+| Strg+V | Fügt ein Bild aus der Zwischenablage ein: Es wird nach `bilder/` geladen und an der Schreibmarke eingesetzt, als Schritt mit Foto, wenn das Dokument die Vorlage `arbeitsanweisung.typ` nutzt, sonst als `#image(…)`. Nur mit Schreibrecht. |
+
+Zusätzlich gilt die Standardbelegung von CodeMirror (`basicSetup`), etwa Strg+F für die
+Suche; auf dem Mac auch dort Cmd statt Strg.
+
+**Menüs und Dialoge**
+
+| Taste | Wirkung |
+| --- | --- |
+| Esc | Schließt das Einfügen-Menü; der Fokus geht zurück auf dessen Knopf. |
+| Esc | Schließt das Menü eines Bildes der Bilderleiste; der Fokus geht zurück auf die Kachel. |
+| Esc | Schließt den Dialog „Bild umbenennen“, außer während er gerade umbenennt. |
+| Esc | Schließt den Dialog „Namen vorschlagen“; laufende Vorschläge werden abgebrochen, während des Umbenennens bleibt er offen. |
+| Esc | Schließt im Assistenten den Dialog „Anfrage prüfen“ und verwirft den Entwurf samt nicht gesendeter Screenshots. |
+| Strg+V | Im Prüfdialog des Assistenten wird ein Bild aus der Zwischenablage als Screenshot übernommen; in einem Textfeld bleibt Text aus der Zwischenablage Text. |
+
+**Teilung zwischen Quelltext und Vorschau**
+
+| Taste | Wirkung |
+| --- | --- |
+| Pfeil links | Verschiebt bei fokussierter Trennlinie die Teilung um 2 Prozentpunkte nach links. |
+| Pfeil rechts | Verschiebt sie um 2 Prozentpunkte nach rechts. |
+
+Der Quelltext belegt dabei zwischen 20 % und 80 % der Breite.
+
+**Vorführung**
+
+| Taste | Wirkung |
+| --- | --- |
+| Pfeil rechts, Pfeil runter, Leertaste, Bild ab | Nächste Folie. |
+| Pfeil links, Pfeil hoch, Bild auf | Vorherige Folie. |
+| Pos1 | Erste Folie. |
+| Ende | Letzte Folie. |
+| Ziffern (bis zu vier), dann Eingabe | Springt zur Folie mit dieser Nummer (außerhalb des Bereichs: erste bzw. letzte); die Ziffern stehen als „Gehe zu Folie …“ im Bild. |
+| B oder . | Schaltet den Bildschirm schwarz; dieselbe Taste holt die Folie zurück. |
+| K | Hält das Video der Folie an bzw. lässt es weiterlaufen. |
+| Esc | Beendet die Vorführung. |
+| Tab | Wird abgefangen, damit der Fokus nicht hinter die Vorführung wandert; ohne Wirkung. |
+
+Ist der Bildschirm schwarz geschaltet, holt die erste Blättertaste (vor, zurück, Pos1,
+Ende) nur die Folie zurück, ohne zu blättern.
+
 ## Entwicklung
 
 ```sh
