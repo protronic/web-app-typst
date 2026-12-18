@@ -9,7 +9,7 @@
     "build": "vite build",
     "release:zip": "pnpm run build && node scripts/release-zip.mjs",
     "check:types": "vue-tsc --noEmit -p tsconfig.app.json",
-    "check": "pnpm run build && pnpm run check:types"
+    "check": "pnpm run build && node scripts/check-build.mjs && pnpm run check:types"
   },
   "keywords": [
     "opencloud",

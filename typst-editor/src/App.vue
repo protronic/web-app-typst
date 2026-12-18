@@ -575,6 +575,13 @@
             <dd class="mono">{{ aboutInfo.commit }}</dd>
             <dt>Build</dt>
             <dd>{{ aboutInfo.buildTime }}</dd>
+            <dt>Lizenzen</dt>
+            <dd>
+              Typst Editor: MIT<br />
+              <a :href="thirdPartyLicensesUrl" target="_blank" rel="noopener">
+                Lizenzen der mitgelieferten Bestandteile
+              </a>
+            </dd>
             <template v-if="sharedTemplates()">
               <dt>Vorlagen</dt>
               <dd>Space „{{ sharedTemplates() }}“</dd>
@@ -985,6 +992,11 @@ const aboutInfo = {
     timeStyle: 'short',
   }),
 };
+// A variable keeps Vite from bundling this generated file as a source asset.
+// Built chunks live in js/ and ?url assets in assets/; ../ from the chunk
+// reaches the app root regardless of where OpenCloud mounts the app.
+const thirdPartyLicensesPath = '../THIRD-PARTY-LICENSES.txt';
+const thirdPartyLicensesUrl = new URL(thirdPartyLicensesPath, import.meta.url).href;
 
 const panesElement = ref<HTMLElement>();
 const editorElement = ref<HTMLDivElement>();

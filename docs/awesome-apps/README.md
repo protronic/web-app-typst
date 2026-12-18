@@ -8,6 +8,8 @@ werden:
 - **Release-URL:** `versions[0].url` zeigt auf das noch nicht vorhandene Release
   `v1.0.0`. Das Release mit dem durch `pnpm run release:zip` erzeugten Asset
   `typst-editor-1.0.0.zip` anlegen und die URL anschließend tatsächlich abrufen.
+  Das Zip enthält `typst-editor/THIRD-PARTY-LICENSES.txt`; ein Mensch muss diese
+  Lizenzdatei vor dem Release auf Vollständigkeit prüfen.
 - **Release-Datum:** `versions[0].releaseDate` ist absichtlich `1970-01-01` und
   durch das tatsächliche Release-Datum zu ersetzen. Das Schema verlangt das
   Format `YYYY-MM-DD` und verwirft ungültige oder fehlende Daten still. Das

@@ -134,8 +134,11 @@ Server beziehungsweise Dienst außerhalb dieses Repositories.
    <apps>/
    └── typst-editor/
        ├── manifest.json
+       ├── THIRD-PARTY-LICENSES.txt
        └── … weitere Build-Dateien
    ```
+
+   Die Lizenzdatei gehört zur App und muss mitkopiert werden.
 
 4. OpenCloud neu starten, bei Docker Compose beispielsweise mit
    `docker compose restart`. Danach registriert sich die App für `.typ`-Dateien.
@@ -180,8 +183,11 @@ benötigt diesen zusätzlichen Eintrag nicht.
    pnpm run release:zip
    ```
 
-   `pnpm run release:zip` erzeugt aus `dist/web` samt `manifest.json` die Datei
-   `typst-editor/dist/typst-editor-<version>.zip`.
+   `pnpm run release:zip` benötigt nur Node, nicht das Systemprogramm `zip`, und
+   erzeugt aus `dist/web` die Datei `typst-editor/dist/typst-editor-<version>.zip`.
+   Das Zip hat genau einen obersten Ordner, `typst-editor/`; er enthält
+   `manifest.json`, `THIRD-PARTY-LICENSES.txt` und die übrigen Build-Dateien.
+   Vor dem Veröffentlichen prüft ein Mensch die Lizenzdatei auf Vollständigkeit.
 3. Auf der Release-Seite ein GitHub-Release mit Tag `v<version>` anlegen und
    das Zip anhängen.
 4. Release-Adresse und Datum im Entwurf des Katalogeintrags
@@ -196,7 +202,7 @@ Die App ist ein eigenes pnpm-Paket. Im Verzeichnis `typst-editor/`:
 ```sh
 pnpm install
 pnpm build               # Produktions-Build nach dist/web
-pnpm run check           # Build + Typprüfung
+pnpm run check           # Build + Typprüfung + Prüfung der Build-Dateien
 ```
 
 Browser-Tests mit Playwright; Chrome wird über `HARNESS_CHROMIUM` ausgewählt
@@ -218,6 +224,9 @@ beschrieben.
 
 ## Lizenz
 
-MIT, siehe [LICENSE](LICENSE).
+MIT, siehe [LICENSE](LICENSE). Name, Version, Quelle und Lizenztexte der
+mitgelieferten Fremdbestandteile stehen in `THIRD-PARTY-LICENSES.txt` im Build und
+im Release-Zip; Details zur Erstellung stehen in
+[`typst-editor/README.md`](typst-editor/README.md#lizenzen-der-mitgelieferten-bestandteile).
 
 <sub>Die App wird bei protronic entwickelt.</sub>

@@ -330,8 +330,34 @@ eigenen Adresse erlauben, wie für den Compiler: `worker-src 'self'` und
 komprimiert ausgeliefert werden.
 
 Tinymist von Myriad-Dreamin steht unter Apache-2.0, `@codemirror/lsp-client`
-unter MIT. Das Paket `tinymist-web` enthält keine LICENSE-Datei; der Lizenztext
-liegt im [Tinymist-Repository bei v0.14.20](https://github.com/Myriad-Dreamin/tinymist/blob/v0.14.20/LICENSE).
+unter MIT.
+
+## Lizenzen der mitgelieferten Bestandteile
+
+Der Editor selbst steht unter MIT. Der Build legt
+`dist/web/THIRD-PARTY-LICENSES.txt` neben `manifest.json` an; `pnpm run release:zip`
+nimmt dieselbe Datei in das Release-Zip auf. Sie verzeichnet für die mitgelieferten
+Fremdbestandteile Name, Version, Lizenz und Quelle sowie die Lizenztexte. Der Dialog
+„Über Typst Editor“ verlinkt sie unter „Lizenzen der mitgelieferten Bestandteile“
+und öffnet sie in einem neuen Tab.
+
+`third-party-licenses.ts` ermittelt die npm-Pakete im Bundle beim Build automatisch.
+Fehlende Texte liegen mit Quelle und Version in `licenses/`, derzeit für Tinymist,
+die typst.ts-WASM-Pakete und New Computer Modern. Das Paket `tinymist-web` enthält
+keine LICENSE-Datei; sein Text aus dem
+[Tinymist-Repository bei v0.14.20](https://github.com/Myriad-Dreamin/tinymist/blob/v0.14.20/LICENSE)
+liegt daher zusätzlich in `licenses/` und wird mitgeliefert. Vom Host bereitgestellte
+Pakete (zum Beispiel `vue` und `yjs`) sind nicht im Bundle und stehen deshalb nicht in der
+Datei. Für die in den WASM-Dateien enthaltenen Rust-Bestandteile sind Typst und
+typst-assets mit Lizenz und NOTICE aufgeführt; eine vollständige Liste aller Rust-Crates
+erzeugt der Build nicht (Hinweis am Anfang der Datei). Quellen der handgepflegten Texte
+stehen in `licenses/SOURCES.txt`.
+
+`pnpm run check` prüft nach dem Build, dass die Datei vorhanden ist und die
+erforderlichen Bestandteile enthält. Vor einer Veröffentlichung prüft ein Mensch sie
+auf Vollständigkeit. Bringt eine neue Abhängigkeit keinen Lizenztext mit, wird
+dieser mit Quelle und Version nach `licenses/` gelegt und die erzeugte Datei
+anschließend kontrolliert.
 
 ## KI-Assistent
 
@@ -731,7 +757,7 @@ melden).
 ```sh
 pnpm install
 pnpm build          # Produktions-Build nach dist/web
-pnpm run check      # Build + Typprüfung
+pnpm run check      # Build + Typprüfung + Prüfung der Build-Dateien
 ```
 
 ## Smoke-Test
